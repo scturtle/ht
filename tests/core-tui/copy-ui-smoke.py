@@ -30,7 +30,6 @@ def main():
         env = UI.isolated_env(home, core)
         env.update(
             HOME=str(home), SHELL="/bin/bash", TERM="xterm-256color",
-            HISTFILE=str(home / "history"), PS1="copy$ ",
             CORE_TUI_HOME=str(core), HERDR_CORE_BIN=str(UI.HC), HERDR_CORE_CLIENT_ID="copy-smoke",
             HC_SESSION="gate-" + __import__("hashlib").sha1(str(core).encode()).hexdigest()[:12],
             XDG_RUNTIME_DIR=str(core / "run"), XDG_STATE_HOME=str(home / "state"),
@@ -42,11 +41,7 @@ def main():
         (home / "config.toml").write_text('''[keys]
 detach = "f10"
 ''')
-        core_config = core / "config/herdr-core"
-        core_config.mkdir(parents=True, mode=0o700)
-        (core_config / "config.toml").write_text(
-            'shell = ["/bin/bash", "--noprofile", "--norc"]\nnotes = false\n'
-        )
+        UI.configure_bash_prompt(home, core, "copy$ ")
         if not ORACLE.is_file():
             raise RuntimeError("screen-oracle missing; run just smoke copy")
         viewer = None

@@ -1,8 +1,8 @@
 diff --git a/crates/herdr-core/src/SKILL.md b/crates/herdr-core/src/SKILL.md
-index 1817b3d..8c40434 100644
+index 8479520..78ff35a 100644
 --- a/crates/herdr-core/src/SKILL.md
 +++ b/crates/herdr-core/src/SKILL.md
-@@ -139,6 +139,20 @@ still resize the terminal normally. `display: {fg, bg, cursor, cell}` (as in
+@@ -148,6 +148,20 @@ still resize the terminal normally. `display: {fg, bg, cursor, cell}` (as in
  `terminal.attach`) likewise answers the program's color and cell-size queries
  from its start, before any viewer attaches.
  
@@ -24,7 +24,7 @@ index 1817b3d..8c40434 100644
  hc run cargo test                  # wait, stream output, return its exit code
  hc run "cd app && bun test"        # one quoted string is a shell command
 diff --git a/crates/herdr-core/src/api.rs b/crates/herdr-core/src/api.rs
-index 06889e5..1cc8c2f 100644
+index 9647c1b..9246a49 100644
 --- a/crates/herdr-core/src/api.rs
 +++ b/crates/herdr-core/src/api.rs
 @@ -24,6 +24,7 @@ pub const FEATURES: &[&str] = &[
@@ -73,10 +73,10 @@ index 06889e5..1cc8c2f 100644
      })
  }
 diff --git a/crates/herdr-core/src/cli.rs b/crates/herdr-core/src/cli.rs
-index 87a9e7b..69162db 100644
+index d071ee4..52f9942 100644
 --- a/crates/herdr-core/src/cli.rs
 +++ b/crates/herdr-core/src/cli.rs
-@@ -828,12 +828,13 @@ pub const COMMANDS: &[(&str, &str)] = &[
+@@ -849,12 +849,13 @@ pub const COMMANDS: &[(&str, &str)] = &[
      ("machine rename", "machine.rename"),
      ("machine rm", "machine.rm"),
  ];
@@ -109,11 +109,11 @@ index 3505629..36786bf 100644
              Some(conn) => crate::remote::attach(core, conn, &machine, params).await,
              None => Err(RpcError::new(
 diff --git a/crates/herdr-core/src/viewers.rs b/crates/herdr-core/src/viewers.rs
-index 60f86d1..1bdd9ce 100644
+index 1a43534..684afb4 100644
 --- a/crates/herdr-core/src/viewers.rs
 +++ b/crates/herdr-core/src/viewers.rs
-@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
- use std::sync::Arc;
+@@ -13,6 +13,8 @@ use std::sync::Arc;
+ use std::sync::atomic::Ordering;
  use std::time::Instant;
  
 +#[cfg(test)]
@@ -121,7 +121,7 @@ index 60f86d1..1bdd9ce 100644
  #[cfg(test)]
  mod tests;
  
-@@ -33,6 +35,7 @@ pub struct Viewer {
+@@ -34,6 +36,7 @@ pub struct Viewer {
      pub channel: u32,
      pub observe: bool,
      resize_notifications: bool,
@@ -129,7 +129,7 @@ index 60f86d1..1bdd9ce 100644
      repaint_pending: bool,
      size: (u16, u16),
      /// None: not active since it came back after a dropped line.
-@@ -43,6 +46,12 @@ pub struct Viewer {
+@@ -44,6 +47,12 @@ pub struct Viewer {
      answers: crate::relay::Answers,
  }
  
@@ -142,7 +142,7 @@ index 60f86d1..1bdd9ce 100644
  impl Display {
      /// Answer the program's color and cell-size queries with these facts.
      pub(crate) fn apply(&self, screen: &mut ghostty_vt::Terminal) {
-@@ -68,6 +77,15 @@ pub struct AttachRequest {
+@@ -69,6 +78,15 @@ pub struct AttachRequest {
  impl Core {
      /// Adds a viewer: queues the first paint, then every live byte follows in order.
      pub fn attach(&self, conn: &Arc<Conn>, id: u32, req: AttachRequest) -> Result<u32, RpcError> {
@@ -158,7 +158,7 @@ index 60f86d1..1bdd9ce 100644
          let mut st = self.lock();
          if let Some(t) = st.reg.terminals.get(&id) {
              t.check_program()?;
-@@ -85,7 +103,8 @@ impl Core {
+@@ -86,7 +104,8 @@ impl Core {
              conn: conn.clone(),
              channel,
              observe: req.observe,
@@ -168,7 +168,7 @@ index 60f86d1..1bdd9ce 100644
              repaint_pending: false,
              size: req.size,
              active_at: (!req.resumed).then(Instant::now),
-@@ -93,14 +112,15 @@ impl Core {
+@@ -94,14 +113,15 @@ impl Core {
              recovering,
              answers: Default::default(),
          });
@@ -186,7 +186,7 @@ index 60f86d1..1bdd9ce 100644
                  let t = &st.reg.terminals[&id];
                  let size = [t.cols.to_le_bytes(), t.rows.to_le_bytes()].concat();
                  out.resize(channel, &size);
-@@ -335,7 +355,7 @@ impl Core {
+@@ -339,7 +359,7 @@ impl Core {
          v.display.cell = display.cell.or(v.display.cell);
          let display = st.viewers[&id]
              .iter()
@@ -195,7 +195,7 @@ index 60f86d1..1bdd9ce 100644
              .max_by_key(|v| v.active_at)
              .filter(|v| Arc::ptr_eq(&v.conn, conn) && v.channel == channel)
              .map(|v| v.display.clone());
-@@ -385,7 +405,8 @@ impl Core {
+@@ -389,7 +409,8 @@ impl Core {
      /// The most recently active typing viewer sets size and display facts;
      /// with none, the terminal runs headless.
      fn apply_size(&self, st: &mut State, id: u32) {
@@ -376,7 +376,7 @@ index 0000000..7e45380
 +    std::fs::remove_dir_all(root).unwrap();
 +}
 diff --git a/schema/hc.openrpc.json b/schema/hc.openrpc.json
-index a670005..aed1f27 100644
+index 056559a..13f6450 100644
 --- a/schema/hc.openrpc.json
 +++ b/schema/hc.openrpc.json
 @@ -2560,6 +2560,157 @@

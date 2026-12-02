@@ -49,8 +49,11 @@ def run_case(name):
         "os.write(1,b'IMAGE_ANSWERS_CAPTURED')\n"
     )
     fixture.chmod(0o700)
-    env = H.isolated_env(home, home / "core")
-    env["SHELL"] = str(fixture)
+    core = home / "core"
+    env = H.isolated_env(home, core)
+    config = core / "config/herdr-core"
+    config.mkdir(parents=True)
+    (config / "config.toml").write_text(f"shell = {json.dumps([str(fixture)])}\n")
     (home / "config.toml").write_text(
         '[keys]\ndetach="f10"\n'
     )

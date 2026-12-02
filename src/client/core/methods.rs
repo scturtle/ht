@@ -58,8 +58,8 @@ impl Session {
         env.entry("TERM".into())
             .or_insert_with(|| crate::pane::PANE_TERM.into());
         env.insert("COLORTERM".into(), "truecolor".into());
-        // `keep` keeps a pane usable after its program is lost: Core replaces it
-        // with a shell in place instead of leaving a dead screen behind.
+        // Core owns recovery for kept panes. It uses a program's OSC 7577
+        // resume command when available, falling back to a shell in place.
         self.core.request(
             "terminal.run",
             json!({"argv":self.shell,"cwd":cwd,"env":env,"no_parent":true,"keep":true,

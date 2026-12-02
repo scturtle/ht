@@ -1,8 +1,8 @@
 {
   "core": {
-    "commit": "6e2984629fcd600b0165f69b2e5b0bda5985ec1c",
-    "url": "https://codeload.github.com/herdrdev/herdr-core/tar.gz/refs/tags/v0.1.22",
-    "sha256": "f85c123cddca40e8e4fae7ea1b416fe8a022323ea956862759a9750f76154b53"
+    "commit": "d21484342a1431b018f41e753b328ad049983649",
+    "url": "https://codeload.github.com/herdrdev/herdr-core/tar.gz/refs/tags/v0.1.23",
+    "sha256": "1f37912409e40df1214345201cd7cbe74cc6e429ed093864125cbde6d10595cd"
   },
   "ghostty": {
     "commit": "1e5cdb865807abc990181efb8ebfa9122955cce2",

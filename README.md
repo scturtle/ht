@@ -76,7 +76,9 @@ endpoint (normally `$XDG_RUNTIME_DIR/herdr-core/default.sock`). Both use the
 open the first shared tab.
 
 Set `HC_SOCKET` to attach to an already-running Core at a specific socket.
-Recovery after a disconnect never starts Core.
+Recovery after a disconnect never starts Core. When a kept pane loses its
+program, Core 0.1.23 can restore the program's session via OSC 7577 if the
+program registered a resume command (as Pi does); otherwise it opens a shell.
 
 ### Core state and runtime directories
 

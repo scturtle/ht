@@ -1,8 +1,8 @@
 diff --git a/crates/herdr-core/src/SKILL.md b/crates/herdr-core/src/SKILL.md
-index f3f7921..75b8731 100644
+index 5671003..bd839aa 100644
 --- a/crates/herdr-core/src/SKILL.md
 +++ b/crates/herdr-core/src/SKILL.md
-@@ -156,6 +156,10 @@ stack replay, including inactive screen state, dirty viewers and overflow. Binar
+@@ -165,6 +165,10 @@ stack replay, including inactive screen state, dirty viewers and overflow. Binar
  snapshot round trips retain both stacks. These extensions do not claim graphics
  replay or failure-safe exact server restart.
  
@@ -14,7 +14,7 @@ index f3f7921..75b8731 100644
  hc run cargo test                  # wait, stream output, return its exit code
  hc run "cd app && bun test"        # one quoted string is a shell command
 diff --git a/crates/herdr-core/src/api.rs b/crates/herdr-core/src/api.rs
-index 18c6766..48a2f37 100644
+index 31259a7..9ba4941 100644
 --- a/crates/herdr-core/src/api.rs
 +++ b/crates/herdr-core/src/api.rs
 @@ -26,6 +26,7 @@ pub const FEATURES: &[&str] = &[
@@ -26,10 +26,10 @@ index 18c6766..48a2f37 100644
  pub const FINISHED_LINES: usize = 1000;
  /// Terminal identity variables replaced by the core's defaults unless explicitly overridden.
 diff --git a/crates/herdr-core/src/cli.rs b/crates/herdr-core/src/cli.rs
-index 69162db..8def817 100644
+index 52f9942..7bc1b2e 100644
 --- a/crates/herdr-core/src/cli.rs
 +++ b/crates/herdr-core/src/cli.rs
-@@ -104,6 +104,9 @@ enum Cmd {
+@@ -110,6 +110,9 @@ enum Cmd {
      Schema,
      /// Speak the protocol over stdin/stdout (`ssh box hc connect`).
      Connect {
@@ -39,7 +39,7 @@ index 69162db..8def817 100644
          /// The hc session to reach, like HC_SESSION (one command that reads
          /// the same in sh, cmd and PowerShell).
          #[arg(long)]
-@@ -498,7 +501,7 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
+@@ -523,7 +526,7 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
              }
              Out { json: r, human: String::new() }
          }
@@ -48,7 +48,7 @@ index 69162db..8def817 100644
              let paths = match session {
                  Some(s) => {
                      // SAFETY: no other thread runs yet; a core this starts inherits it.
-@@ -507,7 +510,7 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
+@@ -532,7 +535,7 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
                  }
                  None => paths,
              };
@@ -57,7 +57,7 @@ index 69162db..8def817 100644
              return Ok(None);
          }
          Cmd::Events(p) => {
-@@ -697,8 +700,18 @@ fn follow_events(paths: &Paths, params: Value, json: bool) -> Result<(), RpcErro
+@@ -718,8 +721,18 @@ fn follow_events(paths: &Paths, params: Value, json: bool) -> Result<(), RpcErro
  }
  
  /// Copies bytes between stdin/stdout and the core: plain or framed, untouched.
@@ -115,10 +115,10 @@ index 1ccb963..09e086b 100644
  fn concurrent_commands_start_one_core() {
      let s = Session::new();
 diff --git a/docs/commands.md b/docs/commands.md
-index 71c3770..03a6e5c 100644
+index b33fc79..0dbb7ab 100644
 --- a/docs/commands.md
 +++ b/docs/commands.md
-@@ -96,6 +96,7 @@ Speak the protocol over stdin/stdout (`ssh box hc connect`)
+@@ -97,6 +97,7 @@ Speak the protocol over stdin/stdout (`ssh box hc connect`)
  Usage: hc connect [OPTIONS]
  
  Options:

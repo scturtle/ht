@@ -1,3 +1,5 @@
+diff --git a/crates/herdr-core/src/relay.rs b/crates/herdr-core/src/relay.rs
+index f398a9c..6c289aa 100644
 --- a/crates/herdr-core/src/relay.rs
 +++ b/crates/herdr-core/src/relay.rs
 @@ -8,7 +8,7 @@
@@ -9,7 +11,7 @@
  
  mod graphics;
  pub(crate) use graphics::Answers;
-@@ -39,6 +39,8 @@
+@@ -39,13 +39,18 @@ pub struct Relay {
      behind_from: Option<usize>,
      /// The screen's replies waiting for a viewer's answer.
      behind: Vec<u8>,
@@ -18,9 +20,10 @@
      /// Counts waits, so a deadline only ends the wait it was set for.
      wait: u64,
      wait_started: bool,
-@@ -46,6 +48,9 @@
+     graphics: graphics::Parser,
      query: u64,
-     queries: Vec<(graphics::Key, u64)>,
+-    queries: Vec<(graphics::Key, std::sync::Arc<graphics::Query>)>,
++    queries: Vec<(graphics::Key, u64)>,
      unanswered: Vec<u64>,
 +    /// First correlated automatic answer wins across viewers. Probe entries
 +    /// retire behind their DA1 barrier; real uploads may legitimately finish later.
@@ -28,7 +31,15 @@
  }
  
  enum Seq {
-@@ -105,8 +110,17 @@
+@@ -98,23 +103,39 @@ impl Relay {
+         let queries = std::mem::take(&mut self.queries);
+         for viewer in viewers {
+             for (key, query) in &queries {
+-                viewer.expect(key.clone(), query.clone());
++                viewer.expect(key.clone(), *query);
+             }
+         }
+     }
  
      /// Only complete, correlated answers can end this wait.
      pub(crate) fn answered(&mut self, queries: &[(usize, u64)]) -> Vec<u8> {
@@ -37,16 +48,16 @@
 +        }
          self.unanswered.retain(|query| !queries.iter().any(|(_, answer)| query == answer));
          if self.waiting && self.unanswered.is_empty() { self.end_wait() } else { Vec::new() }
-+    }
-+
+     }
+ 
 +    /// Known duplicate/expired responses are consumed, not sent as program input.
 +    pub(crate) fn claim_answer(&mut self, query: u64) -> Option<Vec<u8>> {
 +        self.pending_answers.remove(&query)?;
 +        Some(self.answered(&[(0, query)]))
-     }
- 
++    }
++
      /// Ends `wait` if it is still going: no viewer answered in time.
-@@ -114,7 +128,14 @@
+     pub fn expire(&mut self, wait: u64) -> Vec<u8> {
          if self.wait == wait && self.waiting { self.end_wait() } else { Vec::new() }
      }
  
@@ -61,7 +72,7 @@
          self.unanswered.clear();
          self.waiting = false;
          self.behind_from = None;
-@@ -141,6 +162,15 @@
+@@ -141,6 +162,15 @@ impl Relay {
                  if maybe_query {
                      let before = screen.pending_responses();
                      screen.write(&seq);
@@ -77,20 +88,22 @@
                      if screen.pending_responses() == before {
                          out.extend_from_slice(&seq); // not answered here: the viewer may
                      }
-@@ -162,6 +192,12 @@
+@@ -162,7 +192,13 @@ impl Relay {
                              && let Some(key) = graphics::key(&image)
                          {
                              self.query += 1;
+-                            self.queries.push((key, graphics::Query::new(self.query)));
 +                            self.pending_answers.insert(self.query, graphics::is_probe(&image));
 +                            // Same bound as per-viewer correlation. Evicted history
 +                            // cannot claim a new answer or allocate without limit.
 +                            if self.pending_answers.len() > 4096 {
 +                                self.pending_answers.pop_first();
 +                            }
-                             self.queries.push((key, self.query));
++                            self.queries.push((key, self.query));
                              self.unanswered.push(self.query);
                              if !self.waiting {
-@@ -235,6 +271,13 @@
+                                 self.waiting = true;
+@@ -235,6 +271,13 @@ impl Relay {
      }
  }
  
@@ -104,12 +117,10 @@
  pub(crate) fn da1_len(bytes: &[u8]) -> Option<usize> {
      let rest = bytes.strip_prefix(b"\x1b[?")?;
      let n = rest.iter().take_while(|b| b.is_ascii_digit() || **b == b';').count();
-@@ -282,6 +325,27 @@
- 
-     fn feed_bytewise(relay: &mut Relay, screen: &mut Screen, input: &[u8]) -> Vec<u8> {
+@@ -284,6 +327,27 @@ mod tests {
          input.iter().flat_map(|b| relay.feed(screen, std::slice::from_ref(b))).collect()
-+    }
-+
+     }
+ 
 +    #[test]
 +    fn single_winner_history_is_bounded_and_does_not_mute_reused_ids() {
 +        let mut screen = Screen::new(80, 24, 1 << 20);
@@ -129,12 +140,56 @@
 +        assert!(relay.pending_answers.is_empty());
 +        relay.feed(&mut screen, query);
 +        assert!(relay.claim_answer(4101).is_some(), "query IDs, not image IDs, are retired");
++    }
++
+     #[test]
+     fn strips_only_the_queries_the_screen_answered() {
+         for split in [false, true] {
+@@ -473,10 +537,15 @@ mod tests {
+         let (now, wait) = relay.take_replies(&mut screen, true);
+         assert!(now.is_empty() && wait.is_some());
+         let reply = b"\x1b_Gi=31,r=2;OK\x1b\\";
+-        let (forwarded, answered) = first.input(reply, true);
+-        assert_eq!(forwarded, reply);
+-        assert_eq!(relay.answered(&answered), b"\x1b[?62;22c");
+-        assert_eq!(second.input(reply, true), (Vec::new(), Vec::new()));
++        let first = first.automatic(reply);
++        assert_eq!(first.len(), 1);
++        assert_eq!(first[0].bytes, reply);
++        let query = first[0].query.unwrap();
++        assert_eq!(relay.claim_answer(query).unwrap(), b"\x1b[?62;22c");
++        let second = second.automatic(reply);
++        assert_eq!(second.len(), 1);
++        assert_eq!(second[0].query, Some(query));
++        assert!(relay.claim_answer(query).is_none());
      }
  
      #[test]
+diff --git a/crates/herdr-core/src/relay/graphics.rs b/crates/herdr-core/src/relay/graphics.rs
+index 6f1134b..3eb0af9 100644
 --- a/crates/herdr-core/src/relay/graphics.rs
 +++ b/crates/herdr-core/src/relay/graphics.rs
-@@ -19,6 +19,61 @@
+@@ -6,7 +6,7 @@ mod tests {
+     #[test]
+     fn non_kitty_apcs_do_not_affect_answer_correlation() {
+         let mut answers = Answers::default();
+-        answers.expect(key(b"\x1b_Gi=31;OK\x1b\\").unwrap(), Query::new(1));
++        answers.expect(key(b"\x1b_Gi=31;OK\x1b\\").unwrap(), 1);
+         assert!(answers.feed(b"\x1b_;OK\x1b\\").is_empty());
+         assert!(answers.feed(b"\x1b_;ERROR:bad\x1b\\").is_empty());
+         assert_eq!(answers.feed(b"\x1b_Gi=31;OK\x1b\\"), [(12, 1)]);
+@@ -19,21 +19,76 @@ mod tests {
+         assert!(!expects_answer(b"\x1b_Gi=31,q=2\x1b\\"));
+         assert!(!expects_answer(b"\x1b_Gi=31,U=1,a=q\x1b\\"));
+         let mut answers = Answers::default();
+-        answers.expect(key(b"\x1b_GI=3,a=q;AAAA\x1b\\").unwrap(), Query::new(1));
++        answers.expect(key(b"\x1b_GI=3,a=q;AAAA\x1b\\").unwrap(), 1);
+         assert_eq!(answers.feed(b"\x1b_Gi=42,I=3;OK\x1b\\"), [(16, 1)]);
+         let key = key(b"\x1b_Gi=31;OK\x1b\\").unwrap();
+         for query in 1..10_000 {
+-            answers.expect(key.clone(), Query::new(query));
++            answers.expect(key.clone(), query);
+         }
          assert!(answers.saturated);
          assert!(answers.pending.is_empty());
          assert!(answers.feed(b"\x1b_Gi=31;OK\x1b\\").is_empty(), "uncertain history cannot release a newer wait");
@@ -163,6 +218,8 @@
 +        for bytes in [
 +            b"\x1b_Gi=99;OK\x1b\\".as_slice(),
 +            b"\x1b_Gi=31,i=31;OK\x1b\\",
++            b"\x1b_Gi=31,r=2,r=3;OK\x1b\\",
++            b"\x1b_Gi=31,r=;OK\x1b\\",
 +            b"\x1b_Gi=+31;OK\x1b\\",
 +            b"\x1b_Gi=31,z=0;OK\x1b\\",
 +            b"\x1b_Gi=31;not a response\x1b\\",
@@ -196,10 +253,38 @@
      }
  }
  
-@@ -125,9 +180,108 @@
+ use std::collections::VecDeque;
+-use std::sync::Arc;
+-use std::sync::atomic::{AtomicBool, Ordering};
+ 
+ #[derive(Default)]
+ pub(super) struct Parser {
+@@ -45,17 +100,6 @@ pub(super) struct Parser {
+ }
+ 
+ impl Parser {
+-    fn partial_kitty_len(&self) -> usize {
+-        let opener = b"\x1b_G";
+-        match self.state {
+-            1 => 1,
+-            2 if !self.overflow && (opener.starts_with(&self.bytes) || self.bytes.starts_with(opener)) => {
+-                self.bytes.len()
+-            }
+-            _ => 0,
+-        }
+-    }
+-
+     pub(super) fn push(&mut self, byte: u8) -> Option<Vec<u8>> {
+         match self.state {
+             0 => {
+@@ -147,28 +191,115 @@ pub(super) fn expects_answer(sequence: &[u8]) -> bool {
      !fields.contains(&b"q=2".as_slice()) && !feature
  }
  
+-pub(super) struct Query {
+-    number: u64,
+-    // A slow viewer keeps this decision until it consumes its own expectation.
+-    replied: AtomicBool,
 +/// Explicit AUTOMATIC_INPUT is framed independently of human/legacy DATA.
 +/// A fragmented response is atomic; it never holds a person's Escape or paste.
 +#[derive(Default)]
@@ -261,8 +346,11 @@
 +        }
 +        output
 +    }
-+}
-+
+ }
+ 
+-impl Query {
+-    pub(super) fn new(number: u64) -> Arc<Self> {
+-        Arc::new(Self { number, replied: AtomicBool::new(false) })
 +fn response_key(sequence: &[u8]) -> Option<Key> {
 +    let original = sequence;
 +    let sequence = sequence.strip_prefix(b"\x1b_G")?.strip_suffix(b"\x1b\\")?;
@@ -280,6 +368,7 @@
 +            b'i' => 1,
 +            b'I' => 2,
 +            b'p' => 4,
++            b'r' => 8, // Kitty assigns a frame number in animation ACKs.
 +            _ => return None,
 +        };
 +        if seen & bit != 0
@@ -290,30 +379,77 @@
 +            return None;
 +        }
 +        seen |= bit;
-+    }
+     }
 +    key(original)
 +}
 +
 +pub(super) fn is_probe(sequence: &[u8]) -> bool {
 +    header(sequence).is_some_and(|header| header.split(|b| *b == b',').any(|field| field == b"a=q"))
-+}
-+
+ }
+ 
  #[derive(Default)]
  pub(crate) struct Answers {
      parser: Parser,
+-    pending: VecDeque<(Key, Arc<Query>)>,
+-    held: Vec<u8>,
 +    automatic: Automatic,
-     pending: VecDeque<(Key, u64)>,
++    pending: VecDeque<(Key, u64)>,
      saturated: bool,
  }
-@@ -147,6 +301,26 @@
+ 
+ impl Answers {
+-    pub(super) fn expect(&mut self, key: Key, query: Arc<Query>) {
++    pub(super) fn expect(&mut self, key: Key, query: u64) {
+         if self.saturated {
+             return;
+         }
+@@ -182,79 +313,35 @@ impl Answers {
          }
      }
  
+-    pub(crate) fn input(&mut self, bytes: &[u8], automatic: bool) -> (Vec<u8>, Vec<(usize, u64)>) {
+-        let mut held = std::mem::take(&mut self.held);
+-        let prefix = held.len();
+-        let input = if prefix == 0 {
+-            bytes
+-        } else {
+-            held.extend_from_slice(bytes);
+-            &held
+-        };
+-        let mut output = Vec::with_capacity(input.len());
+-        let mut answered = Vec::new();
+-        let mut from = 0;
+-        for (end, len, query) in self.matches(bytes) {
+-            let end = prefix + end;
+-            if !query.replied.swap(true, Ordering::Relaxed) {
+-                output.extend_from_slice(&input[from..end]);
+-                answered.push((output.len(), query.number));
+-            } else {
+-                // Legacy DATA can be typing. Its incomplete escapes have already gone through.
+-                let start = end.checked_sub(len).unwrap_or(end);
+-                output.extend_from_slice(&input[from..start]);
+-            }
+-            from = end;
+-        }
+-        let mut end = input.len();
+-        // Hold only a possible duplicate. A partial reply must be discarded in full.
+-        if automatic
+-            && self.pending.iter().any(|(_, q)| Arc::strong_count(q) > 1 || q.replied.load(Ordering::Relaxed))
+-            && let Some(start) = end.checked_sub(self.parser.partial_kitty_len()).filter(|&at| at >= from)
+-        {
+-            self.held.extend_from_slice(&input[start..]);
+-            end = start;
+-        }
+-        output.extend_from_slice(&input[from..end]);
+-        (output, answered)
 +    fn correlate(&mut self, key: &Key) -> Option<u64> {
 +        let at = self.pending.iter().position(|(expected, _)| expected.0.iter().all(|id| key.0.contains(id)))?;
 +        self.pending.remove(at).map(|(_, query)| query)
-+    }
-+
+     }
+ 
+-    #[cfg(test)]
+-    pub(super) fn feed(&mut self, input: &[u8]) -> Vec<(usize, u64)> {
+-        self.input(input, false).1
 +    pub(crate) fn automatic(&mut self, input: &[u8]) -> Vec<AutomaticInput> {
 +        let mut output = Vec::new();
 +        for (image, bytes) in self.automatic.feed(input) {
@@ -327,12 +463,13 @@
 +            output.push(AutomaticInput { bytes, query });
 +        }
 +        output
-+    }
-+
-     pub(crate) fn feed(&mut self, input: &[u8]) -> Vec<(usize, u64)> {
+     }
+ 
+-    fn matches(&mut self, input: &[u8]) -> Vec<(usize, usize, Arc<Query>)> {
++    pub(crate) fn feed(&mut self, input: &[u8]) -> Vec<(usize, u64)> {
          let mut answered = Vec::new();
          for (at, &byte) in input.iter().enumerate() {
-@@ -154,27 +328,8 @@
+             let Some(sequence) = self.parser.push(byte) else { continue };
              if self.parser.overflow {
                  continue;
              }
@@ -349,55 +486,27 @@
 -                continue;
 -            }
 -            let Some(header) = header(&sequence) else { continue };
--            if header.split(|b| *b == b',').any(|f| !matches!(f.first(), Some(b'i' | b'I' | b'p'))) {
+-            if header.split(|b| *b == b',').any(|f| {
+-                !matches!(f.first(), Some(b'i' | b'I' | b'p'))
+-                    && !f.strip_prefix(b"r=").is_some_and(|n| !n.is_empty() && n.iter().all(u8::is_ascii_digit))
+-            }) {
 -                continue;
 -            }
 -            let Some(key) = key(&sequence) else { continue };
 -            if let Some(pending) =
 -                self.pending.iter().position(|(expected, _)| expected.0.iter().all(|id| key.0.contains(id)))
 -            {
--                answered.push((at + 1, self.pending.remove(pending).unwrap().1));
+-                answered.push((at + 1, sequence.len(), self.pending.remove(pending).unwrap().1));
 +            if let Some(query) = response_key(&sequence).and_then(|key| self.correlate(&key)) {
 +                answered.push((at + 1, query));
              }
          }
          answered
---- a/crates/herdr-core/src/viewers.rs
-+++ b/crates/herdr-core/src/viewers.rs
-@@ -323,6 +323,30 @@
-             self.touch(&mut st, conn, channel, |_| {})
-         };
-         if let Some(id) = id {
-+            if automatic {
-+                let Some((_, viewer)) = Self::viewer(&mut st, conn, channel) else { return };
-+                let replies = viewer.answers.automatic(bytes);
-+                let mut now = Vec::new();
-+                for input in replies {
-+                    let waited = if let Some(query) = input.query {
-+                        let Some(waited) = st.relays.get_mut(&id).and_then(|r| r.claim_answer(query)) else { continue };
-+                        waited
-+                    } else {
-+                        Vec::new()
-+                    };
-+                    let gate = st.gates.entry(id).or_default();
-+                    now.extend(gate.viewer(&input.bytes, false));
-+                    now.extend(gate.viewer(&waited, false));
-+                }
-+                if !now.is_empty()
-+                    && let Some(link) = st.link(id)
-+                {
-+                    link.input(id, &now);
-+                }
-+                return;
-+            }
-+            // Legacy DATA stays byte-transparent: it may be actual human input,
-+            // including a literal Escape or pasted protocol-looking strings.
-             let answered = Self::viewer(&mut st, conn, channel).unwrap().1.answers.feed(bytes);
-             let mut now = Vec::new();
-             let mut from = 0;
+diff --git a/crates/herdr-core/src/runtime/tests.rs b/crates/herdr-core/src/runtime/tests.rs
+index 0dad8d9..9cf1a9c 100644
 --- a/crates/herdr-core/src/runtime/tests.rs
 +++ b/crates/herdr-core/src/runtime/tests.rs
-@@ -57,7 +57,7 @@
+@@ -72,7 +72,7 @@ async fn image_streams_share_one_timer_task_and_keep_the_latest_deadline() {
      assert_eq!(frames.try_recv().unwrap(), proto::frame(proto::INPUT, id, b"\x1b[?62;22c"));
      assert!(core.lock().image_deadlines.is_empty());
      core.viewer_input(&viewer, channel, b"\x1b_Gi=31;OK\x1b\\", true);
@@ -406,7 +515,7 @@
      // A complete answer received while input is gated owns its following DA1.
      for expire_before_release in [false, true] {
          core.lock().gates.entry(id).or_default().set_busy(true);
-@@ -92,12 +92,9 @@
+@@ -107,12 +107,9 @@ async fn image_streams_share_one_timer_task_and_keep_the_latest_deadline() {
      assert_eq!(held, b"\x1b_Gi=31;OK\x1b\\\x1b[?62;22c\x1b[?62;22c");
      core.output(&mut core.lock(), id, probe);
      core.viewer_input(&viewer, channel, b"\x1b_Gi=31;OK\x1b\\\x1b_Gi=99;O", true);
@@ -421,16 +530,10 @@
      core.lock().gates.entry(id).or_default().set_busy(true);
      core.output(&mut core.lock(), id, probe);
      core.viewer_input(&viewer, channel, b"\x1b_Gi=31;OK\x1b\\", true);
-@@ -108,6 +105,165 @@
-     }
-     let held = core.lock().gates.get_mut(&id).unwrap().set_busy(false);
-     assert_eq!(held, b"\x1b_Gi=31;OK\x1b\\\x1b[?62;22c\x1b[?62;22c");
-+    timer.abort();
-+    let _ = timer.await;
-+    drop(core);
-+    remove_root(&root);
-+}
-+
+@@ -129,6 +126,165 @@ async fn image_streams_share_one_timer_task_and_keep_the_latest_deadline() {
+     remove_root(&root);
+ }
+ 
 +#[tokio::test(start_paused = true)]
 +async fn automatic_image_answers_are_single_winner_and_expired_probes_stay_retired() {
 +    use crate::viewers::{AttachRequest, Display};
@@ -584,19 +687,76 @@
 +    assert_eq!(frames.try_recv().unwrap(), proto::frame(proto::INPUT, id, upload_reply));
 +    core.viewer_input(&viewers[1].0, viewers[1].1, upload_reply, true);
 +    assert!(frames.try_recv().is_err());
-     timer.abort();
-     let _ = timer.await;
-     drop(core);
++    timer.abort();
++    let _ = timer.await;
++    drop(core);
++    remove_root(&root);
++}
++
+ #[tokio::test]
+ async fn handover_carries_held_replies_and_answers_including_final_holder_output() {
+     use crate::viewers::{AttachRequest, Display};
+diff --git a/crates/herdr-core/src/viewers.rs b/crates/herdr-core/src/viewers.rs
+index 684afb4..55f4c2b 100644
+--- a/crates/herdr-core/src/viewers.rs
++++ b/crates/herdr-core/src/viewers.rs
+@@ -326,19 +326,43 @@ impl Core {
+             self.touch(&mut st, conn, channel, |_| {})
+         };
+         if let Some(id) = id {
+-            let (bytes, answered) = Self::viewer(&mut st, conn, channel).unwrap().1.answers.input(bytes, automatic);
++            if automatic {
++                let Some((_, viewer)) = Self::viewer(&mut st, conn, channel) else { return };
++                let replies = viewer.answers.automatic(bytes);
++                let mut now = Vec::new();
++                for input in replies {
++                    let waited = if let Some(query) = input.query {
++                        let Some(waited) = st.relays.get_mut(&id).and_then(|r| r.claim_answer(query)) else { continue };
++                        waited
++                    } else {
++                        Vec::new()
++                    };
++                    let gate = st.gates.entry(id).or_default();
++                    now.extend(gate.viewer(&input.bytes, false));
++                    now.extend(gate.viewer(&waited, false));
++                }
++                if !now.is_empty()
++                    && let Some(link) = st.link(id)
++                {
++                    link.input(id, &now);
++                }
++                return;
++            }
++            // Legacy DATA stays byte-transparent: it may be actual human input,
++            // including a literal Escape or pasted protocol-looking strings.
++            let answered = Self::viewer(&mut st, conn, channel).unwrap().1.answers.feed(bytes);
+             let mut now = Vec::new();
+             let mut from = 0;
+             let viewer = Some((conn, channel));
+             // Insert at the complete answer, before any trailing unfinished APC.
+             // Queue both through the gate so expiry cannot overtake them.
+             for (end, query) in answered {
+-                now.extend(st.gates.entry(id).or_default().viewer_from(&bytes[from..end], !automatic, viewer));
++                now.extend(st.gates.entry(id).or_default().viewer_from(&bytes[from..end], true, viewer));
+                 let waited = st.relays.get_mut(&id).map(|r| r.answered(&[(end, query)])).unwrap_or_default();
+                 now.extend(st.gates.entry(id).or_default().viewer(&waited, false));
+                 from = end;
+             }
+-            now.extend(st.gates.entry(id).or_default().viewer_from(&bytes[from..], !automatic, viewer));
++            now.extend(st.gates.entry(id).or_default().viewer_from(&bytes[from..], true, viewer));
+             if let Some(link) = st.link(id) {
+                 link.input(id, &now);
+             }
+diff --git a/crates/herdr-core/tests/viewer_activity.rs b/crates/herdr-core/tests/viewer_activity.rs
+index 20a7407..d0a29cb 100644
 --- a/crates/herdr-core/tests/viewer_activity.rs
 +++ b/crates/herdr-core/tests/viewer_activity.rs
-@@ -37,8 +37,8 @@
-             assert_eq!(get(&s, &t)["cols"], 100);
-         }
-     }
--    wait_until("program received both viewers replies", || {
--        std::fs::read(&log).is_ok_and(|bytes| bytes.windows(3).filter(|w| *w == b";OK").count() == 6)
-+    wait_until("program received one answer per query, not per viewer", || {
-+        std::fs::read(&log).is_ok_and(|bytes| bytes.windows(3).filter(|w| *w == b";OK").count() == 3)
-     });
-     // Every possible frame boundary is safe, including a delayed lone ESC.
-     for byte in b"\x1bP1+r544e=787465726d\x1b\\\x1b[48;24;80;384;640t" {
+@@ -142,7 +142,7 @@ fn two_viewers_reply_once_per_image_query_even_when_one_is_late_or_detaches() {
+     assert_eq!(input(&log), expected, "the old reply must neither reach the PTY nor release DA1");
+     send(&mut second, &second_reply);
+     second.conn.call("terminal.get", json!({"terminal": t}));
+-    first.typed(&first_reply);
++    send(&mut first, &first_reply);
+     send(&mut first, b"both");
+     expected.push_str(&format!("{reply}{DA1}both"));
+     wait_until("both viewers answered", || input(&log).ends_with("both"));

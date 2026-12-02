@@ -77,6 +77,12 @@ never be undone: no socket reappears and no process is spawned. It uses the
 planned restart rather than SIGKILL because this environment has no holder
 (`holders: []`), so a crashed Core has nothing to adopt the programs.
 
+`program-resume-ui-smoke.py` launches a foreground OSC 7577 fixture from a pane
+created by `ht`. It stops the private Core, relaunches `ht`, and checks that the
+same pane restores the program's working directory, exact arguments and input.
+The fixture needs no actual agent, credentials or network. Core disables OSC 7577
+under root, so this gate needs an ordinary user.
+
 `graphics-ui-smoke.py` is the Kitty graphics gate: the host terminal must receive
 the image transmission and its placement, a metadata-only update must not delete
 the image, and the same image is never re-transmitted. Its host PTY reports cell

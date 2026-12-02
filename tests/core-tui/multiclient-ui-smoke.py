@@ -20,7 +20,7 @@ def main():
         home, viewers = Path(scratch), []
         core = home / "core"
         env = UI.isolated_env(home, core)
-        env.update(HOME=str(home), SHELL="/bin/bash", TERM="xterm-256color", HISTFILE=str(home / "history"), PS1="multi$ ",
+        env.update(HOME=str(home), SHELL="/bin/bash", TERM="xterm-256color",
                    CORE_TUI_HOME=str(core), HERDR_CORE_BIN=str(UI.HC), HC_SESSION="gate-" + __import__("hashlib").sha1(str(core).encode()).hexdigest()[:12],
                    XDG_RUNTIME_DIR=str(core / "run"), XDG_STATE_HOME=str(home / "state"), XDG_CONFIG_HOME=str(home / "config"),
                    HERDR_CONFIG_PATH=str(home / "config.toml"), HERDR_SOCKET_PATH=str(home / "forbidden-old.sock"),
@@ -33,9 +33,7 @@ copy_mode = "f7"
 rename_pane = "f8"
 detach = "f10"
 ''')
-        config = core / "config/herdr-core"
-        config.mkdir(parents=True, mode=0o700)
-        (config / "config.toml").write_text('shell = ["/bin/bash", "--noprofile", "--norc"]\nnotes = false\n')
+        UI.configure_bash_prompt(home, core, "multi$ ")
         address, rpc = None, None
 
         def hc(*args):

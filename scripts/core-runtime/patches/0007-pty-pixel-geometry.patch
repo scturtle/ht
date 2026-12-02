@@ -1,6 +1,21 @@
+diff --git a/crates/herdr-core/src/holder.rs b/crates/herdr-core/src/holder.rs
+index 53ee91e..55f9993 100644
+--- a/crates/herdr-core/src/holder.rs
++++ b/crates/herdr-core/src/holder.rs
+@@ -268,7 +268,7 @@ impl Holder {
+                     if let Some(t) = st.terms.get_mut(&id) {
+                         t.cols = size.cols;
+                         t.rows = size.rows;
+-                        t.pty.resize(size.cols, size.rows);
++                        t.pty.resize(size.cols, size.rows, size.cell);
+                     }
+                 }
+                 proto::SIGNAL => {
+diff --git a/crates/herdr-core/src/holder_proto.rs b/crates/herdr-core/src/holder_proto.rs
+index a0717a6..0c81610 100644
 --- a/crates/herdr-core/src/holder_proto.rs
 +++ b/crates/herdr-core/src/holder_proto.rs
-@@ -45,10 +45,14 @@
+@@ -48,10 +48,14 @@ pub struct Spawn {
      pub rows: u16,
  }
  
@@ -16,20 +31,11 @@
  }
  
  #[derive(Serialize, Deserialize)]
---- a/crates/herdr-core/src/holder.rs
-+++ b/crates/herdr-core/src/holder.rs
-@@ -249,7 +249,7 @@
-                     if let Some(t) = st.terms.get_mut(&id) {
-                         t.cols = size.cols;
-                         t.rows = size.rows;
--                        t.pty.resize(size.cols, size.rows);
-+                        t.pty.resize(size.cols, size.rows, size.cell);
-                     }
-                 }
-                 proto::SIGNAL => {
+diff --git a/crates/herdr-core/src/platform/unix.rs b/crates/herdr-core/src/platform/unix.rs
+index a27ac76..6aefbb1 100644
 --- a/crates/herdr-core/src/platform/unix.rs
 +++ b/crates/herdr-core/src/platform/unix.rs
-@@ -737,8 +737,12 @@
+@@ -829,8 +829,12 @@ impl Pty {
          self.reader()
      }
  
@@ -44,9 +50,11 @@
          unsafe { libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ as _, &size) };
      }
  
+diff --git a/crates/herdr-core/src/runtime.rs b/crates/herdr-core/src/runtime.rs
+index 2fb6421..b076de6 100644
 --- a/crates/herdr-core/src/runtime.rs
 +++ b/crates/herdr-core/src/runtime.rs
-@@ -50,6 +50,8 @@
+@@ -51,6 +51,8 @@ pub struct State {
      pub reg: Registry,
      pub docs: std::collections::BTreeMap<String, crate::api::DocGetResult>,
      pub screens: HashMap<u32, Screen>,
@@ -55,7 +63,7 @@
      pub relays: HashMap<u32, Relay>,
      /// One deadline per terminal; image streams replace it instead of spawning timers.
      pub image_deadlines: HashMap<u32, (u64, tokio::time::Instant)>,
-@@ -444,6 +446,7 @@
+@@ -483,6 +485,7 @@ impl Core {
          let mut exited = Vec::new();
          let mut adopted = Vec::new();
          for h in &welcome.terminals {
@@ -63,7 +71,7 @@
              let id = h.id;
              if !st.reg.terminals.get(&id).is_some_and(ours) {
                  // Spawned for a core that never recorded it: nobody can address it.
-@@ -540,8 +543,10 @@
+@@ -591,8 +594,10 @@ impl Core {
      /// Resize down and back so full-screen programs repaint.
      fn nudge(&self, terminals: Vec<(u32, u16, u16)>) {
          let send = |id, cols, rows| {
@@ -76,7 +84,7 @@
              }
          };
          for &(id, cols, rows) in &terminals {
-@@ -770,6 +775,7 @@
+@@ -843,6 +848,7 @@ impl Core {
              v.conn.with(|out| out.finish(v.channel, end.to_string().as_bytes()));
          }
          st.relays.remove(&id);
@@ -84,9 +92,11 @@
          if let Some(snapshot) = st.screens.remove(&id).and_then(|s| s.snapshot())
              && let Err(e) = write_atomic(&self.snapshot_path(id), &snapshot)
          {
+diff --git a/crates/herdr-core/src/viewers.rs b/crates/herdr-core/src/viewers.rs
+index 55f4c2b..7d79a42 100644
 --- a/crates/herdr-core/src/viewers.rs
 +++ b/crates/herdr-core/src/viewers.rs
-@@ -377,14 +377,14 @@
+@@ -381,14 +381,14 @@ impl Core {
          v.display.bg = display.bg.or(v.display.bg.take());
          v.display.cursor = display.cursor.or(v.display.cursor.take());
          v.display.cell = display.cell.or(v.display.cell);
@@ -106,7 +116,7 @@
          }
      }
  
-@@ -433,16 +433,25 @@
+@@ -441,16 +441,25 @@ impl Core {
              return;
          }
          self.apply_display(st, id, display.as_ref());
@@ -136,6 +146,9 @@
          let size = [cols.to_le_bytes(), rows.to_le_bytes()].concat();
          for v in st.viewers.get_mut(&id).into_iter().flatten().filter(|v| v.resize_notifications) {
              v.repaint_pending = true;
+diff --git a/crates/herdr-core/tests/pty_pixels.rs b/crates/herdr-core/tests/pty_pixels.rs
+new file mode 100644
+index 0000000..f5e3b23
 --- /dev/null
 +++ b/crates/herdr-core/tests/pty_pixels.rs
 @@ -0,0 +1,69 @@

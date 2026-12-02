@@ -6,6 +6,7 @@ from pathlib import Path
 import platform
 import pty
 import select
+import shlex
 import signal
 import struct
 import subprocess
@@ -49,6 +50,15 @@ def isolated_env(home, core):
                XDG_RUNTIME_DIR=str(core / "run"), XDG_STATE_HOME=str(home / "state"),
                XDG_CONFIG_HOME=str(home / "config"), HERDR_CONFIG_PATH=str(home / "config.toml"))
     return env
+
+
+def configure_bash_prompt(home, core, prompt):
+    """Set the pane prompt in a private startup file, not the launch environment."""
+    home, core = Path(home), Path(core)
+    (home / ".bashrc").write_text(f"PS1={shlex.quote(prompt)}\n")
+    config = core / "config/herdr-core"
+    config.mkdir(parents=True, mode=0o700)
+    (config / "config.toml").write_text('shell = ["/bin/bash", "-i"]\nnotes = false\n')
 
 
 def private_socket(env, *, shared=False):
