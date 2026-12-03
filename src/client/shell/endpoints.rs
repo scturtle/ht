@@ -7,7 +7,6 @@ pub(crate) struct ClientShellEndpoint {
     pub(crate) label: String,
     pub(crate) status: ClientEndpointStatus,
     pub(crate) snapshot: Option<Box<ClientShellSnapshot>>,
-    pub(crate) agent_recency: HashMap<String, u64>,
     pub(super) agent_presentation: super::endpoint_agent_state::EndpointAgentPresentation,
     pub(crate) methods: Option<HashSet<String>>,
 }
@@ -59,7 +58,7 @@ impl ClientShellState {
             .is_none_or(|m| m.contains(method.name()))
     }
     /// Admit and project a snapshot once, before changing UI state. Stale updates
-    /// cannot alter completion history, recency, or the accepted allocation.
+    /// cannot alter completion history or the accepted allocation.
     /// Returns whether the accepted scope changed and needs a full host redraw.
     pub(crate) fn set_snapshot(&mut self, mut snapshot: Box<ClientShellSnapshot>) -> bool {
         if self.endpoint.status != ClientEndpointStatus::Online {
@@ -96,22 +95,6 @@ impl ClientShellState {
                 self.outer_focused,
             );
         }
-        let previous = self.endpoint.snapshot.as_deref();
-        let mut recency = std::mem::take(&mut self.endpoint.agent_recency);
-        let mut next = recency.values().copied().max().unwrap_or_default();
-        let mut agents = snapshot.agents.iter().collect::<Vec<_>>();
-        agents.sort_by_key(|a| a.state_change_seq);
-        for agent in agents {
-            if previous
-                .and_then(|s| s.agents.iter().find(|a| a.pane_id == agent.pane_id))
-                .is_none_or(|a| a.state_change_seq != agent.state_change_seq)
-            {
-                next = next.saturating_add(1);
-                recency.insert(agent.pane_id.clone(), next);
-            }
-        }
-        recency.retain(|id, _| snapshot.agents.iter().any(|a| &a.pane_id == id));
-        self.endpoint.agent_recency = recency;
         self.apply_snapshot(snapshot);
         epoch_changed
     }
@@ -140,7 +123,6 @@ pub(super) fn local_endpoint() -> ClientShellEndpoint {
         label: "Local".into(),
         status: ClientEndpointStatus::Connecting,
         snapshot: None,
-        agent_recency: HashMap::new(),
         agent_presentation: Default::default(),
         methods: None,
     }

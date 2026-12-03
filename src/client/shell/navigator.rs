@@ -37,6 +37,7 @@ pub(super) fn navigator_rows(endpoint: &ClientShellEndpoint) -> Vec<ClientNaviga
                 status: None,
                 stale,
                 current: false,
+                active_tab: false,
                 target: ClientNavigatorTarget::Workspace {
                     workspace_id: workspace.workspace_id.clone(),
                 },
@@ -53,9 +54,6 @@ pub(super) fn navigator_rows(endpoint: &ClientShellEndpoint) -> Vec<ClientNaviga
                     .unwrap_or_default();
                 for (index, pane) in tab_panes.iter().enumerate() {
                     let agent = agents.get(pane.pane_id.as_str()).copied();
-                    let status = agent.map_or(crate::actions::AgentStatus::Unknown, |agent| {
-                        agent.agent_status
-                    });
                     let agent_kind = agent.and_then(|agent| {
                         agent.agent.as_deref().or(agent.display_agent.as_deref())
                     });
@@ -74,9 +72,7 @@ pub(super) fn navigator_rows(endpoint: &ClientShellEndpoint) -> Vec<ClientNaviga
                     let label = if tab_panes.len() == 1 {
                         match name.or(tab_name).or(title) {
                             Some(label) => label.to_owned(),
-                            None if multiple_tabs => {
-                                format!("{} · {}", agent_kind.unwrap_or("terminal"), tab.label)
-                            }
+                            None if multiple_tabs => agent_kind.unwrap_or("terminal").to_owned(),
                             None => workspace.label.clone(),
                         }
                     } else {
@@ -99,9 +95,10 @@ pub(super) fn navigator_rows(endpoint: &ClientShellEndpoint) -> Vec<ClientNaviga
                         meta: meta.to_owned(),
                         detail: format!("{} / {} / {}", workspace.label, tab.label, pane.pane_id),
                         agent: agent_kind.map(str::to_owned),
-                        status: Some(status),
+                        status: agent.map(|agent| agent.agent_status),
                         stale,
                         current: snapshot.focused_pane_id.as_deref() == Some(&pane.pane_id),
+                        active_tab: tab.focused,
                         target: ClientNavigatorTarget::Pane {
                             pane_id: pane.pane_id.clone(),
                         },

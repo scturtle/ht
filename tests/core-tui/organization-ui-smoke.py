@@ -127,16 +127,16 @@ close_pane = "f12"
 
         def check_workspace_label(label):
             before = rpc.doc()
-            # The desktop selector reuses the mobile renderer; no persistent sidebar.
-            viewer.send(b"\x01w")
-            UI.until(lambda: screen().splitlines()[0].strip().startswith("switch"), "workspace selector")
+            viewer.send(b"\x01g")
+            UI.until(lambda: "Workspace navigator" in screen(), "workspace navigator")
             def named_workspace():
                 text = screen()
-                return text if re.search(r"· " + re.escape(label) + r"\s*$", text, re.MULTILINE) else None
+                pattern = r"│ +" + re.escape(label) + r" *│"
+                return text if re.search(pattern, text) else None
             text = UI.until(named_workspace, f"workspace label {label!r}")
             viewer.send(b"\x1b")
-            UI.until(lambda: not screen().splitlines()[0].strip().startswith("switch"), "return from selector")
-            assert rpc.doc() == before, "local selector must not write the shared document"
+            UI.until(lambda: "Workspace navigator" not in screen(), "return from navigator")
+            assert rpc.doc() == before, "local navigator must not write the shared document"
             return text
 
         def hc(*args):
@@ -210,16 +210,22 @@ close_pane = "f12"
             UI.until(lambda: "search / · scroll" in screen(), "help after unbound prefix+Tab")
             click_label("esc close")
             UI.until(lambda: "SECOND_TAB_READY" in screen() and "SPLIT_READY" not in screen(), "prefix+Tab leaves pane unchanged")
-            viewer.send(b"\x01w\t")  # Tab still cycles inside the workspace selector.
-            UI.until(lambda: "SPLIT_READY" in screen() and "SECOND_TAB_READY" not in screen(), "selector pane cycle")
-            viewer.send(b"\x01w\x1b[Z")
-            UI.until(lambda: "SECOND_TAB_READY" in screen() and "SPLIT_READY" not in screen(), "selector reverse pane cycle")
+            viewer.send(b"\x01gj\r")
+            UI.until(lambda: "SPLIT_READY" in screen() and "SECOND_TAB_READY" not in screen(), "navigator selects sibling pane")
+            viewer.send(b"\x01gk\r")
+            UI.until(lambda: "SECOND_TAB_READY" in screen() and "SPLIT_READY" not in screen(), "navigator returns to original pane")
 
             mobile = UI.Viewer(dict(env, HERDR_CORE_CLIENT_ID="organization-mobile"), cols=48, rows=22)
             try:
-                click_label("2.2", peer=mobile, row=1)
+                click_label("2.2", peer=mobile, row=0)
                 UI.until(lambda: "SPLIT_READY" in screen(mobile), "mobile pane click")
+                assert "switch" in screen(mobile).splitlines()[0]
+                mobile.send(b"\x01w")
+                UI.until(lambda: "close" in screen(mobile).splitlines()[0], "mobile prefix+w opens switcher")
+                mobile.send(b"\x1b")
+                UI.until(lambda: "SPLIT_READY" in screen(mobile), "return from mobile switcher")
                 UI.until(lambda: hc("get", right)["cols"] == 48, "revealed pane claims mobile grid")
+                assert hc("get", right)["rows"] == 21, "single header row leaves 21 rows for the pane"
                 assert hc("get", left)["cols"] == 100, "mobile must not resize an unrevealed pane"
                 assert "SECOND_TAB_READY" in screen() and "SPLIT_READY" not in screen(), "mobile focus is local"
                 assert rpc.doc() == split_doc, "switching panes must not rewrite shared layout"
@@ -289,7 +295,7 @@ close_pane = "f12"
             print(json.dumps({"default_tui": True, "workspaces_and_tabs": True, "app_tab_pane_groups": True,
                               "rename_overlays": True, "file_override_reload": True,
                               "configuration_not_rewritten": True, "settings_page_removed": True,
-                              "help_filter_header_back_and_close": True, "desktop_workspace_selector": True,
+                              "help_filter_header_back_and_close": True, "desktop_workspace_navigator": True,
                               "focus_is_client_local": True, "flattened_pane_bar_desktop_and_mobile": True,
                               "external_cas_invalidation": True,
                               "stale_cas_rejected": True, "confirmed_space_close": True,

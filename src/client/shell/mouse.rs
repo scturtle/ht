@@ -422,8 +422,7 @@ impl ClientShellState {
             .collect::<Vec<_>>();
         let (first_index, first_rect) = *visible.first()?;
         let (last_index, last_rect) = *visible.last()?;
-        let on_tab_row = point.1 == first_rect.y;
-        if !on_tab_row {
+        if point.1 < first_rect.y || point.1 >= first_rect.bottom() {
             return None;
         }
         if super::contains(self.hits.tab_scroll_left, point) {
@@ -678,11 +677,7 @@ impl ClientShellState {
                 None => {}
             }
             if let Some(press) = self.tab_press.as_ref() {
-                let delta = mouse
-                    .column
-                    .abs_diff(press.start_column)
-                    .max(mouse.row.abs_diff(press.start_row));
-                if delta >= 1 {
+                if mouse.column != press.start_column {
                     if let Some(insert_index) = self.tab_drop_index_at(point) {
                         self.chrome_drag = Some(ClientChromeDrag::Tab {
                             tab_id: press.tab_id.clone(),
@@ -928,6 +923,18 @@ impl ClientShellState {
                         outcome.repaint = true;
                     }
                 }
+                MouseEventKind::Down(MouseButton::Right) => {
+                    if let Some((_, target)) = row_hit {
+                        match target {
+                            ClientNavigatorTarget::Workspace { workspace_id } => self
+                                .open_workspace_context_menu(workspace_id, mouse.column, mouse.row),
+                            ClientNavigatorTarget::Pane { pane_id } => {
+                                self.open_pane_context_menu(pane_id, mouse.column, mouse.row)
+                            }
+                        }
+                        outcome.repaint = true;
+                    }
+                }
                 MouseEventKind::ScrollUp => {
                     self.move_navigator_selection(-3);
                     outcome.repaint = true;
@@ -1163,7 +1170,6 @@ impl ClientShellState {
                             pane_id: self.tab_bar_pane_at(point).map(str::to_owned),
                             workspace_id: tab.workspace_id.clone(),
                             start_column: mouse.column,
-                            start_row: mouse.row,
                         })
                     });
                 if let Some(tab_press) = tab_press {

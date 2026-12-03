@@ -428,6 +428,13 @@ impl ClientShellState {
         }
     }
 
+    fn binding_available(&self, binding: &keybindings::KeybindMatch) -> bool {
+        !matches!(
+            binding,
+            keybindings::KeybindMatch::Action(keybindings::KeybindAction::WorkspacePicker)
+        ) || self.mobile_layout_active()
+    }
+
     fn route_key_press(
         &mut self,
         key: &crate::input::TerminalKey,
@@ -454,6 +461,7 @@ impl ClientShellState {
             ClientShellMode::Terminal => {
                 if let Some(binding) =
                     keybindings::resolve_direct_binding(&self.config.keybinds.keybinds, key)
+                        .filter(|binding| self.binding_available(binding))
                 {
                     self.record_binding(binding, outcome);
                     return None;
@@ -485,6 +493,7 @@ impl ClientShellState {
                 }
                 if let Some(binding) =
                     keybindings::resolve_prefix_binding(&self.config.keybinds.keybinds, key)
+                        .filter(|binding| self.binding_available(binding))
                 {
                     self.mode = return_mode;
                     outcome.repaint = true;

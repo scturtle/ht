@@ -166,13 +166,11 @@ fn stale_snapshots_cannot_replace_the_allocation_or_change_completion_history() 
     state.set_snapshot(Box::new(agent_snapshot(Working, 5, 5)));
     state.set_pane_surface(paint(5));
     let allocation = std::ptr::from_ref(state.endpoint.snapshot.as_deref().unwrap());
-    let recency = state.endpoint.agent_recency.clone();
     assert!(!state.set_snapshot(Box::new(agent_snapshot(Idle, 99, 4))));
     assert!(std::ptr::eq(
         state.endpoint.snapshot.as_deref().unwrap(),
         allocation
     ));
-    assert_eq!(state.endpoint.agent_recency, recency);
     assert_eq!(
         state.endpoint.snapshot.as_ref().unwrap().agents[0].agent_status,
         Working

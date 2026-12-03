@@ -153,10 +153,10 @@ fn context_menus_capture_stable_targets_and_route_actions() {
     state.set_pane_surface(surface());
     state.compose(106, 20).expect("composed frame");
 
-    state.handle_input_bytes(b"\x01w");
-    state.compose(106, 20).expect("workspace switcher");
-    let workspace = state.hits.mobile_targets.iter().find_map(|(rect, target)| {
-        matches!(target, ClientMobileTarget::Workspace { workspace_id } if workspace_id == "ws_1").then_some(*rect)
+    state.handle_input_bytes(b"\x01g");
+    state.compose(106, 20).expect("workspace navigator");
+    let workspace = state.hits.navigator_rows.iter().find_map(|(rect, target)| {
+        matches!(target, ClientNavigatorTarget::Workspace { workspace_id } if workspace_id == "ws_1").then_some(*rect)
     }).expect("workspace row");
     let open_workspace_menu =
         state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {

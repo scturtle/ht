@@ -90,8 +90,8 @@ impl ModeHint<'_> {
                     (" cancel  ", base),
                     (&keybinds.primary_prefix_label(), key),
                     (" send prefix  ", base),
-                    (&prefix_rhs(&keybinds.keybinds.workspace_picker), key),
-                    (" workspace nav  ", base),
+                    (&prefix_rhs(&keybinds.keybinds.goto), key),
+                    (" workspace navigator  ", base),
                     (&prefix_rhs(&keybinds.keybinds.help), key),
                     (" keybinds", base),
                 ],
@@ -297,8 +297,8 @@ pub(super) fn render_shell(
 ) -> ShellHitMap {
     let mut hits = ShellHitMap::default();
     let bar = TabBarEntries::new(snapshot);
-    let mobile_pane_bar = layout.mobile_header.height > 1;
-    if layout.mobile_header.height > 0 {
+    let mobile = !layout.mobile_header.is_empty();
+    let tab_area = if mobile {
         super::mobile::render_mobile_header(
             buffer,
             layout.mobile_header,
@@ -306,25 +306,21 @@ pub(super) fn render_shell(
             config,
             &mut hits,
         );
-    }
-    let mut tab_area = layout.tab_bar;
-    if mobile_pane_bar {
-        // Keep the switch button beside the same tab and pane targets as
-        // desktop, without shrinking the PTY.
-        tab_area = Rect::new(
+        Rect::new(
             layout.mobile_header.x,
-            layout.mobile_header.y + 1,
+            layout.mobile_header.y,
             hits.mobile_switch.x.saturating_sub(layout.mobile_header.x),
-            1,
-        );
-    }
+            layout.mobile_header.height,
+        )
+    } else {
+        layout.tab_bar
+    };
     if !tab_area.is_empty() {
         render_tab_bar(
             buffer,
             tab_area,
             &bar,
             config,
-            mobile_pane_bar,
             state.tab_scroll,
             state.reveal_focused_tab,
             state.tab_drag_insert_index,

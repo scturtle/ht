@@ -16,7 +16,6 @@ fn tab_controls_and_hits_stay_inside_narrow_nonzero_origin_rectangles() {
                 area,
                 &render::TabBarEntries::new(&projected),
                 &config,
-                false,
                 &mut 0,
                 &mut true,
                 None,
@@ -49,19 +48,20 @@ fn tab_controls_and_hits_stay_inside_narrow_nonzero_origin_rectangles() {
 }
 
 #[test]
-fn desktop_workspace_selector_does_not_depend_on_a_pane_surface() {
+fn mobile_workspace_switcher_does_not_depend_on_a_pane_surface() {
     for connected in [false, true] {
         let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
         if connected {
             state.set_snapshot(Box::new(snapshot()));
         }
         assert!(state.pane_surface.is_none());
+        state.compose(44, 30).expect("mobile layout");
         let opened = state.handle_input_bytes(b"\x01w");
         assert!(opened.actions.is_empty() && opened.requests.is_empty());
         assert_eq!(state.mode, ClientShellMode::Navigate);
         state
-            .compose(106, 30)
-            .expect("selector without terminal paint");
+            .compose(44, 30)
+            .expect("switcher without terminal paint");
         assert!(!state.hits.mobile_close.is_empty());
         assert_eq!(
             state
@@ -114,7 +114,7 @@ fn desktop_surface_uses_all_columns_with_top_or_bottom_tab_bar() {
 }
 
 #[test]
-fn desktop_keyboard_selector_keeps_context_targets_stable() {
+fn mobile_keyboard_switcher_keeps_context_targets_stable() {
     let mut projected = snapshot();
     let mut second = projected.workspaces[0].clone();
     second.workspace_id = "ws_2".into();
@@ -124,13 +124,13 @@ fn desktop_keyboard_selector_keeps_context_targets_stable() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());
-    state.compose(106, 30).expect("desktop");
-    assert!(state.hits.mobile_switch.is_empty());
+    state.compose(44, 30).expect("mobile layout");
+    assert!(!state.hits.mobile_switch.is_empty());
     assert!(state.hits.global_launcher.is_empty());
     let opened = state.handle_input_bytes(b"\x01w");
     assert!(opened.repaint && opened.actions.is_empty() && opened.requests.is_empty());
     assert_eq!(state.mode, ClientShellMode::Navigate);
-    state.compose(106, 30).expect("selector");
+    state.compose(44, 30).expect("switcher");
     let second = state.hits.mobile_targets.iter().find_map(|(rect, target)| {
         matches!(target, ClientMobileTarget::Workspace { workspace_id } if workspace_id == "ws_2").then_some(*rect)
     }).expect("second workspace is visible");
@@ -141,9 +141,7 @@ fn desktop_keyboard_selector_keeps_context_targets_stable() {
         if matches!(&menu.target, ClientContextMenuTarget::Workspace { workspace_id, .. } if workspace_id == "ws_2"))
     );
     state.handle_input_bytes(b"\x1b");
-    state
-        .compose(106, 30)
-        .expect("selector after context close");
+    state.compose(44, 30).expect("switcher after context close");
     let focused = click(&mut state, second, MouseButton::Left);
     assert!(focused.requests.is_empty());
     assert!(

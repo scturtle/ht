@@ -46,15 +46,6 @@ pub enum ToastClipboardPosition {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
 #[serde(rename_all = "lowercase")]
-pub enum AgentPanelSortConfig {
-    #[default]
-    #[serde(alias = "workspaces")]
-    Spaces,
-    Priority,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
-#[serde(rename_all = "lowercase")]
 pub enum StatusIndicatorStyle {
     #[default]
     Dots,
@@ -275,8 +266,6 @@ pub struct UiConfig {
     pub mouse_scroll_lines: Option<NonZeroUsize>,
     /// Desktop tab row placement. Default: bottom.
     pub tab_bar_position: TabBarPositionConfig,
-    /// Agent navigation ordering. Saved values are "spaces" or "priority". Default: "spaces".
-    pub agent_panel_sort: AgentPanelSortConfig,
     /// Agent status indicator style. Saved values are "dots" or "symbols". Default: "dots".
     pub status_indicators: StatusIndicatorStyle,
     /// Optional visual toast notifications for background workspace events.
@@ -299,7 +288,6 @@ impl Default for UiConfig {
             redraw_on_focus_gained: true,
             mouse_scroll_lines: None,
             tab_bar_position: TabBarPositionConfig::default(),
-            agent_panel_sort: AgentPanelSortConfig::Spaces,
             status_indicators: StatusIndicatorStyle::Dots,
             toast: ToastConfig::default(),
         }
@@ -370,28 +358,6 @@ impl Default for AdvancedConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn agent_panel_sort_config_parses_alias_and_defaults() {
-        assert_eq!(
-            Config::default().ui.agent_panel_sort,
-            AgentPanelSortConfig::Spaces
-        );
-
-        let toml = r#"
-[ui]
-agent_panel_sort = "priority"
-"#;
-        let config: Config = toml::from_str(toml).unwrap();
-        assert_eq!(config.ui.agent_panel_sort, AgentPanelSortConfig::Priority);
-
-        let toml = r#"
-[ui]
-agent_panel_sort = "workspaces"
-"#;
-        let config: Config = toml::from_str(toml).unwrap();
-        assert_eq!(config.ui.agent_panel_sort, AgentPanelSortConfig::Spaces);
-    }
 
     #[test]
     fn right_click_passthrough_modifier_defaults_off_and_parses() {

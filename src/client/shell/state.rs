@@ -8,7 +8,6 @@ const ENDPOINT_ERROR_TIMEOUT_SECS: u64 = 5;
 pub(crate) struct ClientShellConfig {
     pub(super) mobile_width_threshold: u16,
     pub(super) tab_bar_position: TabBarPositionConfig,
-    pub(super) agent_panel_sort: crate::config::AgentPanelSortConfig,
     pub(super) status_indicators: crate::config::StatusIndicatorStyle,
     pub(super) toast_delivery: crate::config::ToastDelivery,
     pub(super) toast_delay_seconds: u64,
@@ -46,7 +45,6 @@ pub(super) enum ClientMobileTarget {
     Workspace { workspace_id: String },
     NewTab,
     Tab { tab_id: String },
-    Agent { pane_id: String },
 }
 
 #[derive(Default)]
@@ -105,7 +103,6 @@ pub(super) struct ClientTabPress {
     pub(super) pane_id: Option<String>,
     pub(super) workspace_id: String,
     pub(super) start_column: u16,
-    pub(super) start_row: u16,
 }
 
 pub(super) enum ClientChromeDrag {
@@ -203,6 +200,7 @@ pub(super) struct ClientNavigatorRow {
     pub(super) status: Option<crate::actions::AgentStatus>,
     pub(super) stale: bool,
     pub(super) current: bool,
+    pub(super) active_tab: bool,
     pub(super) target: ClientNavigatorTarget,
 }
 

@@ -546,7 +546,7 @@ fn copy_viewport_jumps_do_not_scroll_or_land_under_the_mode_bar() {
     for (position, cols, rows, last) in [
         (TabBarPositionConfig::Top, 106, 11, 19),
         (TabBarPositionConfig::Bottom, 106, 11, 19),
-        (TabBarPositionConfig::Top, 64, 12, 18),
+        (TabBarPositionConfig::Top, 64, 12, 19),
     ] {
         let mut state = copy_viewport_state(position, 10, 3);
         state.compose(cols, rows).expect("copy viewport");
@@ -1164,6 +1164,11 @@ fn navigator_renders_every_terminal_in_workspace_sections() {
         assert!(row.contains(label), "{row:?} should contain {label}");
         assert!(!row.contains("/repo"));
         assert!(!row.contains("──"));
+        assert!(
+            !row.contains("─ · "),
+            "shell must not have a status dot: {row}"
+        );
+        assert!(!row.contains('◆'));
     }
 
     let Some(ClientShellOverlay::Navigator(navigator)) = state.overlay.as_mut() else {
@@ -1228,7 +1233,10 @@ fn navigator_keeps_split_agents_individually_actionable() {
         .collect::<Vec<_>>();
     assert_eq!(pane_ids, ["pane_1", "pane_2"]);
     let frame = state.compose(160, 48).expect("navigator");
+    let buffer = frame.to_ratatui_buffer().expect("buffer");
+    let palette = &state.config.palette;
     assert_eq!(state.hits.navigator_popup.width, 116);
+    assert!(frame.cells.iter().all(|cell| cell.symbol != "◆"));
     let pane_rows = state
         .hits
         .navigator_rows
@@ -1236,14 +1244,35 @@ fn navigator_keeps_split_agents_individually_actionable() {
         .filter(|(_, target)| matches!(target, ClientNavigatorTarget::Pane { .. }))
         .collect::<Vec<_>>();
     assert_eq!(pane_rows.len(), 2);
-    for ((rect, _), (name, kind, status)) in pane_rows.iter().zip([
-        ("writer", "pi", "working"),
-        ("reviewer", "claude", "blocked"),
+    for ((rect, _), (name, kind, status, fg, bg)) in pane_rows.iter().zip([
+        (
+            "writer",
+            "pi",
+            "working",
+            panel_contrast_fg(palette),
+            palette.accent,
+        ),
+        (
+            "reviewer",
+            "claude",
+            "blocked",
+            palette.red,
+            palette.active_row_bg,
+        ),
     ]) {
         cell_symbol_position(&frame, *rect, name);
         cell_symbol_position(&frame, *rect, kind);
         cell_symbol_position(&frame, *rect, status);
+        let dot = cell_symbol_position(&frame, *rect, "●");
+        assert_eq!(buffer[dot].fg, fg);
+        for x in rect.x..rect.right() {
+            assert_eq!(buffer[(x, rect.y)].bg, bg);
+        }
     }
+    let first = cell_symbol_position(&frame, pane_rows[0].0, "writer");
+    let second = cell_symbol_position(&frame, pane_rows[1].0, "reviewer");
+    assert!(!buffer[first].modifier.contains(Modifier::BOLD));
+    assert!(!buffer[second].modifier.contains(Modifier::BOLD));
     let rect = pane_rows[1].0;
     let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
@@ -1258,7 +1287,7 @@ fn navigator_keeps_split_agents_individually_actionable() {
 }
 
 #[test]
-fn navigator_distinguishes_unnamed_terminals_on_numbered_tabs() {
+fn navigator_omits_tab_numbers_from_unnamed_single_pane_rows() {
     let mut projected = snapshot();
     for (number, label) in [(2, "2"), (3, "logs")] {
         let mut tab = projected.tabs[0].clone();
@@ -1283,7 +1312,7 @@ fn navigator_distinguishes_unnamed_terminals_on_numbered_tabs() {
         .filter(|row| matches!(row.target, ClientNavigatorTarget::Pane { .. }))
         .map(|row| row.label.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(labels, ["terminal · 1", "terminal · 2", "logs"]);
+    assert_eq!(labels, ["terminal", "terminal", "logs"]);
 }
 
 #[test]

@@ -63,8 +63,8 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # detach = "prefix+d"
 # reload_config = "prefix+shift+r"
 # open_notification_target = "prefix+o"
-# workspace_picker = "prefix+w"
-# goto = "prefix+g"
+# workspace_picker = "prefix+w" # mobile layout only
+# goto = "prefix+g" # workspace navigator
 # new_workspace = "prefix+shift+n"
 # rename_workspace = "prefix+shift+w"
 # close_workspace = ""  # unbound; use the workspace context menu
@@ -106,10 +106,6 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 
 # Desktop tab row placement: "top" or "bottom".
 # tab_bar_position = "bottom"
-
-# Agent navigation ordering: "spaces" (grouped by space) or "priority" (attention queue).
-# "workspaces" is accepted as an alias for "spaces".
-# agent_panel_sort = "spaces"
 
 # Agent status indicators: "dots" preserves the compact color marks; "symbols" uses
 # distinct static glyphs for blocked, working, done, idle, and unknown states.
@@ -296,6 +292,7 @@ mod tests {
             "tab_bar_right",
             "tab_bar_right_separator",
             "agent_panel_scope",
+            "agent_panel_sort",
             "scrollback_limit_bytes",
             "scrollback_lines",
         ] {

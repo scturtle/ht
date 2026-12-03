@@ -71,7 +71,8 @@ Core 只在非 root、状态目录归当前用户所有且权限为私有时启�
 | 操作 | 默认键位 |
 | --- | --- |
 | 帮助 | `prefix+?` |
-| 工作区选择器 / 导航器 | `prefix+w` / `prefix+g` |
+| 工作区导航器 | `prefix+g` |
+| 移动布局的工作区切换器 | `prefix+w` 或顶栏 `switch` |
 | 新建 / 重命名工作区 | `prefix+Shift+n` / `prefix+Shift+w` |
 | 新建 / 重命名 Tab | `prefix+c` / `prefix+Shift+t` |
 | 按栏上顺序切换 Pane / 按编号切换 Tab | `prefix+p`、`prefix+n` / `prefix+1..9` |

@@ -4,7 +4,6 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import re
 import shlex
 import subprocess
 import tempfile
@@ -58,32 +57,27 @@ def main():
         viewer.detach()
         viewer = H.Viewer(env)  # attach from HOME, not from the root shell's cwd
         H.until(lambda: "CWD_READY" in screen(), "reattached pane paint")
-        viewer.send(b"\x01w")  # client-local chooser, no PTY input or Core focus request
-        H.until(lambda: screen().splitlines()[0].strip().startswith("switch"), "first workspace chooser paint")
+        viewer.send(b"\x01g")  # client-local navigator, no PTY input or Core focus request
+        H.until(lambda: "Workspace navigator" in screen() and str(project) in screen(), "first navigator paint with current directory")
         text = screen()
         (home / "first-workspace-screen.txt").write_text(text)
         (home / "core-record.json").write_text(json.dumps(current, indent=2))
-        assert re.search(r"· herdr\s*$", text, re.MULTILINE), text
-        assert not any(line.strip() in {"menu", "settings", "keybinds", "detach"} for line in text.splitlines())
-        assert rpc.doc() == before, "attach/chooser must not edit organization"
+        assert "└─ herdr" in text, text
+        assert rpc.doc() == before, "attach/navigator must not edit organization"
         final = hc("get", address)
         assert final["pid"] == pid and (final["cols"], final["rows"]) == grid
         assert final["cwd"] == str(home) and final["foreground"]["cwd"] == str(project)
-        viewer.send(b"\x1b")
-        H.until(lambda: not screen().splitlines()[0].strip().startswith("switch"), "chooser closed")
-        viewer.send(b"\x01g")
-        H.until(lambda: "Go to" in screen() and str(project) in screen(), "navigator uses current directory")
-        text = screen()
         assert "search" not in text.lower() and "filter" not in text.lower()
+        assert "◆" not in text, text
         (home / "navigator-screen.txt").write_text(text)
         # Former editor/filter commands must not trap Esc or alter membership.
         viewer.send(b"/bwida\x7f")
         viewer.send(b"\x1b")
-        H.until(lambda: "Go to" not in screen(), "single Esc closes navigator")
+        H.until(lambda: "Workspace navigator" not in screen(), "single Esc closes navigator")
         assert rpc.doc() == before, "local navigator must not edit organization"
         print(json.dumps({"artifact_dir": str(home), "binary": str(H.HERDR),
                           "first_attach_workspace_cwd": True, "navigator_current_directory": True,
-                          "chooser_no_menu": True, "navigator_no_search_or_filter": True,
+                          "navigator_no_search_or_filter": True,
                           "client_attach_cwd": str(home), "program_cwd": str(project),
                           "same_program_pid_and_grid": True, "no_document_write": True}))
     finally:

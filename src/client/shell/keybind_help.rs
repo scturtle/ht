@@ -48,39 +48,42 @@ fn indexed_range_prefix(bindings: &[IndexedKeybind]) -> Option<&str> {
 pub(super) fn keybind_help_groups(
     keybinds: &Keybinds,
     prefixes: &[crate::config::KeyCombo],
+    mobile_layout: bool,
 ) -> Vec<KeybindHelpGroup> {
-    let groups = vec![
-        (
-            "global",
+    let mut groups = vec![(
+        "global",
+        vec![
+            entry(crate::config::format_prefix_combos(prefixes), "prefix mode"),
+            entry(binding_label(&keybinds.help), "keybinds"),
+            entry(binding_label(&keybinds.detach), "detach"),
+            entry(binding_label(&keybinds.reload_config), "reload config"),
+            entry(
+                binding_label(&keybinds.open_notification_target),
+                "open notification target",
+            ),
+        ],
+    )];
+    if mobile_layout {
+        groups.push((
+            "mobile switcher",
             vec![
-                entry(crate::config::format_prefix_combos(prefixes), "prefix mode"),
-                entry(binding_label(&keybinds.help), "keybinds"),
-                entry(binding_label(&keybinds.detach), "detach"),
-                entry(binding_label(&keybinds.reload_config), "reload config"),
                 entry(
-                    binding_label(&keybinds.open_notification_target),
-                    "open notification target",
+                    binding_label(&keybinds.workspace_picker),
+                    "open workspace switcher",
                 ),
-            ],
-        ),
-        (
-            "navigation",
-            vec![
                 entry("esc", "back"),
                 entry("up / down", "workspace list"),
                 entry("tab / shift+tab", "cycle pane"),
                 entry("enter", "open workspace"),
                 entry("1..9", "switch workspace"),
             ],
-        ),
+        ));
+    }
+    groups.extend([
         (
             "workspaces / tabs",
             vec![
-                entry(
-                    binding_label(&keybinds.workspace_picker),
-                    "workspace navigation",
-                ),
-                entry(binding_label(&keybinds.goto), "session navigator"),
+                entry(binding_label(&keybinds.goto), "workspace navigator"),
                 entry(binding_label(&keybinds.new_workspace), "new workspace"),
                 entry(
                     binding_label(&keybinds.rename_workspace),
@@ -110,7 +113,7 @@ pub(super) fn keybind_help_groups(
                 entry(binding_label(&keybinds.last_pane), "last pane"),
             ],
         ),
-    ];
+    ]);
 
     groups
 }
@@ -146,7 +149,7 @@ mod tests {
         vec![
             (
                 "workspaces / tabs",
-                vec![entry("w", "workspace navigation"), entry("c", "new tab")],
+                vec![entry("g", "workspace navigator"), entry("c", "new tab")],
             ),
             (
                 "panes",
@@ -159,12 +162,25 @@ mod tests {
     fn filter_matches_labels_and_shortcuts_case_insensitively() {
         let filtered = filter_keybind_help_groups(groups(), "WoRk");
         assert_eq!(filtered.len(), 1);
-        assert_eq!(filtered[0].1[0].1, "workspace navigation");
+        assert_eq!(filtered[0].1[0].1, "workspace navigator");
 
         let filtered = filter_keybind_help_groups(groups(), "x");
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].1[0].1, "close pane");
         assert!(filter_keybind_help_groups(groups(), "panes").is_empty());
+    }
+
+    #[test]
+    fn help_only_lists_the_workspace_switcher_in_mobile_layout() {
+        let keybinds = Keybinds::default();
+        for mobile in [false, true] {
+            let groups = keybind_help_groups(&keybinds, &[], mobile);
+            let entries = groups.iter().flat_map(|(_, entries)| entries);
+            assert_eq!(entries.clone().any(|(key, _)| key == "prefix+w"), mobile);
+            assert!(entries
+                .clone()
+                .any(|(key, label)| { key == "prefix+g" && label == "workspace navigator" }));
+        }
     }
 
     #[test]
@@ -175,6 +191,7 @@ mod tests {
                 (KeyCode::Char(' '), KeyModifiers::CONTROL),
                 (KeyCode::Char('s'), KeyModifiers::CONTROL),
             ],
+            false,
         );
         let global = &groups[0].1;
         assert_eq!(global[0].0, "ctrl+space / ctrl+s");

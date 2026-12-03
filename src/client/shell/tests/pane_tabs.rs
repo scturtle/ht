@@ -43,7 +43,7 @@ fn methods(outcome: &ClientShellInput) -> Vec<&Action> {
 
 #[test]
 fn pane_entries_share_a_tab_group_but_clicks_target_the_exact_pane() {
-    for (cols, bar_row) in [(106, 23), (56, 1)] {
+    for (cols, bar_row) in [(106, 23), (56, 0)] {
         let mut state = state_with_snapshot(grouped_snapshot());
         state.set_pane_surface(surface());
         let frame = state.compose(cols, 24).unwrap();
@@ -63,9 +63,7 @@ fn pane_entries_share_a_tab_group_but_clicks_target_the_exact_pane() {
             ("pane_1", "pane_2")
         );
         assert_eq!(state.hits.tabs[0].0.right(), second.right());
-        let style = |rect: Rect| {
-            frame.cells[usize::from(rect.y) * usize::from(cols) + usize::from(rect.x)].bg
-        };
+        let style = |rect: Rect| frame.cells[bar_row * usize::from(cols) + usize::from(rect.x)].bg;
         assert_ne!(style(*first), style(*second));
         let outcome = state.handle_raw_events(vec![
             mouse(*second, MouseEventKind::Down(MouseButton::Left)),
@@ -78,7 +76,7 @@ fn pane_entries_share_a_tab_group_but_clicks_target_the_exact_pane() {
 }
 
 #[test]
-fn mobile_second_row_lists_and_focuses_single_pane_tabs() {
+fn mobile_single_pane_tabs_are_drawn_and_clickable_on_the_first_row() {
     let mut projected = grouped_snapshot();
     projected.panes.retain(|pane| pane.pane_id != "pane_2");
     let mut state = state_with_snapshot(projected);
@@ -86,19 +84,39 @@ fn mobile_second_row_lists_and_focuses_single_pane_tabs() {
 
     let frame = state.compose(44, 24).unwrap();
     let rows = frame_rows(&frame);
-    let bar = &rows[1];
+    let bar = &rows[0];
     assert!(bar.split_whitespace().any(|label| label == "1"), "{bar}");
     assert!(bar.split_whitespace().any(|label| label == "2"), "{bar}");
     assert!(bar.contains("switch"), "{bar}");
     let [(first, _), (second, _)] = state.hits.tabs.as_slice() else {
         panic!("missing single-pane tabs");
     };
-    assert_eq!((first.y, second.y), (1, 1));
+    for rect in [first, second] {
+        assert_eq!((rect.y, rect.height), (0, 1));
+    }
+    let target = *second;
     let outcome = state.handle_raw_events(vec![
-        mouse(*second, MouseEventKind::Down(MouseButton::Left)),
-        mouse(*second, MouseEventKind::Up(MouseButton::Left)),
+        mouse(target, MouseEventKind::Down(MouseButton::Left)),
+        mouse(target, MouseEventKind::Up(MouseButton::Left)),
     ]);
     assert!(matches!(methods(&outcome).as_slice(), [Action::TabFocus(p)] if p.tab_id == "tab_2"));
+}
+
+#[test]
+fn mobile_tab_can_be_dragged_along_the_header() {
+    let mut state = state_with_snapshot(grouped_snapshot());
+    state.set_pane_surface(surface());
+    state.compose(56, 24).unwrap();
+    let first = state.hits.tabs[0].0;
+    let second = state.hits.tabs[1].0;
+    let target = Rect::new(second.right() - 1, second.y, 1, 1);
+    let outcome = state.handle_raw_events(vec![
+        mouse(first, MouseEventKind::Down(MouseButton::Left)),
+        mouse(target, MouseEventKind::Drag(MouseButton::Left)),
+        mouse(target, MouseEventKind::Up(MouseButton::Left)),
+    ]);
+    assert!(matches!(methods(&outcome).as_slice(), [Action::TabMove(p)]
+        if p.tab_id == "tab_1" && p.insert_index == 2));
 }
 
 #[test]
@@ -128,8 +146,8 @@ fn mobile_compacts_and_scrolls_even_when_all_tabs_have_one_pane() {
     state.set_pane_surface(surface());
     let frame = state.compose(29, 24).unwrap();
     let rows = frame_rows(&frame);
-    assert!(rows[1].contains("12"), "{}", rows[1]);
-    assert!(!rows[1].contains("Long name"));
+    assert!(rows[0].contains("12"), "{}", rows[0]);
+    assert!(!rows[0].contains("Long name"));
     assert!(!state.hits.tab_scroll_left.is_empty());
     assert!(!state.hits.tab_scroll_right.is_empty());
     assert!(state.hits.tabs.iter().any(|(_, id)| id == "tab_12"));
@@ -186,5 +204,5 @@ fn narrow_bar_reveals_focused_pane_and_cancels_a_click_when_its_slot_changes() {
     state.set_snapshot(Box::new(projected));
     let frame = state.compose(38, 24).unwrap();
     assert!(state.hits.tab_panes.iter().any(|(_, id)| id == "pane_20"));
-    assert!(frame_rows(&frame)[1].contains("1.18"));
+    assert!(frame_rows(&frame)[0].contains("1.18"));
 }

@@ -34,6 +34,9 @@ fn preview_key(state: &mut ClientShellState, bytes: &[u8]) {
 }
 
 fn enter_navigation(state: &mut ClientShellState) {
+    if !state.mobile_layout_active() {
+        state.compose(44, 28).expect("mobile layout");
+    }
     preview_key(state, &[0x01]);
     preview_key(state, b"w");
     assert_eq!(state.mode, ClientShellMode::Navigate);
@@ -131,10 +134,10 @@ fn active_preview_is_not_retargeted_by_deletion_or_reboot() {
 fn local_navigation_state(compact: bool) -> ClientShellState {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     state.config.palette = Palette::terminal();
-    state.config.mobile_width_threshold = if compact { u16::MAX } else { 0 };
+    state.config.mobile_width_threshold = 100;
     state.set_snapshot(Box::new(workspaces(3)));
     state.set_pane_surface(surface());
-    state.compose(100, 28).unwrap();
+    state.compose(if compact { 44 } else { 100 }, 28).unwrap();
     state
 }
 
@@ -155,7 +158,8 @@ fn request_local_navigation(state: &mut ClientShellState, down: usize) -> String
 }
 
 fn assert_local_highlight(state: &mut ClientShellState, selected_id: &str) {
-    state.compose(100, 28).expect("frame");
+    let (cols, rows) = state.last_composed_size.unwrap_or((44, 28));
+    state.compose(cols, rows).expect("frame");
     let target = state
         .pending_workspace_highlight
         .as_ref()
@@ -315,7 +319,7 @@ fn navigation_highlight_requires_enqueued_focus_and_yields_to_new_intent() {
     assert!(refused.actions.is_empty());
     assert_eq!(state.mode, ClientShellMode::Terminal);
     assert!(state.pending_workspace_highlight.is_none());
-    // The unsupported-action notice spans the sidebar on this narrow frame.
+    // Clear the unsupported-action banner before checking the next intent.
     assert!(state.visible_endpoint_notice.take().is_some());
     assert_local_highlight(&mut state, "ws_1");
 

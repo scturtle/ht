@@ -162,16 +162,16 @@ close_workspace = "f11"
             assert call("terminal.get", terminal=cc)["pid"] == c["pid"]
             wide.send(b"\x011")
             showing(wide, "APP_SCREEN_B", "APP_SCREEN_A", "APP_SCREEN_C")
-            wide.send(b"\x01w\t")  # Pane cycling is local to the workspace selector.
+            wide.send(b"\x01gk\r")  # Move from the second pane to its sibling in the navigator.
             showing(wide, "APP_SCREEN_A", "APP_SCREEN_B", "APP_SCREEN_C")
-            wide.send(b"\x01w\x1b[Z")
+            wide.send(b"\x01gj\r")
             showing(wide, "APP_SCREEN_B", "APP_SCREEN_A", "APP_SCREEN_C")
             wide.send(b"printf 'FROM_%s_HERE\\n' 'HT'\r")
             showing(wide, "FROM_HT_HERE")
             assert "FROM_HT_HERE" in call("terminal.read", terminal=bb)["text"]
 
             narrow = UI.Viewer(dict(env, HERDR_CORE_CLIENT_ID="app-narrow"), cols=48, rows=22, shared=True)
-            click(narrow, "1.1", 1)
+            click(narrow, "1.1", 0)
             showing(narrow, "APP_SCREEN_A", "APP_SCREEN_B", "APP_SCREEN_C")
             UI.until(lambda: call("terminal.get", terminal=aa)["cols"] == 48, "selected pane has mobile grid")
             assert call("terminal.get", terminal=bb)["cols"] == 100
@@ -244,7 +244,7 @@ close_workspace = "f11"
             wide.send(b"printf 'PANE_TERM_%s\\n' \"$TERM\"\r")
             showing(wide, "PANE_TERM_xterm-kitty")
             showing(narrow, "APP_SCREEN_C", "NEW_TAB_READY")
-            click(narrow, "3", 1)  # All three tabs now have a single pane.
+            click(narrow, "3", 0)  # All three tabs now have a single pane.
             showing(narrow, "NEW_TAB_READY", "APP_SCREEN_C")
 
             wide.send(b"\x01T")
@@ -299,10 +299,11 @@ close_workspace = "f11"
             UI.until(lambda: rpc.doc(DOC)["value"]["spaces"][1]["name"] == "Workspace 2",
                      "rename Space in the shared layout")
             UI.until(lambda: "rename workspace" not in screen(wide), "Space rename dialog closes")
-            wide.send(b"\x01w")
+            wide.send(b"\x01g")
+            showing(wide, "Workspace navigator")
             showing(wide, "Workspace 2")
             wide.send(b"\x1b")
-            UI.until(lambda: "Workspace 2" not in screen(wide), "return from Space switcher")
+            UI.until(lambda: "Workspace navigator" not in screen(wide), "return from workspace navigator")
             assert call("terminal.get", terminal=new_addr)["cwd"] == str(home)
             wide.send(b"\x01c")
             UI.until(lambda: len(rpc.doc(DOC)["value"]["spaces"][1]["tabs"]) == 2,

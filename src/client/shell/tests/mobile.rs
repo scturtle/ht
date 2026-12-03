@@ -5,17 +5,19 @@ fn mobile_layout_reserves_only_client_header() {
     let config = ClientShellConfig::from_config(&Config::default());
     let state = ClientShellState::new(config);
     let layout = state.layout(44, 20);
-    assert_eq!(layout.mobile_header, Rect::new(0, 0, 44, 2));
-    assert_eq!(layout.pane_surface, Rect::new(0, 2, 44, 18));
+    assert_eq!(layout.mobile_header, Rect::new(0, 0, 44, 1));
+    assert_eq!(layout.pane_surface, Rect::new(0, 1, 44, 19));
     assert_eq!(
         state.surface_size(44, 20),
-        ClientSurfaceSize { cols: 44, rows: 18 }
+        ClientSurfaceSize { cols: 44, rows: 19 }
     );
 }
 
 #[test]
-fn mobile_header_and_switcher_render_released_sections_and_stable_targets() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+fn mobile_header_alert_and_switcher_stable_targets() {
+    let mut config = Config::default();
+    config.ui.status_indicators = crate::config::StatusIndicatorStyle::Symbols;
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
     let mut projected = snapshot();
     projected.agents.push(ClientShellAgent {
         pane_id: "pane_1".into(),
@@ -42,19 +44,12 @@ fn mobile_header_and_switcher_render_released_sections_and_stable_targets() {
     state.set_pane_surface(projected_surface);
 
     let header = state.compose(44, 20).expect("mobile header");
-    let header_text = header
-        .cells
-        .iter()
-        .map(|cell| cell.symbol.as_str())
-        .collect::<String>();
-    assert!(header_text.contains("client-shell"));
-    assert!(header_text.contains("tab 1"));
-    assert!(header_text.contains("switch"));
-    assert!(frame_rows(&header)[1]
-        .split_whitespace()
-        .any(|word| word == "1"));
-    assert_eq!(state.hits.tabs[0].0.y, 1);
-    assert_eq!(state.hits.mobile_switch, Rect::new(34, 0, 10, 2));
+    let rows = frame_rows(&header);
+    assert_eq!(header.cells[43].symbol, "✕");
+    assert!(rows[0].contains("switch"));
+    assert!(rows[0].split_whitespace().any(|word| word == "1"));
+    assert!(rows[1].starts_with('X'));
+    assert_eq!(state.hits.mobile_switch, Rect::new(34, 0, 10, 1));
 
     let click = |rect: Rect| {
         RawInputEvent::Mouse(crossterm::event::MouseEvent {
@@ -68,16 +63,12 @@ fn mobile_header_and_switcher_render_released_sections_and_stable_targets() {
     assert!(opened.repaint);
     assert_eq!(state.mode, ClientShellMode::Navigate);
     let switcher = state.compose(44, 20).expect("mobile switcher");
-    let switcher_text = switcher
-        .cells
-        .chunks(switcher.width as usize)
-        .map(|row| {
-            row.iter()
-                .map(|cell| cell.symbol.as_str())
-                .collect::<String>()
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
+    let rows = frame_rows(&switcher);
+    assert!(rows[0].contains("switch") && rows[0].contains("close"));
+    assert!(rows[1].starts_with('─'));
+    assert_eq!(state.hits.mobile_close, Rect::new(34, 0, 10, 1));
+    let switcher_text = rows.join("\n");
+    assert!(!switcher_text.contains('×'));
     assert!(
         !switcher_text.contains('X'),
         "switcher must clear the pane surface"
@@ -85,7 +76,6 @@ fn mobile_header_and_switcher_render_released_sections_and_stable_targets() {
     for expected in [
         "switch",
         "close",
-        "agents",
         "spaces",
         "+ new workspace",
         "tabs",
@@ -105,6 +95,7 @@ fn mobile_header_and_switcher_render_released_sections_and_stable_targets() {
             .then_some(*rect)
         })
         .expect("workspace hit");
+    assert_eq!(workspace_hit.height, 1);
     let focused = state.handle_raw_events(vec![click(workspace_hit)]);
     assert_eq!(state.mode, ClientShellMode::Terminal);
     assert!(state.navigate_workspace_id.is_none());
@@ -115,32 +106,6 @@ fn mobile_header_and_switcher_render_released_sections_and_stable_targets() {
                 &request.action,
                 crate::actions::Action::WorkspaceFocus(params)
                     if params.workspace_id == "ws_1"
-            )
-    )));
-
-    state.compose(44, 20).expect("restored mobile header");
-    state.handle_raw_events(vec![click(state.hits.mobile_switch)]);
-    state.compose(44, 20).expect("agent switcher");
-    let agent_hit = state
-        .hits
-        .mobile_targets
-        .iter()
-        .find_map(|(rect, target)| {
-            matches!(
-                target,
-                ClientMobileTarget::Agent { pane_id, .. } if pane_id == "pane_1"
-            )
-            .then_some(*rect)
-        })
-        .expect("agent hit");
-    let focused = state.handle_raw_events(vec![click(agent_hit)]);
-    assert!(focused.actions.iter().any(|action| matches!(
-        action,
-        ClientShellAction::Endpoint { request, .. }
-            if matches!(
-                &request.action,
-                crate::actions::Action::PaneFocus(params)
-                    if params.pane_id == "pane_1"
             )
     )));
 
@@ -172,7 +137,7 @@ fn mobile_header_and_switcher_render_released_sections_and_stable_targets() {
 }
 
 #[test]
-fn mobile_background_workspace_uses_its_own_active_tab_status() {
+fn mobile_workspace_rows_are_compact_and_tabs_still_belong_to_the_focused_workspace() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     let mut projected = snapshot();
     projected.tabs.push(ClientShellTab {
@@ -214,19 +179,27 @@ fn mobile_background_workspace_uses_its_own_active_tab_status() {
     state.mode = ClientShellMode::Navigate;
     state.navigate_workspace_id = state.navigation_target("ws_2");
     let frame = state.compose(44, 20).expect("mobile switcher");
-    let text = frame
-        .cells
-        .chunks(frame.width as usize)
-        .map(|row| {
-            row.iter()
-                .map(|cell| cell.symbol.as_str())
-                .collect::<String>()
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(text.contains("feature · tab two · 2/2"), "{text}");
-    assert!(text.contains("2 · logs"), "{text}");
-    assert!(!text.contains("7 · logs"), "{text}");
+    let rows = frame_rows(&frame);
+    let visible = rows
+        .iter()
+        .skip(2)
+        .map(|row| row.trim())
+        .take_while(|row| !row.is_empty())
+        .collect::<Vec<_>>();
+    let status = status_icon(AgentStatus::Idle, state.config.status_indicators);
+    assert_eq!(
+        visible,
+        [
+            "spaces",
+            "+ new workspace",
+            &format!("{status} client-shell"),
+            &format!("{status} background"),
+            "tabs",
+            "+ new tab",
+            "tab 1",
+            "2 · logs",
+        ]
+    );
 }
 
 #[test]
@@ -283,7 +256,7 @@ fn mobile_switcher_creation_rows_reuse_client_actions() {
 fn mobile_switcher_scroll_close_and_width_transition_clear_mobile_hits() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     let mut projected = snapshot();
-    for index in 2..=8 {
+    for index in 2..=9 {
         projected.workspaces.push(ClientShellWorkspace {
             workspace_id: format!("ws_{index}"),
             active_tab_id: format!("tab_{index}"),
@@ -319,19 +292,19 @@ fn mobile_switcher_scroll_close_and_width_transition_clear_mobile_hits() {
     assert_eq!(state.mobile_switcher_scroll, 2);
     state.compose(44, 10).expect("wheel position stays stable");
     assert_eq!(state.mobile_switcher_scroll, 2);
-    for _ in 0..7 {
+    for _ in 0..8 {
         state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
             KeyCode::Down,
             KeyModifiers::empty(),
         ))]);
     }
     state.compose(44, 10).expect("revealed mobile selection");
-    assert_eq!(state.navigate_workspace_id, state.navigation_target("ws_8"));
+    assert_eq!(state.navigate_workspace_id, state.navigation_target("ws_9"));
     assert!(state.mobile_switcher_scroll > 2);
     assert!(state.hits.mobile_targets.iter().any(|(_, target)| {
         matches!(
             target,
-            ClientMobileTarget::Workspace { workspace_id, .. } if workspace_id == "ws_8"
+            ClientMobileTarget::Workspace { workspace_id, .. } if workspace_id == "ws_9"
         )
     }));
     let close = state.hits.mobile_close;
@@ -351,8 +324,10 @@ fn mobile_switcher_scroll_close_and_width_transition_clear_mobile_hits() {
     assert!(state.hits.mobile_targets.is_empty());
 
     state.mode = ClientShellMode::Navigate;
-    let short = state.compose(44, 2).expect("short mobile switcher");
-    assert_eq!(short.cells[0].symbol, "─");
-    assert!(state.hits.mobile_close.is_empty());
-    assert!(state.hits.mobile_targets.is_empty());
+    for height in [1, 2] {
+        let short = state.compose(44, height).expect("short mobile switcher");
+        assert!(frame_rows(&short)[0].contains("close"));
+        assert_eq!(state.hits.mobile_close, Rect::new(34, 0, 10, 1));
+        assert!(state.hits.mobile_targets.is_empty());
+    }
 }

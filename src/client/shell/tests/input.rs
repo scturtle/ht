@@ -721,7 +721,8 @@ fn help_overlay_uses_live_keymap_and_owns_filter_state() {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(text.contains("workspace navigation"));
+    assert!(text.contains("workspace navigator"));
+    assert!(!text.contains("open workspace switcher"));
     assert!(!text.contains("prefix mode"));
     assert!(filtered
         .cursor
@@ -909,6 +910,7 @@ fn plain_text_in_navigate_mode_runs_the_navigate_binding_on_a_report_all_host() 
     second.focused = false;
     snapshot.workspaces.push(second);
     let mut state = report_all_kitty_host_state(snapshot);
+    state.compose(44, 20).expect("mobile layout");
 
     let _ = state.handle_input_bytes(b"\x1b[97;5u");
     let _ = state.handle_input_bytes(b"\x1b[119u");

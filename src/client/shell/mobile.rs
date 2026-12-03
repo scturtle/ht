@@ -12,21 +12,21 @@ use super::*;
 const MOBILE_BUTTON_WIDTH: u16 = 10;
 
 struct MobileItem {
-    lines: Vec<Line<'static>>,
+    line: Line<'static>,
     background: Color,
     target: Option<ClientMobileTarget>,
 }
 
 impl MobileItem {
-    fn section(label: impl Into<String>, palette: &Palette) -> Self {
+    fn section(label: &str, palette: &Palette) -> Self {
         Self {
-            lines: vec![Line::from(Span::styled(
-                format!(" {} ", label.into()),
+            line: Line::from(Span::styled(
+                format!(" {label} "),
                 Style::default()
                     .fg(palette.overlay1)
                     .bg(palette.panel_bg)
                     .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
-            ))],
+            )),
             background: palette.panel_bg,
             target: None,
         }
@@ -34,13 +34,13 @@ impl MobileItem {
 
     fn action(label: &'static str, target: ClientMobileTarget, palette: &Palette) -> Self {
         Self {
-            lines: vec![Line::from(Span::styled(
+            line: Line::from(Span::styled(
                 label,
                 Style::default()
                     .fg(palette.accent)
                     .bg(palette.panel_bg)
                     .add_modifier(Modifier::BOLD),
-            ))],
+            )),
             background: palette.panel_bg,
             target: Some(target),
         }
@@ -67,160 +67,67 @@ pub(super) fn render_mobile_header(
         area.height,
     );
     hits.mobile_switch = button;
-    let status_width = button.x.saturating_sub(area.x).saturating_sub(1);
-    let status = Rect::new(area.x, area.y, status_width, 1);
-    render_header_status(buffer, status, snapshot, config);
-    render_header_button(buffer, button, snapshot, config);
-}
-
-fn render_header_status(
-    buffer: &mut Buffer,
-    area: Rect,
-    snapshot: &ClientShellSnapshot,
-    config: &ClientShellConfig,
-) {
-    if area.is_empty() {
-        return;
-    }
-    let palette = &config.palette;
-    let Some(workspace) = snapshot.focused_workspace_id.as_deref().and_then(|id| {
-        snapshot
-            .workspaces
-            .iter()
-            .find(|workspace| workspace.workspace_id == id)
-    }) else {
-        put_text(
-            buffer,
-            area.x,
-            area.y,
-            area.width,
-            " no workspace",
-            Style::default().fg(palette.text).bg(palette.panel_bg),
-        );
-        return;
-    };
-    let tab_status = compact_tab_status(snapshot, workspace);
-    let tab_width = display_width(&tab_status).saturating_add(1).min(area.width);
-    let name_width = area.width.saturating_sub(tab_width);
-    put_text(
-        buffer,
-        area.x,
-        area.y,
-        name_width.min(3),
-        &format!(
-            " {} ",
-            status_icon(workspace.agent_status, config.status_indicators)
-        ),
-        Style::default()
-            .fg(status_color(workspace.agent_status, palette))
-            .bg(palette.panel_bg),
-    );
-    put_text(
-        buffer,
-        area.x.saturating_add(3),
-        area.y,
-        name_width.saturating_sub(3),
-        &crate::ui::truncate_end(&workspace.label, usize::from(name_width.saturating_sub(4))),
-        Style::default()
-            .fg(palette.text)
-            .bg(palette.panel_bg)
-            .add_modifier(Modifier::BOLD),
-    );
-    put_text(
-        buffer,
-        area.right().saturating_sub(tab_width).saturating_add(1),
-        area.y,
-        tab_width.saturating_sub(1),
-        &tab_status,
-        Style::default().fg(palette.overlay1).bg(palette.panel_bg),
-    );
+    let alert = snapshot
+        .agents
+        .iter()
+        .any(|agent| agent.agent_status == crate::actions::AgentStatus::Blocked)
+        .then(|| {
+            status_icon(
+                crate::actions::AgentStatus::Blocked,
+                config.status_indicators,
+            )
+        });
+    render_header_button(buffer, button, "switch", palette.text, alert, palette);
 }
 
 fn render_header_button(
     buffer: &mut Buffer,
     area: Rect,
-    snapshot: &ClientShellSnapshot,
-    config: &ClientShellConfig,
+    label: &str,
+    label_color: Color,
+    alert: Option<&str>,
+    palette: &Palette,
 ) {
     if area.is_empty() {
         return;
     }
-    let palette = &config.palette;
     buffer.set_style(area, Style::default().bg(palette.surface0));
-    for y in area.y..area.bottom() {
-        put_text(
-            buffer,
-            area.x,
-            y,
-            1,
-            "│",
-            Style::default()
-                .fg(palette.surface_dim)
-                .bg(palette.surface0),
-        );
-    }
-    let label_y = if area.height > 1 { area.y + 1 } else { area.y };
-    let label = "switch";
-    let label_width = display_width(label);
     put_text(
         buffer,
-        area.x
-            .saturating_add(1)
-            .saturating_add(area.width.saturating_sub(1 + label_width) / 2),
-        label_y,
-        area.width.saturating_sub(1),
+        area.x,
+        area.y,
+        1,
+        "│",
+        Style::default()
+            .fg(palette.surface_dim)
+            .bg(palette.surface0),
+    );
+    let alert = alert.filter(|_| area.width > 1);
+    let label_width = area.width.saturating_sub(1 + u16::from(alert.is_some()));
+    let label_x = area
+        .x
+        .saturating_add(1)
+        .saturating_add(label_width.saturating_sub(display_width(label)) / 2);
+    put_text(
+        buffer,
+        label_x,
+        area.y,
+        label_width,
         label,
         Style::default()
-            .fg(palette.text)
+            .fg(label_color)
             .bg(palette.surface0)
             .add_modifier(Modifier::BOLD),
     );
-    if snapshot
-        .agents
-        .iter()
-        .any(|agent| agent.agent_status == crate::actions::AgentStatus::Blocked)
-    {
+    if let Some(alert) = alert {
         put_text(
             buffer,
             area.right().saturating_sub(1),
             area.y,
             1,
-            status_icon(
-                crate::actions::AgentStatus::Blocked,
-                config.status_indicators,
-            ),
+            alert,
             Style::default().fg(palette.red).bg(palette.surface0),
         );
-    }
-}
-
-fn mobile_endpoint_state(status: ClientEndpointStatus) -> &'static str {
-    match status {
-        ClientEndpointStatus::Connecting => "connecting",
-        ClientEndpointStatus::Online => "online",
-        #[cfg(test)]
-        ClientEndpointStatus::Reconnecting => "reconnecting",
-    }
-}
-
-fn compact_tab_status(snapshot: &ClientShellSnapshot, workspace: &ClientShellWorkspace) -> String {
-    let tabs = snapshot
-        .tabs
-        .iter()
-        .filter(|tab| tab.workspace_id == workspace.workspace_id)
-        .collect::<Vec<_>>();
-    let active = tabs
-        .iter()
-        .position(|tab| tab.tab_id == workspace.active_tab_id)
-        .unwrap_or(0);
-    let label = tabs
-        .get(active)
-        .map(|tab| tab.label.as_str())
-        .unwrap_or("1");
-    if tabs.len() <= 1 {
-        format!("tab {label}")
-    } else {
-        format!("tab {label} · {}/{}", active + 1, tabs.len())
     }
 }
 
@@ -241,27 +148,12 @@ pub(super) fn render_mobile_switcher(
     Clear.render(area, buffer);
     buffer.set_style(area, Style::default().bg(palette.panel_bg));
     hits.mobile_switch = Rect::default();
-    if area.height <= 2 {
-        *scroll = 0;
-        put_text(
-            buffer,
-            area.x,
-            area.y,
-            area.width,
-            &"─".repeat(usize::from(area.width)),
-            Style::default()
-                .fg(palette.surface_dim)
-                .bg(palette.panel_bg),
-        );
-        return;
-    }
-    let header_height = area.height.min(2);
     let close_width = MOBILE_BUTTON_WIDTH.min(area.width);
     let close = Rect::new(
         area.right().saturating_sub(close_width),
         area.y,
         close_width,
-        header_height,
+        1,
     );
     hits.mobile_close = close;
     put_text(
@@ -275,8 +167,12 @@ pub(super) fn render_mobile_switcher(
             .bg(palette.panel_bg)
             .add_modifier(Modifier::BOLD),
     );
-    render_close_button(buffer, close, palette);
-    let rule_y = area.y + header_height;
+    render_header_button(buffer, close, "close", palette.overlay1, None, palette);
+    if area.height == 1 {
+        *scroll = 0;
+        return;
+    }
+    let rule_y = close.bottom();
     put_text(
         buffer,
         area.x,
@@ -291,7 +187,7 @@ pub(super) fn render_mobile_switcher(
         area.x,
         rule_y.saturating_add(1),
         area.width,
-        area.height.saturating_sub(header_height + 1),
+        area.height - 2,
     );
     if viewport.is_empty() {
         *scroll = 0;
@@ -304,30 +200,21 @@ pub(super) fn render_mobile_switcher(
         selected_workspace_id,
         viewport.width.saturating_sub(1),
     );
-    let total_rows = items.iter().map(|item| item.lines.len()).sum::<usize>();
-    let max_scroll = total_rows.saturating_sub(usize::from(viewport.height));
+    let total_rows = items.len();
+    let viewport_rows = usize::from(viewport.height);
+    let max_scroll = total_rows.saturating_sub(viewport_rows);
     *scroll = (*scroll).min(max_scroll);
     if *reveal_workspace {
-        if let Some(selected_workspace_id) = selected_workspace_id {
-            let mut start = 0usize;
-            for item in &items {
-                let end = start.saturating_add(item.lines.len());
-                if matches!(
+        if let Some(index) = selected_workspace_id.and_then(|selected| {
+            items.iter().position(|item| {
+                matches!(
                     item.target.as_ref(),
                     Some(ClientMobileTarget::Workspace { workspace_id })
-                        if selected_workspace_id.matches(workspace_id)
-                ) {
-                    if start < *scroll {
-                        *scroll = start;
-                    } else if end > (*scroll).saturating_add(usize::from(viewport.height)) {
-                        *scroll = end
-                            .saturating_sub(usize::from(viewport.height))
-                            .min(max_scroll);
-                    }
-                    break;
-                }
-                start = end;
-            }
+                        if selected.matches(workspace_id)
+                )
+            })
+        }) {
+            *scroll = (*scroll).clamp(index.saturating_sub(viewport_rows - 1), index);
         }
         *reveal_workspace = false;
     }
@@ -349,84 +236,19 @@ pub(super) fn render_mobile_switcher(
         return;
     }
 
-    let viewport_start = *scroll;
-    let viewport_end = viewport_start.saturating_add(usize::from(viewport.height));
-    let mut document_row = 0usize;
-    for item in items {
-        let item_start = document_row;
-        let item_end = item_start.saturating_add(item.lines.len());
-        let visible_start = item_start.max(viewport_start);
-        let visible_end = item_end.min(viewport_end);
-        if visible_start < visible_end {
-            let y = viewport.y + u16::try_from(visible_start - viewport_start).unwrap_or(u16::MAX);
-            let height = u16::try_from(visible_end - visible_start).unwrap_or(u16::MAX);
-            let rect = Rect::new(content.x, y, content.width, height);
-            buffer.set_style(rect, Style::default().bg(item.background));
-            for row in visible_start..visible_end {
-                let line = item.lines[row - item_start].clone();
-                Paragraph::new(line).render(
-                    Rect::new(
-                        content.x,
-                        viewport.y + u16::try_from(row - viewport_start).unwrap_or(u16::MAX),
-                        content.width,
-                        1,
-                    ),
-                    buffer,
-                );
-            }
-            if let Some(target) = item.target {
-                hits.mobile_targets.push((rect, target));
-            }
+    for (offset, item) in items
+        .into_iter()
+        .skip(*scroll)
+        .take(viewport_rows)
+        .enumerate()
+    {
+        let y = viewport.y + offset as u16;
+        let rect = Rect::new(content.x, y, content.width, 1);
+        buffer.set_style(rect, Style::default().bg(item.background));
+        Paragraph::new(item.line).render(rect, buffer);
+        if let Some(target) = item.target {
+            hits.mobile_targets.push((rect, target));
         }
-        document_row = item_end;
-    }
-}
-
-fn render_close_button(buffer: &mut Buffer, area: Rect, palette: &Palette) {
-    if area.is_empty() {
-        return;
-    }
-    buffer.set_style(area, Style::default().bg(palette.surface0));
-    for y in area.y..area.bottom() {
-        put_text(
-            buffer,
-            area.x,
-            y,
-            1,
-            "│",
-            Style::default()
-                .fg(palette.surface_dim)
-                .bg(palette.surface0),
-        );
-    }
-    let label_width = 5;
-    let label_x = area
-        .x
-        .saturating_add(1)
-        .saturating_add(area.width.saturating_sub(1 + label_width) / 2);
-    put_text(
-        buffer,
-        label_x,
-        area.y,
-        area.width.saturating_sub(1),
-        "close",
-        Style::default()
-            .fg(palette.overlay1)
-            .bg(palette.surface0)
-            .add_modifier(Modifier::BOLD),
-    );
-    if area.height > 1 {
-        put_text(
-            buffer,
-            area.x.saturating_add(area.width / 2),
-            area.y + 1,
-            1,
-            "×",
-            Style::default()
-                .fg(palette.text)
-                .bg(palette.surface0)
-                .add_modifier(Modifier::BOLD),
-        );
     }
 }
 
@@ -442,156 +264,6 @@ fn mobile_items(
         return items;
     };
     let stale = endpoint.status != ClientEndpointStatus::Online;
-    // Preserve explicit view order and the stable priority tie-break before
-    // applying this client's arrival recency, just as the former aggregate did.
-    let mut agents =
-        super::navigation_rows::ordered_agent_pane_ids(snapshot, config.agent_panel_sort)
-            .into_iter()
-            .filter_map(|pane_id| {
-                let agent = snapshot
-                    .agents
-                    .iter()
-                    .find(|agent| agent.pane_id == pane_id)?;
-                // One scalar lookup per agent, not a map lookup per comparison.
-                let recency = endpoint
-                    .agent_recency
-                    .get(&pane_id)
-                    .copied()
-                    .unwrap_or_default();
-                Some((agent, recency))
-            })
-            .collect::<Vec<_>>();
-    if config.agent_panel_sort == crate::config::AgentPanelSortConfig::Priority {
-        agents.sort_by_key(|(agent, recency)| {
-            (
-                std::cmp::Reverse(status_priority(agent.agent_status)),
-                std::cmp::Reverse(*recency),
-            )
-        });
-    }
-    let agent_view_label = snapshot.agent_view_label.as_deref();
-    if !agents.is_empty() || agent_view_label.is_some() {
-        let title = agent_view_label
-            .map(|label| format!("agents · {label}"))
-            .unwrap_or_else(|| "agents".to_owned());
-        items.push(MobileItem::section(title, palette));
-        if agents.is_empty() {
-            items.push(MobileItem {
-                lines: vec![Line::from(Span::styled(
-                    "  no matching agents",
-                    Style::default()
-                        .fg(palette.overlay0)
-                        .bg(palette.panel_bg)
-                        .add_modifier(Modifier::DIM),
-                ))],
-                background: palette.panel_bg,
-                target: None,
-            });
-        }
-        for (agent, _) in agents {
-            let workspace = snapshot
-                .workspaces
-                .iter()
-                .find(|workspace| workspace.workspace_id == agent.workspace_id);
-            let tab = snapshot.tabs.iter().find(|tab| tab.tab_id == agent.tab_id);
-            let agent_label = agent
-                .display_agent
-                .as_deref()
-                .or(agent.name.as_deref())
-                .or(agent.agent.as_deref())
-                .unwrap_or("agent");
-            let primary = workspace
-                .map(|workspace| workspace.label.as_str())
-                .unwrap_or(agent_label);
-            let mut detail = Vec::new();
-            let workspace_tab_count = snapshot
-                .tabs
-                .iter()
-                .filter(|candidate| candidate.workspace_id == agent.workspace_id)
-                .count();
-            if let Some(tab) = tab.filter(|tab| tab.custom_label || workspace_tab_count > 1) {
-                detail.push(tab.label.clone());
-            }
-            let status_key = status_text(agent.agent_status);
-            detail.push(
-                agent
-                    .state_labels
-                    .iter()
-                    .find(|(key, _)| key == status_key)
-                    .map(|(_, label)| label.clone())
-                    .unwrap_or_else(|| {
-                        if agent.agent_status == crate::actions::AgentStatus::Unknown {
-                            "idle".to_owned()
-                        } else {
-                            status_key.to_owned()
-                        }
-                    }),
-            );
-            detail.push(agent_label.to_owned());
-            if stale {
-                detail.push(mobile_endpoint_state(endpoint.status).to_owned());
-            }
-            let background = if agent.focused {
-                palette.surface_dim
-            } else {
-                palette.panel_bg
-            };
-            let foreground = if stale {
-                palette.overlay0
-            } else {
-                palette.text
-            };
-            let dim = if stale {
-                Modifier::DIM
-            } else {
-                Modifier::empty()
-            };
-            items.push(MobileItem {
-                lines: vec![
-                    Line::from(vec![
-                        Span::styled("  ", Style::default().bg(background)),
-                        Span::styled(
-                            status_icon(agent.agent_status, config.status_indicators),
-                            Style::default()
-                                .fg(if stale {
-                                    palette.overlay0
-                                } else {
-                                    status_color(agent.agent_status, palette)
-                                })
-                                .bg(background)
-                                .add_modifier(dim),
-                        ),
-                        Span::styled(" ", Style::default().bg(background)),
-                        Span::styled(
-                            crate::ui::truncate_end(
-                                &format!("{} · {primary}", endpoint.label),
-                                usize::from(content_width.saturating_sub(5)),
-                            ),
-                            Style::default()
-                                .fg(foreground)
-                                .bg(background)
-                                .add_modifier(Modifier::BOLD | dim),
-                        ),
-                    ]),
-                    Line::from(Span::styled(
-                        crate::ui::truncate_end(
-                            &format!("  {}", detail.join(" · ")),
-                            usize::from(content_width),
-                        ),
-                        Style::default()
-                            .fg(palette.overlay0)
-                            .bg(background)
-                            .add_modifier(dim),
-                    )),
-                ],
-                background,
-                target: Some(ClientMobileTarget::Agent {
-                    pane_id: agent.pane_id.clone(),
-                }),
-            });
-        }
-    }
-
     items.push(MobileItem::section("spaces", palette));
     items.push(MobileItem::action(
         "  + new workspace",
@@ -637,16 +309,6 @@ fn mobile_items(
         } else {
             &workspace.label
         };
-        let branch = workspace.branch.as_deref().unwrap_or("shell");
-        let detail_prefix = if entry.indented {
-            if entry.last_child {
-                "       "
-            } else {
-                "  │    "
-            }
-        } else {
-            "  "
-        };
         let dim = if stale {
             Modifier::DIM
         } else {
@@ -662,55 +324,35 @@ fn mobile_items(
         } else {
             status_color(workspace.agent_status, palette)
         };
-        let stale_detail = if stale {
-            format!(" · {}", mobile_endpoint_state(endpoint.status))
-        } else {
-            String::new()
-        };
         items.push(MobileItem {
-            lines: vec![
-                Line::from(vec![
-                    Span::styled(
-                        format!("  {connector}"),
-                        Style::default()
-                            .fg(palette.overlay0)
-                            .bg(background)
-                            .add_modifier(dim),
-                    ),
-                    Span::styled(
-                        status_icon(workspace.agent_status, config.status_indicators),
-                        Style::default().fg(status).bg(background).add_modifier(dim),
-                    ),
-                    Span::styled(" ", Style::default().bg(background)),
-                    Span::styled(
-                        crate::ui::truncate_end(
-                            &format!("{} · {name}", endpoint.label),
-                            usize::from(content_width.saturating_sub(if entry.indented {
-                                8
-                            } else {
-                                5
-                            })),
-                        ),
-                        Style::default()
-                            .fg(foreground)
-                            .bg(background)
-                            .add_modifier(Modifier::BOLD | dim),
-                    ),
-                ]),
-                Line::from(Span::styled(
-                    crate::ui::truncate_end(
-                        &format!(
-                            "{detail_prefix}{branch} · {}{stale_detail}",
-                            compact_tab_status(snapshot, workspace)
-                        ),
-                        usize::from(content_width),
-                    ),
+            line: Line::from(vec![
+                Span::styled(
+                    format!("  {connector}"),
                     Style::default()
                         .fg(palette.overlay0)
                         .bg(background)
                         .add_modifier(dim),
-                )),
-            ],
+                ),
+                Span::styled(
+                    status_icon(workspace.agent_status, config.status_indicators),
+                    Style::default().fg(status).bg(background).add_modifier(dim),
+                ),
+                Span::styled(" ", Style::default().bg(background)),
+                Span::styled(
+                    crate::ui::truncate_end(
+                        name,
+                        usize::from(content_width.saturating_sub(if entry.indented {
+                            8
+                        } else {
+                            5
+                        })),
+                    ),
+                    Style::default()
+                        .fg(foreground)
+                        .bg(background)
+                        .add_modifier(Modifier::BOLD | dim),
+                ),
+            ]),
             background,
             target: Some(ClientMobileTarget::Workspace {
                 workspace_id: workspace.workspace_id.clone(),
@@ -746,13 +388,13 @@ fn mobile_items(
                 crate::ui::truncate_end(&label, usize::from(content_width.saturating_sub(3)),)
             );
             items.push(MobileItem {
-                lines: vec![Line::from(Span::styled(
+                line: Line::from(Span::styled(
                     label,
                     Style::default()
                         .fg(palette.text)
                         .bg(background)
                         .add_modifier(Modifier::BOLD),
-                ))],
+                )),
                 background,
                 target: Some(ClientMobileTarget::Tab {
                     tab_id: tab.tab_id.clone(),
@@ -829,9 +471,6 @@ impl ClientShellState {
                 Some(ClientMobileTarget::Tab { tab_id }) => {
                     self.open_tab_context_menu(tab_id, mouse.column, mouse.row)
                 }
-                Some(ClientMobileTarget::Agent { pane_id }) => {
-                    self.open_pane_context_menu(pane_id, mouse.column, mouse.row)
-                }
                 _ => return true,
             }
             outcome.repaint = true;
@@ -851,9 +490,6 @@ impl ClientShellState {
                     crate::actions::WorkspaceTarget { workspace_id },
                 ))
             }
-            Some(ClientMobileTarget::Agent { pane_id }) => Some(crate::actions::Action::PaneFocus(
-                crate::actions::PaneTarget { pane_id },
-            )),
             Some(ClientMobileTarget::Tab { tab_id }) => Some(crate::actions::Action::TabFocus(
                 crate::actions::TabTarget { tab_id },
             )),

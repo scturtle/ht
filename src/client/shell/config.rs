@@ -60,7 +60,6 @@ impl ClientShellConfig {
         Self {
             mobile_width_threshold: config.ui.mobile_width_threshold,
             tab_bar_position: config.ui.tab_bar_position,
-            agent_panel_sort: config.ui.agent_panel_sort,
             status_indicators: config.ui.status_indicators,
             toast_delivery: config.ui.toast.delivery,
             toast_delay_seconds: config.ui.toast.delay_seconds,
@@ -109,7 +108,6 @@ impl ClientShellConfig {
             let ui = &config.ui;
             self.mobile_width_threshold = ui.mobile_width_threshold;
             self.tab_bar_position = ui.tab_bar_position;
-            self.agent_panel_sort = ui.agent_panel_sort;
             self.status_indicators = ui.status_indicators;
             self.toast_delivery = ui.toast.delivery;
             self.toast_delay_seconds = ui.toast.delay_seconds;
@@ -130,7 +128,7 @@ impl ClientShellConfig {
 
     pub(super) fn layout(&self, cols: u16, rows: u16) -> ClientShellLayout {
         if cols <= self.mobile_width_threshold {
-            let header_height = rows.min(2);
+            let header_height = rows.min(1);
             return ClientShellLayout {
                 tab_bar: Rect::default(),
                 mobile_header: Rect::new(0, 0, cols, header_height),
@@ -240,7 +238,6 @@ accent = "#abcdef"
         let mut shell = ClientShellConfig::from_config(&Config::default());
         let mut next = Config::default();
         next.ui.tab_bar_position = TabBarPositionConfig::Top;
-        next.ui.agent_panel_sort = crate::config::AgentPanelSortConfig::Priority;
         next.ui.status_indicators = crate::config::StatusIndicatorStyle::Symbols;
         next.keys.prefix = crate::config::BindingConfig::one("ctrl+b");
 
@@ -248,10 +245,6 @@ accent = "#abcdef"
 
         assert!(diagnostics.is_empty());
         assert_eq!(shell.tab_bar_position, TabBarPositionConfig::Top);
-        assert_eq!(
-            shell.agent_panel_sort,
-            crate::config::AgentPanelSortConfig::Priority
-        );
         assert_eq!(
             shell.status_indicators,
             crate::config::StatusIndicatorStyle::Symbols

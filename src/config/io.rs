@@ -1016,6 +1016,7 @@ sidebar_min_width = -5
 sidebar_max_width = []
 sidebar_start_collapsed = "retired"
 sidebar_collapsed_mode = 17
+agent_panel_sort = "priority"
 redraw_on_focus_gained = false
 mobile_width_threshold = 72
 [ui.sidebar.agents]
@@ -1046,6 +1047,7 @@ accent = "#123456"
             "ui.sidebar_max_width",
             "ui.sidebar_start_collapsed",
             "ui.sidebar_collapsed_mode",
+            "ui.agent_panel_sort",
             "ui.sidebar",
             "theme.custom.sidebar_bg",
         ] {

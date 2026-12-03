@@ -90,7 +90,6 @@ pub(in crate::client::shell) fn render_tab_bar(
     area: Rect,
     bar: &TabBarEntries<'_>,
     config: &ClientShellConfig,
-    narrow_header: bool,
     tab_scroll: &mut usize,
     reveal_focused_tab: &mut bool,
     tab_drag_insert_index: Option<usize>,
@@ -128,8 +127,9 @@ pub(in crate::client::shell) fn render_tab_bar(
             .saturating_add(new_tab_width)
     };
     let (mut labels, mut desired_widths) = measure(false);
-    let compact =
-        (bar.grouped || narrow_header) && total(&desired_widths, NEW_TAB_WIDTH) > area.width;
+    // Desktop uses the full width; the mobile strip is narrower than its header.
+    let compact = (bar.grouped || area.width <= config.mobile_width_threshold)
+        && total(&desired_widths, NEW_TAB_WIDTH) > area.width;
     if compact {
         (labels, desired_widths) = measure(true);
     }

@@ -271,6 +271,7 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
                 &state.endpoint,
                 &state.config.keybinds,
                 &state.config.palette,
+                !layout.mobile_header.is_empty(),
             ),
         }
         .unwrap();

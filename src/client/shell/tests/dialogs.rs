@@ -34,6 +34,10 @@ fn painted_dialog(area: Rect, palette: &Palette) -> PaintedDialog {
         &state.endpoint,
         &state.config.keybinds,
         palette,
+        !state
+            .layout(area.width, area.height)
+            .mobile_header
+            .is_empty(),
     )
     .expect("dialog fits");
     PaintedDialog {
@@ -181,6 +185,10 @@ fn help_frames_keep_existing_search_wrapping_scroll_cursor_and_hits() {
                         &state.endpoint,
                         &state.config.keybinds,
                         &palette,
+                        !state
+                            .layout(area.width, area.height)
+                            .mobile_header
+                            .is_empty(),
                     )
                     .map(|frame| {
                         (
@@ -206,10 +214,10 @@ fn help_frames_keep_existing_search_wrapping_scroll_cursor_and_hits() {
     assert_eq!(
         hashes,
         [
-            17531934096736559274,
-            16244457565041078871,
-            15074649226930433352,
-            1834709985684402153,
+            13477880346722743607,
+            4488933932616665151,
+            6280374500574959512,
+            18154478567130766990,
         ]
     );
 }

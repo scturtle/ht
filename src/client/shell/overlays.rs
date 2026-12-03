@@ -28,6 +28,7 @@ pub(crate) fn render_client_overlay(
     endpoints: &ClientShellEndpoint,
     k: &LiveKeybindConfig,
     p: &Palette,
+    mobile_layout: bool,
 ) -> Option<OverlayRender> {
     if !matches!(
         o,
@@ -44,7 +45,7 @@ pub(crate) fn render_client_overlay(
     }
     match o {
         ClientShellOverlay::Rename(v) => render_rename_overlay(b, v, p),
-        ClientShellOverlay::Help(v) => render_help_overlay(b, v, k, p),
+        ClientShellOverlay::Help(v) => render_help_overlay(b, v, k, p, mobile_layout),
         ClientShellOverlay::Navigator(v) => render_navigator_overlay(b, v, endpoints, p),
         ClientShellOverlay::ContextMenu(_) | ClientShellOverlay::GlobalMenu(_) => None,
     }
@@ -237,7 +238,7 @@ fn render_navigator_overlay(
         q.x + 2,
         q.y,
         q.width.saturating_sub(4),
-        &format!(" Go to · {count} "),
+        &format!(" Workspace navigator · {count} "),
         Style::default().fg(p.accent).bg(p.panel_bg),
     );
     let body = Rect::new(i.x, i.y, i.width, i.height.saturating_sub(3));
@@ -275,24 +276,31 @@ fn render_navigator_overlay(
     {
         let rect = Rect::new(body.x, body.y + (ix - scroll) as u16, row_width, 1);
         row_hits.push((rect, r.target.clone()));
-        let st = if r.stale {
-            Style::default()
-                .fg(p.overlay0)
-                .bg(if ix == selected {
-                    p.surface0
-                } else {
-                    p.panel_bg
-                })
-                .add_modifier(Modifier::DIM)
-        } else if ix == selected {
-            Style::default()
-                .fg(panel_contrast_fg(p))
-                .bg(p.accent)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(p.text).bg(p.panel_bg)
-        };
         let is_pane = matches!(r.target, ClientNavigatorTarget::Pane { .. });
+        let is_selected = ix == selected;
+        let accent_selection = is_selected && !r.stale;
+        let bg = if accent_selection {
+            p.accent
+        } else if is_selected {
+            p.surface0
+        } else if r.active_tab {
+            p.active_row_bg
+        } else {
+            p.panel_bg
+        };
+        let st = Style::default().bg(bg);
+        let st = if r.stale {
+            st.fg(p.overlay0).add_modifier(Modifier::DIM)
+        } else if accent_selection {
+            st.fg(panel_contrast_fg(p))
+        } else {
+            st.fg(p.text)
+        };
+        let st = if !is_pane {
+            st.add_modifier(Modifier::BOLD)
+        } else {
+            st
+        };
         let connector = if !is_pane {
             ""
         } else if rows
@@ -306,17 +314,13 @@ fn render_navigator_overlay(
         let padding = u16::from(r.depth.saturating_sub(u8::from(is_pane))) * 2 + 1;
         let connector_x = rect.x + padding;
         let indent = format!("{:width$}{connector}", "", width = usize::from(padding));
-        let current = if r.current { "◆ " } else { "" };
-        let status = r.status.map(status_dot).unwrap_or_default();
-        let status_separator = if status.is_empty() { "" } else { " " };
-        let label = format!("{indent}{current}{status}{status_separator}{}", r.label);
-        let st = if r.status.is_none() {
-            st.add_modifier(Modifier::BOLD)
-        } else {
-            st
-        };
+        let status = r
+            .status
+            .filter(|status| *status != crate::actions::AgentStatus::Unknown);
+        let (icon, separator) = status.map_or(("", ""), |status| (status_dot(status), " "));
+        let label = format!("{indent}{icon}{separator}{}", r.label);
         b.set_style(rect, st);
-        let columns = if r.status.is_some() {
+        let columns = if is_pane {
             if rect.width >= 64 {
                 24
             } else if rect.width >= 36 {
@@ -342,29 +346,33 @@ fn render_navigator_overlay(
                 rect.y,
                 rect.right().saturating_sub(connector_x).min(2),
                 connector,
-                if r.stale || ix == selected {
+                if r.stale || is_selected {
                     st
                 } else {
                     st.fg(p.overlay0)
                 },
             );
         }
-        if let Some(status) = r.status {
-            let prefix = format!("{indent}{current}");
-            let status_style = if r.stale || ix == selected {
+        if let Some(status) = status {
+            let status_style = if r.stale || accent_selection {
                 st
             } else {
-                Style::default().fg(status_color(status, p)).bg(p.panel_bg)
+                st.fg(status_color(status, p))
             };
+            let status_x = connector_x.saturating_add(display_width(connector));
             put_text(
                 b,
-                rect.x.saturating_add(display_width(&prefix)),
+                status_x,
                 rect.y,
-                display_width(status_dot(status)),
-                status_dot(status),
+                rect.right()
+                    .saturating_sub(status_x)
+                    .min(display_width(icon)),
+                icon,
                 status_style,
             );
-            let meta_style = if r.stale || ix == selected {
+        }
+        if is_pane {
+            let meta_style = if r.stale || is_selected {
                 st
             } else {
                 st.fg(p.overlay0)
@@ -385,16 +393,11 @@ fn render_navigator_overlay(
                     rect.right() - 11,
                     rect.y,
                     11,
-                    if r.agent.is_some() {
-                        status_text(status)
-                    } else {
-                        "shell"
-                    },
+                    r.status.map_or("shell", status_text),
                     meta_style,
                 );
             }
-        }
-        if r.status.is_none() && !r.meta.is_empty() {
+        } else if !r.meta.is_empty() {
             let label_width = display_width(&label).min(rect.width);
             let meta = Rect::new(
                 rect.x.saturating_add(label_width).saturating_add(1),
@@ -452,11 +455,12 @@ fn help_lines(
     query: &str,
     palette: &Palette,
     styles: &DialogStyles,
+    mobile_layout: bool,
 ) -> Vec<(usize, ratatui::text::Line<'static>)> {
     use ratatui::text::{Line, Span};
 
     let groups = keybind_help::filter_keybind_help_groups(
-        keybind_help::keybind_help_groups(&keybinds.keybinds, &keybinds.prefix),
+        keybind_help::keybind_help_groups(&keybinds.keybinds, &keybinds.prefix, mobile_layout),
         query,
     );
     let key_width = groups
@@ -501,6 +505,7 @@ fn render_help_overlay(
     h: &ClientHelpOverlay,
     k: &LiveKeybindConfig,
     p: &Palette,
+    mobile_layout: bool,
 ) -> Option<OverlayRender> {
     use ratatui::widgets::{Paragraph, Widget, Wrap};
 
@@ -551,7 +556,7 @@ fn render_help_overlay(
     };
 
     let body = Rect::new(i.x, i.y + 3, i.width, i.height.saturating_sub(4));
-    let lines = help_lines(k, &h.query, p, &styles);
+    let lines = help_lines(k, &h.query, p, &styles, mobile_layout);
     let viewport_rows = usize::from(body.height.max(1));
     let wrapped_rows = |width: u16| {
         let width = usize::from(width.max(1));

@@ -12,9 +12,9 @@ macro_rules! key_fields {
                 rename_workspace: BindingConfig = BindingConfig::one("prefix+shift+w") => action;
                 /// Close the selected workspace. Unbound by default.
                 close_workspace: BindingConfig = BindingConfig::empty() => action;
-                /// Open the workspace navigation surface.
+                /// Open the mobile workspace switcher.
                 workspace_picker: BindingConfig = BindingConfig::one("prefix+w") => action;
-                /// Open the session navigator.
+                /// Open the workspace navigator.
                 goto: BindingConfig = BindingConfig::one("prefix+g") => action;
             }
             actions {

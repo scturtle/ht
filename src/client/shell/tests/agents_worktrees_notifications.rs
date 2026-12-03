@@ -55,81 +55,6 @@ fn last_pane_action_resolves_to_stable_pane_id() {
 }
 
 #[test]
-fn active_agent_view_controls_row_order() {
-    let mut projected = snapshot();
-    let mut second_pane = projected.panes[0].clone();
-    second_pane.pane_id = "pane_2".into();
-    second_pane.focused = false;
-    projected.panes.push(second_pane.clone());
-    let mut third_pane = second_pane;
-    third_pane.pane_id = "pane_3".into();
-    projected.panes.push(third_pane);
-    projected.agents = vec![
-        ClientShellAgent {
-            pane_id: "pane_1".into(),
-            workspace_id: "ws_1".into(),
-            tab_id: "tab_1".into(),
-            name: Some("first".into()),
-            display_agent: None,
-            agent: Some("pi".into()),
-            title: None,
-            terminal_title: None,
-            terminal_title_stripped: None,
-            agent_status: AgentStatus::Idle,
-            state_change_seq: 1,
-            state_labels: Vec::new(),
-            tokens: Vec::new(),
-            focused: true,
-        },
-        ClientShellAgent {
-            pane_id: "pane_2".into(),
-            workspace_id: "ws_1".into(),
-            tab_id: "tab_1".into(),
-            name: Some("second".into()),
-            display_agent: None,
-            agent: Some("pi".into()),
-            title: None,
-            terminal_title: None,
-            terminal_title_stripped: None,
-            agent_status: AgentStatus::Blocked,
-            state_change_seq: 2,
-            state_labels: Vec::new(),
-            tokens: Vec::new(),
-            focused: false,
-        },
-        ClientShellAgent {
-            pane_id: "pane_3".into(),
-            workspace_id: "ws_1".into(),
-            tab_id: "tab_1".into(),
-            name: Some("third".into()),
-            display_agent: None,
-            agent: Some("pi".into()),
-            title: None,
-            terminal_title: None,
-            terminal_title_stripped: None,
-            agent_status: AgentStatus::Idle,
-            state_change_seq: 3,
-            state_labels: Vec::new(),
-            tokens: Vec::new(),
-            focused: false,
-        },
-    ];
-    projected.agent_view_label = Some("review".into());
-    projected.agent_order = vec!["pane_2".into(), "pane_3".into()];
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
-    state.set_snapshot(Box::new(projected));
-    state.set_pane_surface(surface());
-    state.compose(106, 30).expect("frame");
-    assert_eq!(
-        navigation_rows::ordered_agent_pane_ids(
-            state.endpoint.snapshot.as_deref().unwrap(),
-            state.config.agent_panel_sort
-        ),
-        ["pane_2", "pane_3"]
-    );
-}
-
-#[test]
 fn workspace_actions_preserve_selected_target_without_confirmation() {
     let mut snapshot = snapshot();
     let mut second = snapshot.workspaces[0].clone();
@@ -197,6 +122,7 @@ fn navigate_mode_selects_workspace_locally_then_focuses_by_stable_id() {
     state.set_snapshot(Box::new(snapshot));
     state.set_pane_surface(surface());
 
+    state.compose(44, 20).expect("mobile layout");
     assert!(state.handle_input_bytes(&[0x01]).actions.is_empty());
     let enter_navigate = state.handle_input_bytes(b"w");
     assert!(enter_navigate.repaint);
@@ -211,7 +137,7 @@ fn navigate_mode_selects_workspace_locally_then_focuses_by_stable_id() {
     let move_selection = state.handle_input_bytes(b"\x1b[B");
     assert!(move_selection.actions.is_empty());
     assert_eq!(state.navigate_workspace_id, state.navigation_target("ws_2"));
-    let frame = state.compose(106, 20).expect("navigate frame");
+    let frame = state.compose(44, 20).expect("navigate frame");
     let text = frame
         .cells
         .chunks(frame.width as usize)
@@ -223,7 +149,7 @@ fn navigate_mode_selects_workspace_locally_then_focuses_by_stable_id() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(text.contains("second"));
-    assert!(text.contains("NAVIGATE"));
+    assert!(text.contains("switch"));
 
     let focus = state.handle_input_bytes(b"\r");
     let [ClientShellAction::Endpoint { request, .. }] = &focus.actions[..] else {

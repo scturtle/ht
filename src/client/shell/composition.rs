@@ -151,8 +151,18 @@ impl ClientShellState {
     ) -> Option<crate::client::frame_output::ComposedFrame> {
         self.last_composed_at = Some(std::time::Instant::now());
         self.selection_repaint_deadline = None;
-        if self.last_composed_size != Some((cols, rows)) && self.mode == ClientShellMode::Navigate {
-            self.reveal_mobile_workspace = true;
+        let layout = self.layout(cols, rows);
+        let mobile_layout = !layout.mobile_header.is_empty();
+        if !mobile_layout {
+            self.mobile_switcher_suspended = false;
+        }
+        if self.mode == ClientShellMode::Navigate {
+            if !mobile_layout {
+                self.mode = self.copy_or_terminal_mode();
+                self.navigate_workspace_id = None;
+            } else if self.last_composed_size != Some((cols, rows)) {
+                self.reveal_mobile_workspace = true;
+            }
         }
         self.last_composed_size = Some((cols, rows));
         let valid_navigation_target = self.mode == ClientShellMode::Navigate
@@ -172,7 +182,6 @@ impl ClientShellState {
         if snapshot.boot_id != surface.boot_id || snapshot.revision != surface.projection_revision {
             return None;
         }
-        let layout = self.layout(cols, rows);
         let chrome_width = layout.tab_bar.width.max(layout.mobile_header.width);
         if self.last_tab_bar_width != Some(chrome_width) {
             self.last_tab_bar_width = Some(chrome_width);
@@ -232,9 +241,8 @@ impl ClientShellState {
                 pixel_height: pane.pixel_height,
             })
             .collect();
-        let mobile_navigate_panel = !layout.mobile_header.is_empty()
-            && self.mode == ClientShellMode::Navigate
-            && self.endpoint_error.is_none();
+        let mobile_navigate_panel =
+            self.mode == ClientShellMode::Navigate && self.endpoint_error.is_none();
         let mode_bar = if mobile_navigate_panel || self.overlay.is_some() {
             None
         } else {
@@ -483,13 +491,13 @@ impl ClientShellState {
                 &mut self.reveal_mobile_workspace,
                 &mut self.hits,
             );
-            if let Some((label, status)) = active_lifecycle.as_ref() {
+            if let Some((label, status)) = active_lifecycle.as_ref().filter(|_| rows > 1) {
                 let _ = endpoint_notices::render_lifecycle_banner(
                     &mut composed,
                     Rect::new(0, 0, cols, rows),
                     label,
                     *status,
-                    2,
+                    1,
                     &self.config.palette,
                 );
             }
@@ -534,6 +542,7 @@ impl ClientShellState {
                     &self.endpoint,
                     &self.config.keybinds,
                     &self.config.palette,
+                    mobile_layout,
                 )?;
                 occlusion.cover(rendered.area);
                 self.hits.overlay_primary = rendered.primary;

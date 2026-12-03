@@ -157,7 +157,7 @@ detach = "prefix+x"
             .collect::<String>();
         assert_eq!(
             hints.trim_end(),
-            " PREFIX  esc cancel  ctrl+b send prefix  w workspace nav  ? keybinds"
+            " PREFIX  esc cancel  ctrl+b send prefix  g workspace navigator  ? keybinds"
         );
         assert_eq!(frame.cells[..hint_start], normal.cells[..hint_start]);
         assert_eq!(frame.cells[row_end..], normal.cells[row_end..]);
