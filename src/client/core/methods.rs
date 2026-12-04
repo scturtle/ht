@@ -117,6 +117,10 @@ impl Session {
                     pane: self.pane_info(id)?,
                 })
             }
+            M::PaneFocusPrevious(()) => {
+                self.model.focus_previous()?;
+                Ok(R::Ok {})
+            }
             M::PaneRename(p) => self.rename_pane(p),
             M::PaneEditScrollback(p) => self.create_app_scrollback_tab(p),
             M::PaneClose(p) => {
@@ -219,6 +223,7 @@ impl Session {
                     actions::Action::PaneClose(_)
                         | actions::Action::PaneEditScrollback(_)
                         | actions::Action::PaneFocus(_)
+                        | actions::Action::PaneFocusPrevious(())
                         | actions::Action::WorkspaceCreate(_)
                         | actions::Action::WorkspaceClose(_)
                         | actions::Action::WorkspaceFocus(_)

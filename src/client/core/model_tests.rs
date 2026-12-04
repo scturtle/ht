@@ -24,6 +24,7 @@ impl Model {
             id: tab.into(), label: String::new(), panes: TabLayout::new(ids.clone(), None).unwrap(),
         });
         self.repair_focus(None);
+        self.record_focus();
         self.revision += 1;
         ids
     }
@@ -73,6 +74,95 @@ fn only_confirmed_program_exit_completes_membership() {
     for reason in ["holder_lost", "server_stop", "stopped_by_restart", "host_shutdown", ""] {
         assert!(!program_completed(&json!({"state":"finished","reason":reason})));
     }
+}
+
+fn history_model() -> Model {
+    let mut model = Model::new("focus-history".into());
+    model.add_test_tab("space", "one", [json!({"address":"first"})]);
+    model.add_test_tab(
+        "space",
+        "two",
+        [json!({"address":"sibling"}), json!({"address":"origin"})],
+    );
+    model.add_test_tab("space", "three", [json!({"address":"current"})]);
+    model.add_test_tab("other-space", "other", [json!({"address":"other"})]);
+    model
+}
+
+#[test]
+fn closing_live_panes_follows_exact_focus_history_not_tab_order() {
+    let mut model = history_model();
+    let origin = model.id("origin").unwrap();
+    model.focus(origin).unwrap();
+    model.focus_tab("three").unwrap();
+    model.focus_workspace("other-space").unwrap();
+
+    model.remove(model.id("current").unwrap()); // Background close never steals focus.
+    assert_eq!(model.active_workspace, "other-space");
+    model.remove(model.id("other").unwrap()); // Skip the closed pane in the history.
+    assert_eq!(model.active_tab(), Some("two"));
+    assert_eq!(model.focused(), Some(origin));
+    model.remove(origin); // Prefer the last visited pane over an unvisited sibling.
+    assert_eq!(model.focused(), model.id("first"));
+    assert_eq!(model.focus_history_addresses().collect::<Vec<_>>(), ["first"]);
+}
+
+#[test]
+fn last_pane_toggles_between_actual_focus_targets() {
+    let mut model = history_model();
+    let origin = model.id("origin").unwrap();
+    model.focus_previous().unwrap();
+    assert_eq!(model.focused(), model.id("first")); // No previous pane yet.
+    model.focus(origin).unwrap();
+    model.focus(origin).unwrap();
+    assert_eq!(model.focus_history_addresses().collect::<Vec<_>>(), ["first", "origin"]);
+    model.focus_previous().unwrap();
+    assert_eq!(model.focused(), model.id("first"));
+    model.focus_previous().unwrap();
+    assert_eq!(model.focused(), Some(origin));
+}
+
+#[test]
+fn app_projection_removal_uses_the_same_focus_history() {
+    let mut model = history_model();
+    model.focus(model.id("origin").unwrap()).unwrap();
+    model.focus_tab("three").unwrap();
+    let doc = Organization {
+        workspaces: vec![organization::Workspace {
+            id: "space".into(),
+            label: String::new(),
+            tabs: vec![
+                organization::Tab {
+                    id: "one".into(),
+                    label: String::new(),
+                    panes: vec!["first".into()],
+                },
+                organization::Tab {
+                    id: "two".into(),
+                    label: String::new(),
+                    panes: vec!["sibling".into(), "origin".into()],
+                },
+            ],
+        }],
+    };
+    model.install_projection(doc, &HashMap::new()).unwrap();
+    assert_eq!(model.focused(), model.id("origin"));
+    assert_eq!(model.focus_history_addresses().collect::<Vec<_>>(), ["first", "origin"]);
+}
+
+#[test]
+fn focus_history_rebinds_across_projections_and_skips_missing_panes() {
+    let mut model = history_model();
+    model.restore_focus_history(["other", "first", "other", "origin", "expired"].into_iter());
+    assert_eq!(model.focused(), model.id("origin"));
+    assert_eq!(model.focus_history_addresses().collect::<Vec<_>>(), ["first", "other", "origin"]);
+
+    let mut reconnected = history_model();
+    reconnected.remove(reconnected.id("origin").unwrap());
+    reconnected.restore_focus_history(model.focus_history_addresses());
+    assert_eq!(reconnected.focused(), reconnected.id("other"));
+    reconnected.focus_previous().unwrap();
+    assert_eq!(reconnected.focused(), reconnected.id("first"));
 }
 
 #[test]

@@ -147,9 +147,13 @@ impl Session {
         if super::super::app_layout::terminal_ended(&facts) {
             // The App owns the shared layout and reconciles exited terminals
             // itself. Drop the pane locally without writing its document.
+            let focused = self.model.focused() == Some(id);
             self.model.remove(id);
             self.snapshot_dirty = true;
             self.sync_views()?;
+            if focused {
+                self.save()?;
+            }
             return Ok(());
         }
         let record = self

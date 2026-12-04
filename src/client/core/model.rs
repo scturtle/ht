@@ -25,6 +25,8 @@ pub(super) struct Model {
     pub organization: Organization<TabLayout>,
     pub active_workspace: String,
     pub active_tabs: HashMap<String, String>,
+    // Oldest to newest, with each currently projected pane present at most once.
+    focus_history: Vec<PaneId>,
 }
 
 pub(super) fn invalid(message: impl Into<String>) -> io::Error {
@@ -62,6 +64,7 @@ impl Model {
             },
             active_workspace: String::new(),
             active_tabs: HashMap::new(),
+            focus_history: Vec::new(),
         }
     }
     pub fn id(&self, address: &str) -> Option<PaneId> {
@@ -129,10 +132,12 @@ impl Model {
             return Err(invalid("Core workspace not found"));
         }
         self.active_workspace = id.into();
+        self.record_focus();
         self.revision += 1;
         Ok(())
     }
-    pub fn focus_tab(&mut self, id: &str) -> io::Result<()> {
+
+    fn select_tab(&mut self, id: &str) -> io::Result<()> {
         let workspace = self
             .organization
             .workspaces
@@ -141,24 +146,101 @@ impl Model {
             .ok_or_else(|| invalid("Core tab not found"))?;
         self.active_workspace = workspace.id.clone();
         self.active_tabs.insert(workspace.id.clone(), id.into());
+        Ok(())
+    }
+
+    pub fn focus_tab(&mut self, id: &str) -> io::Result<()> {
+        self.select_tab(id)?;
+        self.record_focus();
         self.revision += 1;
         Ok(())
     }
-    pub fn focus(&mut self, id: PaneId) -> io::Result<()> {
+
+    fn select_pane(&mut self, id: PaneId) -> io::Result<()> {
         let tab = self
             .context(id)
             .map(|(_, t)| t.id.clone())
             .ok_or_else(|| invalid("pane not found"))?;
-        self.focus_tab(&tab)?;
+        self.select_tab(&tab)?;
         if let Some(layout) = self.tab_layout_mut(&tab) {
             layout.focus_pane(id);
         }
         Ok(())
     }
+
+    pub fn focus(&mut self, id: PaneId) -> io::Result<()> {
+        // Select the tab and its requested pane as one focus transition.
+        self.select_pane(id)?;
+        self.record_focus();
+        self.revision += 1;
+        Ok(())
+    }
+
+    pub fn focus_previous(&mut self) -> io::Result<()> {
+        let current = self.focused();
+        if let Some(id) = self
+            .focus_history
+            .iter()
+            .rev()
+            .copied()
+            .find(|id| Some(*id) != current)
+        {
+            self.focus(id)?;
+        }
+        Ok(())
+    }
+
+    fn record_focus(&mut self) {
+        let Some(id) = self.focused() else {
+            return;
+        };
+        if self.focus_history.last() != Some(&id) {
+            self.focus_history.retain(|pane| *pane != id);
+            self.focus_history.push(id);
+        }
+    }
+
+    fn restore_surviving_focus(&mut self, previous: Option<PaneId>) {
+        self.focus_history
+            .retain(|id| self.records.contains_key(id));
+        let target = previous
+            .filter(|id| self.records.contains_key(id))
+            .or_else(|| self.focus_history.last().copied());
+        if let Some(id) = target.filter(|id| Some(*id) != self.focused()) {
+            let _ = self.select_pane(id);
+        }
+        self.record_focus();
+    }
+
+    pub(super) fn focus_history_addresses(&self) -> impl DoubleEndedIterator<Item = &str> {
+        self.focus_history
+            .iter()
+            .filter_map(|id| self.records.get(id).map(|record| record.address.as_str()))
+    }
+
+    pub(super) fn restore_focus_history<'a>(
+        &mut self,
+        addresses: impl DoubleEndedIterator<Item = &'a str>,
+    ) {
+        // Addresses, unlike projection-local PaneIds, survive reattach.
+        let mut seen = HashSet::new();
+        self.focus_history = addresses
+            .rev()
+            .filter_map(|address| self.id(address))
+            .filter(|id| seen.insert(*id))
+            .collect();
+        self.focus_history.reverse();
+        if let Some(id) = self.focus_history.last().copied() {
+            let _ = self.select_pane(id);
+        }
+        self.record_focus();
+    }
+
     pub fn remove(&mut self, id: PaneId) {
         let Some(tab) = self.context(id).map(|(_, t)| t.id.clone()) else {
             return;
         };
+        let previous_focus = self.focused();
         // The original closed workspaces by index and selected the workspace that
         // took the closed one's position, clamped to the last. Record that
         // position before anything shifts.
@@ -180,6 +262,7 @@ impl Model {
         }
         self.records.remove(&id);
         self.repair_focus(active_index);
+        self.restore_surviving_focus(previous_focus);
         self.revision += 1;
     }
     fn repair_focus(&mut self, active_index: Option<usize>) {
@@ -258,6 +341,7 @@ impl Model {
         })?;
 
         // Nothing in the model changes until the new projection is complete.
+        let previous_focus = self.focused();
         let active_index = self
             .organization
             .workspaces
@@ -267,6 +351,7 @@ impl Model {
         self.records.extend(added);
         self.organization = organization;
         self.repair_focus(active_index);
+        self.restore_surviving_focus(previous_focus);
         self.revision += 1;
         Ok(())
     }

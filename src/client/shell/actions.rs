@@ -216,7 +216,8 @@ impl ClientShellState {
         let changes_focus = match &method {
             crate::actions::Action::WorkspaceFocus(_)
             | crate::actions::Action::TabFocus(_)
-            | crate::actions::Action::PaneFocus(_) => true,
+            | crate::actions::Action::PaneFocus(_)
+            | crate::actions::Action::PaneFocusPrevious(()) => true,
             crate::actions::Action::WorkspaceCreate(params) => params.focus,
             crate::actions::Action::TabCreate(params) => params.focus,
             _ => false,
@@ -588,17 +589,7 @@ impl ClientShellState {
             KeybindAction::EditScrollback => Some(Action::PaneEditScrollback(PaneTarget {
                 pane_id: focused_pane?,
             })),
-            KeybindAction::LastPane => {
-                let pane_id = self.previous_pane_id.as_ref()?;
-                if Some(pane_id.as_str()) == focused_pane.as_deref()
-                    || !snapshot.panes.iter().any(|pane| &pane.pane_id == pane_id)
-                {
-                    return None;
-                }
-                Some(Action::PaneFocus(PaneTarget {
-                    pane_id: pane_id.clone(),
-                }))
-            }
+            KeybindAction::LastPane => focused_pane.map(|_| Action::PaneFocusPrevious(())),
             _ => None,
         }
     }

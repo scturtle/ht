@@ -93,5 +93,12 @@ pub(super) fn restore_preferences(path: &Path, model: &mut Model) -> io::Result<
     if let Some(workspace) = value["active_workspace"].as_str() {
         let _ = model.focus_workspace(workspace);
     }
+    model.restore_focus_history(
+        value["focus_history"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str),
+    );
     Ok(())
 }

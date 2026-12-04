@@ -62,6 +62,7 @@ actions! {
     PaneCopyMotion(PaneCopyMotionParams) => "pane.copy_motion";
     PaneCopySearch(PaneCopySearchParams) => "pane.copy_search";
     PaneFocus(PaneTarget) => "pane.focus";
+    PaneFocusPrevious(()) => "pane.focus_previous";
     PaneRename(PaneRenameParams) => "pane.rename";
     PaneClose(PaneTarget) => "pane.close";
     PaneEditScrollback(PaneTarget) => "pane.edit_scrollback";

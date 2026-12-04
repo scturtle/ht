@@ -26,7 +26,7 @@ import tty
 
 tty.setraw(0)
 os.write(1, b"\\x1b[?1002h\\x1b[?1006h")
-os.write(1, ("EDITOR_HISTORY 中文\\r\\n" + "filler\\r\\n" * 40 + "PANE_READY").encode())
+os.write(1, ("EDITOR_HISTORY 中文\\r\\n" + "filler\\r\\n" * 40 + f"PANE_READY:{os.getpid()}").encode())
 with (Path.home() / "mouse").open("ab", buffering=0) as received:
     while data := os.read(0, 4096):
         received.write(data)
@@ -42,9 +42,10 @@ printf 'EDITOR_READY\\n'
 read -r unused
 ''')
         editor.chmod(0o700)
-        env.update(VISUAL=f"{shlex.quote(str(editor))} --test-editor", EDITOR="false", TMPDIR=scratch)
+        env.update(VISUAL=f"{shlex.quote(str(editor))} --test-editor", EDITOR="false",
+                   TMPDIR=scratch, HERDR_CORE_CLIENT_ID="pane-actions-smoke")
         Path(env["HERDR_CONFIG_PATH"]).write_text(
-            f'[terminal]\ndefault_shell = "{source}"\n[keys]\ndetach = "f10"\n'
+            f'[terminal]\ndefault_shell = "{source}"\n[keys]\ndetach = "f10"\nlast_pane = "f9"\n'
         )
         viewer = None
 
@@ -69,10 +70,19 @@ read -r unused
 
         try:
             viewer = UI.Viewer(env)
-            x, y = UI.until(lambda: locate("PANE_READY"), "mouse-reporting source pane")
-            pane, = hc("ls")["terminals"]
-            address = pane["address"]
+            UI.until(lambda: locate("PANE_READY"), "first mouse-reporting pane")
+            first, = hc("ls")["terminals"]
+            first_address = first["address"]
+            first_ready = f'PANE_READY:{hc("get", first_address)["pid"]}'
+            viewer.send(b"\x01c")
+            address = UI.until(
+                lambda: next((pane["address"] for pane in hc("ls")["terminals"]
+                              if pane["address"] != first_address), None),
+                "second pane address",
+            )
             pid = hc("get", address)["pid"]
+            origin_ready = f"PANE_READY:{pid}"
+            x, y = UI.until(lambda: locate(origin_ready), "second pane receives focus")
             click(2, x, y)
             expected = f"\x1b[<2;{x};{y}M\x1b[<2;{x};{y}m".encode()
             mouse_log = home / "mouse"
@@ -80,21 +90,49 @@ read -r unused
                      "right-click press and release at the source PTY")
             assert not locate("Close pane"), "a pane-content click must not open a menu"
 
-            viewer.send(b"\x01e")
-            UI.until(lambda: locate("EDITOR_READY"), "editor opened by prefix+e")
-            assert "EDITOR_HISTORY 中文" in (home / "captured").read_text()
-            snapshot = Path((home / "editor-path").read_text().strip())
-            assert snapshot.is_file() and snapshot.stat().st_mode & 0o777 == 0o600
+            for close_with_menu in (False, True):
+                viewer.send(b"\x01e")
+                UI.until(lambda: locate("EDITOR_READY"), "editor opened by prefix+e")
+                assert "EDITOR_HISTORY 中文" in (home / "captured").read_text()
+                snapshot = Path((home / "editor-path").read_text().strip())
+                assert snapshot.is_file() and snapshot.stat().st_mode & 0o777 == 0o600
 
-            x, y = UI.until(lambda: locate("Scrollback"), "new Scrollback tab")
-            click(2, x, y)
-            x, y = UI.until(lambda: locate("Close pane"), "Close pane in the tab-bar menu")
-            click(0, x, y)
-            UI.until(lambda: not snapshot.exists(), "editor snapshot cleaned up on close")
-            UI.until(lambda: locate("PANE_READY"), "back at source pane")
-            assert hc("get", address)["pid"] == pid
+                if close_with_menu:
+                    x, y = UI.until(lambda: locate("Scrollback"), "new Scrollback tab")
+                    click(2, x, y)
+                    x, y = UI.until(lambda: locate("Close pane"), "Close pane in the tab-bar menu")
+                    click(0, x, y)
+                else:
+                    viewer.send(b"\r")  # Finish the editor normally.
+
+                UI.until(lambda: not snapshot.exists(), "editor snapshot cleaned up")
+                UI.until(lambda: locate(origin_ready), "focus returns to the exact source pane")
+                assert not locate("Scrollback"), "finished editor tab must disappear"
+                assert hc("get", address)["pid"] == pid
+
+            viewer.send(b"\x01c")
+            third = UI.until(
+                lambda: next((pane["address"] for pane in hc("ls")["terminals"]
+                              if pane["address"] not in (first_address, address)), None),
+                "third regular pane address",
+            )
+            third_pid = hc("get", third)["pid"]
+            third_ready = f"PANE_READY:{third_pid}"
+            UI.until(lambda: locate(third_ready), "third regular pane focused")
             viewer.detach()
-            print("Pane right-click passthrough, Core scrollback export and editor tab close passed")
+            viewer = UI.Viewer(env)
+            UI.until(lambda: locate(third_ready), "restore active pane on reattach")
+            viewer.send(b"\x01x")
+            UI.until(lambda: locate(origin_ready), "regular pane close uses persisted history")
+
+            viewer.send(b"\x1b[20~")  # F9: last_pane
+            UI.until(lambda: locate(first_ready), "last_pane skips the closed tab")
+            viewer.send(b"\x1b[20~")
+            UI.until(lambda: locate(origin_ready), "last_pane toggles back")
+            assert hc("get", address)["pid"] == pid
+
+            viewer.detach()
+            print("Mouse input, scrollback exit, pane close and reattach focus history passed")
         except Exception:
             if viewer is not None:
                 print("\n".join(screen()))

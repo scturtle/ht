@@ -25,32 +25,19 @@ fn mouse_hits_use_stable_workspace_tab_and_pane_ids() {
 }
 
 #[test]
-fn last_pane_action_resolves_to_stable_pane_id() {
-    let mut initial = snapshot();
-    let mut second = initial.panes[0].clone();
-    second.pane_id = "pane_2".into();
-    second.focused = false;
-    initial.panes.push(second);
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
-    state.set_snapshot(Box::new(initial.clone()));
-
-    let mut replacement = initial;
-    replacement.revision = 2;
-    replacement.focused_pane_id = Some("pane_2".into());
-    replacement.panes[0].focused = false;
-    replacement.panes[1].focused = true;
-    state.set_snapshot(Box::new(replacement));
+fn last_pane_routes_to_the_adapter_without_guessing_from_snapshots() {
+    let mut state = state_with_snapshot(snapshot());
     let mut last = ClientShellInput::default();
     state.record_binding(
         keybindings::KeybindMatch::Action(keybindings::KeybindAction::LastPane),
         &mut last,
     );
     let [ClientShellAction::Endpoint { request, .. }] = &last.actions[..] else {
-        panic!("last pane should use endpoint API");
+        panic!("last pane should use the adapter's focus history");
     };
     assert!(matches!(
         &request.action,
-        crate::actions::Action::PaneFocus(target) if target.pane_id == "pane_1"
+        crate::actions::Action::PaneFocusPrevious(())
     ));
 }
 

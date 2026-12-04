@@ -208,9 +208,13 @@ impl Session {
     }
 
     pub(super) fn refresh_shared(&mut self) -> io::Result<bool> {
+        let focused = self.model.focused();
         let changed =
             app_layout::refresh(&mut self.core, &mut self.model, &mut self.document_version)?;
         self.snapshot_dirty |= changed;
+        if changed && self.model.focused() != focused {
+            self.save()?;
+        }
         Ok(changed)
     }
 
@@ -239,6 +243,9 @@ impl Session {
         if let Some(home) = &self.home {
             super::shared::restore_preferences(&home.join("app-preferences.json"), &mut model)?;
         }
+        // Preserve live focus history across the relay change, including when
+        // the active pane ended while the client was disconnected.
+        model.restore_focus_history(self.model.focus_history_addresses());
         // Commit only after every fallible step has succeeded.
         self.core = core;
         self.model = model;
@@ -275,7 +282,12 @@ impl Session {
                     .map(|r| (key.to_owned(), r.address.clone()))
             })
             .collect::<std::collections::BTreeMap<_, _>>();
-        let preferences = json!({"active_workspace":self.model.active_workspace,"active_tabs":self.model.active_tabs,"focus":focus});
+        let preferences = json!({
+            "active_workspace": self.model.active_workspace,
+            "active_tabs": self.model.active_tabs,
+            "focus": focus,
+            "focus_history": self.model.focus_history_addresses().collect::<Vec<_>>(),
+        });
         // The per-client lock is held for this session's entire lifetime.
         crate::platform::write_private_state_file(
             &home.join("app-preferences.json"),

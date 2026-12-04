@@ -479,7 +479,6 @@ pub(crate) struct ClientShellState {
     pub(super) navigate_workspace_id: Option<WorkspaceNavigationTarget>,
     pub(super) pending_workspace_highlight: Option<PendingWorkspaceHighlight>,
     pub(super) overlay: Option<ClientShellOverlay>,
-    pub(super) previous_pane_id: Option<String>,
     pub(super) pane_mouse_gesture: Option<ClientPaneMouseGesture>,
     pub(super) link_hover: Option<super::link_hover::LinkHover>,
     pub(super) url_click_consumes_until_up: bool,
@@ -563,7 +562,6 @@ impl ClientShellState {
             navigate_workspace_id: None,
             pending_workspace_highlight: None,
             overlay: None,
-            previous_pane_id: None,
             pane_mouse_gesture: None,
             link_hover: None,
             url_click_consumes_until_up: false,
@@ -670,7 +668,6 @@ impl ClientShellState {
         self.navigate_workspace_id = None;
         self.pending_workspace_highlight = None;
         self.overlay = None;
-        self.previous_pane_id = None;
         self.pane_mouse_gesture = None;
         self.link_hover = None;
         self.url_click_consumes_until_up = false;
@@ -720,14 +717,6 @@ impl ClientShellState {
                 .flatten();
             self.reset_endpoint_projection();
             self.navigate_workspace_id = preview;
-        } else if let Some(previous) = self
-            .endpoint
-            .snapshot
-            .as_deref()
-            .and_then(|current| current.focused_pane_id.as_ref())
-            .filter(|previous| Some(previous.as_str()) != snapshot.focused_pane_id.as_deref())
-        {
-            self.previous_pane_id = Some(previous.clone());
         }
         let tab_layout_changed = self.endpoint.snapshot.as_deref().is_none_or(|current| {
             current.tabs.len() != snapshot.tabs.len()

@@ -391,13 +391,16 @@ mod tests {
             "/new"
         );
 
-        // The prior local focus wins on close, even when a different pane follows in bar order.
+        // Closing the focus walks the actual visit order, even across tabs.
         let c = model.id("c").unwrap();
+        let d = model.id("d").unwrap();
         model.focus(c).unwrap();
-        model.focus(model.id("d").unwrap()).unwrap();
+        model.focus(d).unwrap();
         model.focus_tab("tab").unwrap();
         assert_eq!(model.focused(), Some(c));
         model.remove(c);
+        assert_eq!(model.focused(), Some(d));
+        model.remove(d);
         assert_eq!(model.focused(), Some(b));
         model.remove(b);
         assert_eq!(model.focused(), model.id("a"));
