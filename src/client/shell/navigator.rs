@@ -31,7 +31,7 @@ pub(super) fn navigator_rows(endpoint: &ClientShellEndpoint) -> Vec<ClientNaviga
             rows.push(ClientNavigatorRow {
                 depth: 0,
                 label: workspace.label.clone(),
-                meta: workspace.branch.clone().unwrap_or_default(),
+                meta: String::new(),
                 detail: workspace.new_workspace_cwd.clone(),
                 agent: None,
                 status: None,
@@ -54,18 +54,10 @@ pub(super) fn navigator_rows(endpoint: &ClientShellEndpoint) -> Vec<ClientNaviga
                     .unwrap_or_default();
                 for (index, pane) in tab_panes.iter().enumerate() {
                     let agent = agents.get(pane.pane_id.as_str()).copied();
-                    let agent_kind = agent.and_then(|agent| {
-                        agent.agent.as_deref().or(agent.display_agent.as_deref())
-                    });
-                    let name = pane
-                        .label
-                        .as_deref()
-                        .or_else(|| agent.and_then(|agent| agent.name.as_deref()));
+                    let agent_kind = agent.and_then(|agent| agent.display_agent.as_deref());
+                    let name = pane.label.as_deref();
                     let title = agent.and_then(|agent| {
-                        agent
-                            .title
-                            .as_deref()
-                            .or(agent.terminal_title_stripped.as_deref())
+                        agent.title.as_deref().or(agent.terminal_title.as_deref())
                     });
                     let tab_name = (tab.custom_label || tab.label.parse::<usize>().is_err())
                         .then_some(tab.label.as_str());

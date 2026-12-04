@@ -30,11 +30,9 @@ fn tab_bar_renders_ellipses_and_clamps_to_useful_scroll() {
         projected.tabs.push(ClientShellTab {
             tab_id: format!("tab_{number}"),
             workspace_id: "ws_1".into(),
-            number,
             label: number.to_string(),
             custom_label: false,
             focused: false,
-            agent_status: AgentStatus::Idle,
         });
     }
     let mut config = ClientShellConfig::from_config(&Config::default());
@@ -79,11 +77,9 @@ fn inactive_auto_named_tab_label_does_not_stack_terminal_faint() {
     projected.tabs.push(ClientShellTab {
         tab_id: "tab_2".into(),
         workspace_id: "ws_1".into(),
-        number: 2,
         label: "beta".into(),
         custom_label: false,
         focused: false,
-        agent_status: AgentStatus::Idle,
     });
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(projected));
@@ -122,11 +118,9 @@ detach = "prefix+x"
         projected.tabs.push(ClientShellTab {
             tab_id: "tab_2".into(),
             workspace_id: "ws_1".into(),
-            number: 2,
             label: "second".into(),
             custom_label: true,
             focused: false,
-            agent_status: AgentStatus::Idle,
         });
         state.set_snapshot(Box::new(projected));
         state.set_pane_surface(surface());

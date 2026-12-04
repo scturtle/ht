@@ -69,8 +69,6 @@ impl Model {
             tab_count: w.tabs.len(),
             active_tab_id: self.active_tabs.get(key).cloned().unwrap_or_default(),
             agent_status: aggregate(w.tabs.iter().map(|t| self.tab_status(t))),
-            tokens: Default::default(),
-            worktree: None,
         })
     }
     pub fn tab_info(&self, key: &str) -> io::Result<actions::TabInfo> {
@@ -101,7 +99,7 @@ impl Model {
         let mut agents = Vec::new();
         let mut workspaces = Vec::new();
         let mut tabs = Vec::new();
-        for (position, workspace) in self.organization.workspaces.iter().enumerate() {
+        for workspace in &self.organization.workspaces {
             let workspace_focused = workspace.id == self.active_workspace;
             let active_tab = self
                 .active_tabs
@@ -110,7 +108,6 @@ impl Model {
             let mut workspace_status = AgentStatus::Unknown;
             for (index, tab) in workspace.tabs.iter().enumerate() {
                 let tab_focused = workspace_focused && tab.id == active_tab;
-                let mut tab_status = AgentStatus::Unknown;
                 let focused_pane = tab_focused.then(|| tab.panes.focused());
                 for &id in tab.panes.pane_ids() {
                     let Some(record) = self.records.get(&id) else {
@@ -130,50 +127,33 @@ impl Model {
                     });
                     if facts["status"].is_object() {
                         let pane_status = status(facts);
-                        tab_status = higher_priority_status(tab_status, pane_status);
+                        workspace_status = higher_priority_status(workspace_status, pane_status);
                         agents.push(ClientShellAgent {
                             pane_id: record.address.clone(),
                             workspace_id: workspace.id.clone(),
-                            tab_id: tab.id.clone(),
-                            name: None,
                             display_agent: Some(
                                 facts["status"]["app"]
                                     .as_str()
                                     .unwrap_or("program")
                                     .to_owned(),
                             ),
-                            agent: None,
                             title: facts["status"]["message"].as_str().map(str::to_owned),
                             terminal_title: facts["title"].as_str().map(str::to_owned),
-                            terminal_title_stripped: facts["title"].as_str().map(str::to_owned),
                             agent_status: pane_status,
                             state_change_seq: record.seq,
-                            state_labels: vec![(
-                                "OSC 7501".into(),
-                                facts["status"]["state"]
-                                    .as_str()
-                                    .unwrap_or("unknown")
-                                    .into(),
-                            )],
-                            tokens: Vec::new(),
-                            focused,
                         });
                     }
                 }
-                workspace_status = higher_priority_status(workspace_status, tab_status);
                 tabs.push(ClientShellTab {
                     tab_id: tab.id.clone(),
                     workspace_id: workspace.id.clone(),
-                    number: index + 1,
                     label: tab.display_name(index),
                     custom_label: !tab.label.is_empty(),
                     focused: tab_focused,
-                    agent_status: tab_status,
                 });
             }
             workspaces.push(ClientShellWorkspace {
                 workspace_id: workspace.id.clone(),
-                active_tab_id: active_tab.into(),
                 new_workspace_cwd: workspace
                     .tabs
                     .iter()
@@ -182,13 +162,7 @@ impl Model {
                     .and_then(|record| super::metadata::current_cwd(&record.facts))
                     .unwrap_or(".")
                     .into(),
-                number: position + 1,
                 label: self.workspace_name(workspace),
-                custom_label: !workspace.label.is_empty(),
-                branch: None,
-                git_ahead_behind: None,
-                tokens: Vec::new(),
-                worktree: None,
                 focused: workspace_focused,
                 agent_status: workspace_status,
             });
@@ -196,8 +170,6 @@ impl Model {
         ClientShellSnapshot {
             boot_id: self.boot.clone(),
             revision: self.revision,
-            config_diagnostic: None,
-            product_announcement: None,
             focused_workspace_id: (!self.active_workspace.is_empty())
                 .then(|| self.active_workspace.clone()),
             focused_tab_id: self.active_tab().map(str::to_owned),
@@ -205,8 +177,6 @@ impl Model {
                 .focused()
                 .and_then(|id| self.records.get(&id))
                 .map(|r| r.address.clone()),
-            agent_view_label: None,
-            agent_order: Vec::new(),
             workspaces,
             tabs,
             panes,

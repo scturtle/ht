@@ -6,11 +6,9 @@ fn tab_overflow_controls_scroll_the_client_owned_tab_bar() {
     snapshot.tabs.extend((2..=8).map(|number| ClientShellTab {
         tab_id: format!("tab_{number}"),
         workspace_id: "ws_1".into(),
-        number,
         label: number.to_string(),
         custom_label: false,
         focused: false,
-        agent_status: AgentStatus::Idle,
     }));
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(snapshot));
@@ -69,18 +67,15 @@ fn focused_last_overflow_tab_shows_its_full_label() {
         .map(|(index, label)| ClientShellTab {
             tab_id: format!("tab_{}", index + 1),
             workspace_id: "ws_1".into(),
-            number: index + 1,
             label: (*label).into(),
             custom_label: index > 0,
             focused: index == 7,
-            agent_status: AgentStatus::Idle,
         })
         .collect();
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     for number in [8, 7, 8] {
         let tab_id = format!("tab_{number}");
         projected.focused_tab_id = Some(tab_id.clone());
-        projected.workspaces[0].active_tab_id = tab_id.clone();
         projected.panes[0].tab_id = tab_id.clone();
         for tab in &mut projected.tabs {
             tab.focused = tab.tab_id == tab_id;

@@ -89,37 +89,41 @@ impl ClientShellState {
 
     pub(super) fn move_navigate_workspace(&mut self, delta: isize) {
         let mobile = self.mobile_layout_active();
-        let mut targets = Vec::new();
-        let endpoint = &self.endpoint;
-        if let Some(snapshot) = endpoint
+        let Some(snapshot) = self
+            .endpoint
             .snapshot
             .as_deref()
-            .filter(|_| endpoint.status == ClientEndpointStatus::Online)
-        {
-            for entry in navigation_rows::workspace_entries(snapshot) {
-                targets.push(WorkspaceNavigationTarget {
-                    workspace_id: snapshot.workspaces[entry.index].workspace_id.clone(),
-                    boot_id: snapshot.boot_id.clone(),
-                });
-            }
-        }
-        if targets.is_empty() {
+            .filter(|_| self.endpoint.status == ClientEndpointStatus::Online)
+        else {
+            return;
+        };
+        let workspaces = &snapshot.workspaces;
+        if workspaces.is_empty() {
             return;
         }
         let current = self
             .navigate_workspace_id
             .as_ref()
-            .and_then(|selected| targets.iter().position(|target| target == selected));
+            .filter(|selected| selected.boot_id == snapshot.boot_id)
+            .and_then(|selected| {
+                workspaces
+                    .iter()
+                    .position(|workspace| selected.matches(&workspace.workspace_id))
+            });
         let next = match current {
             Some(current) if mobile => {
-                (current as isize + delta).clamp(0, targets.len() as isize - 1) as usize
+                (current as isize + delta).clamp(0, workspaces.len() as isize - 1) as usize
             }
-            Some(current) => (current as isize + delta).rem_euclid(targets.len() as isize) as usize,
-            None if delta < 0 => targets.len() - 1,
+            Some(current) => {
+                (current as isize + delta).rem_euclid(workspaces.len() as isize) as usize
+            }
+            None if delta < 0 => workspaces.len() - 1,
             None => 0,
         };
-        let target = targets.swap_remove(next);
-        self.navigate_workspace_id = Some(target);
+        self.navigate_workspace_id = Some(WorkspaceNavigationTarget {
+            workspace_id: workspaces[next].workspace_id.clone(),
+            boot_id: snapshot.boot_id.clone(),
+        });
         self.reveal_mobile_workspace = true;
     }
 

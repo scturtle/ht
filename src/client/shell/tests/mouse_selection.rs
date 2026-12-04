@@ -823,7 +823,6 @@ fn tab_click_waits_for_release_and_drag_reorders_by_stable_id() {
     for index in 2..=3 {
         let mut tab = projected.tabs[0].clone();
         tab.tab_id = format!("tab_{index}");
-        tab.number = index;
         tab.label = index.to_string();
         tab.focused = false;
         projected.tabs.push(tab);
@@ -903,7 +902,6 @@ fn tab_drag_clears_its_drop_target_after_leaving_the_tab_row() {
     for index in 2..=3 {
         let mut tab = projected.tabs[0].clone();
         tab.tab_id = format!("tab_{index}");
-        tab.number = index;
         tab.label = index.to_string();
         tab.focused = false;
         projected.tabs.push(tab);

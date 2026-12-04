@@ -24,18 +24,3 @@ pub enum AgentStatus {
     Done,
     Unknown,
 }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AgentSessionRefKind {
-    Id,
-    Path,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentSessionInfo {
-    pub source: String,
-    pub agent: String,
-    pub kind: AgentSessionRefKind,
-    pub value: String,
-}

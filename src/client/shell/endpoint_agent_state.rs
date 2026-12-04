@@ -127,17 +127,6 @@ impl EndpointAgentPresentation {
 }
 
 fn project_aggregate_status(snapshot: &mut ClientShellSnapshot) {
-    for tab in &mut snapshot.tabs {
-        if let Some(status) = snapshot
-            .agents
-            .iter()
-            .filter(|agent| agent.tab_id == tab.tab_id)
-            .map(|agent| agent.agent_status)
-            .max_by_key(|status| super::status_priority(*status))
-        {
-            tab.agent_status = status;
-        }
-    }
     for workspace in &mut snapshot.workspaces {
         if let Some(status) = snapshot
             .agents
@@ -160,18 +149,11 @@ mod tests {
         ClientShellAgent {
             pane_id: "agent-pane".into(),
             workspace_id: "workspace".into(),
-            tab_id: "tab".into(),
-            name: None,
             display_agent: None,
-            agent: None,
             title: None,
             terminal_title: None,
-            terminal_title_stripped: None,
             agent_status: status,
             state_change_seq: sequence,
-            state_labels: Vec::new(),
-            tokens: Vec::new(),
-            focused: true,
         }
     }
 

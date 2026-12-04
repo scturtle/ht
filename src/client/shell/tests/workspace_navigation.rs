@@ -6,23 +6,10 @@ fn workspaces(count: usize) -> ClientShellSnapshot {
         .map(|number| {
             let mut workspace = projected.workspaces[0].clone();
             workspace.workspace_id = format!("ws_{number}");
-            workspace.number = number;
             workspace.focused = number == 1;
             workspace
         })
         .collect();
-    projected
-}
-
-fn grouped_workspaces() -> ClientShellSnapshot {
-    let mut projected = workspaces(3);
-    for (index, linked) in [(0, false), (2, true)] {
-        projected.workspaces[index].worktree = Some(ClientShellWorktree {
-            key: "repo".into(),
-            label: "repo".into(),
-            is_linked_worktree: linked,
-        });
-    }
     projected
 }
 
@@ -67,9 +54,11 @@ fn empty_workspace_navigation_enter_exits_without_focusing() {
 }
 
 #[test]
-fn workspace_navigation_preserves_parent_child_group_order() {
+fn workspace_navigation_follows_snapshot_order() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
-    state.set_snapshot(Box::new(grouped_workspaces()));
+    let mut projected = workspaces(3);
+    projected.workspaces.swap(1, 2);
+    state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());
     state.compose(100, 28).unwrap();
     enter_navigation(&mut state);
@@ -80,9 +69,11 @@ fn workspace_navigation_preserves_parent_child_group_order() {
 }
 
 #[test]
-fn picker_digits_follow_workspace_group_order() {
+fn picker_digits_follow_snapshot_order() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
-    state.set_snapshot(Box::new(grouped_workspaces()));
+    let mut projected = workspaces(3);
+    projected.workspaces.swap(1, 2);
+    state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());
     state.compose(100, 28).unwrap();
     enter_navigation(&mut state);

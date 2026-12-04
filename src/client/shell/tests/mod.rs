@@ -1,7 +1,7 @@
 use super::*;
 use crate::actions::AgentStatus;
 use crate::protocol::{
-    ClientShellAgent, ClientShellPane, ClientShellTab, ClientShellWorktree, PaneSurfacePane,
+    ClientShellAgent, ClientShellPane, ClientShellTab, ClientShellWorkspace, PaneSurfacePane,
     SurfaceRect,
 };
 use crossterm::event::MouseEvent;
@@ -13,35 +13,22 @@ pub(super) fn snapshot() -> ClientShellSnapshot {
     ClientShellSnapshot {
         boot_id: "boot-1".into(),
         revision: 1,
-        config_diagnostic: None,
-        product_announcement: None,
         focused_workspace_id: Some("ws_1".into()),
         focused_tab_id: Some("tab_1".into()),
         focused_pane_id: Some("pane_1".into()),
-        agent_view_label: None,
-        agent_order: Vec::new(),
         workspaces: vec![ClientShellWorkspace {
             workspace_id: "ws_1".into(),
-            active_tab_id: "tab_1".into(),
             new_workspace_cwd: "/repo".into(),
-            number: 1,
             label: "client-shell".into(),
-            custom_label: false,
-            branch: Some("main".into()),
-            git_ahead_behind: None,
-            tokens: Vec::new(),
-            worktree: None,
             focused: true,
             agent_status: AgentStatus::Idle,
         }],
         tabs: vec![ClientShellTab {
             tab_id: "tab_1".into(),
             workspace_id: "ws_1".into(),
-            number: 1,
             label: "1".into(),
             custom_label: false,
             focused: true,
-            agent_status: AgentStatus::Idle,
         }],
         panes: vec![ClientShellPane {
             pane_id: "pane_1".into(),
@@ -111,7 +98,6 @@ fn close_state(tab_count: usize) -> ClientShellState {
     for number in 2..=tab_count {
         let mut tab = projected.tabs[0].clone();
         tab.tab_id = format!("tab_{number}");
-        tab.number = number;
         tab.focused = false;
         projected.tabs.push(tab);
     }
@@ -179,17 +165,10 @@ fn pane_scroll_result(
             focused: true,
             cwd: None,
             foreground_cwd: None,
-            restore_error: None,
             label: None,
-            agent: None,
-            title: None,
             terminal_title: None,
-            terminal_title_stripped: None,
             display_agent: None,
             agent_status: crate::actions::AgentStatus::Unknown,
-            state_labels: HashMap::new(),
-            tokens: HashMap::new(),
-            agent_session: None,
             scroll: Some(crate::actions::PaneScrollInfo {
                 offset_from_bottom,
                 max_offset_from_bottom,

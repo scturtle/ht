@@ -567,11 +567,12 @@ impl ClientShellState {
                 (KeyCode::Char(digit), KeyModifiers::empty()),
             )
         }) {
-            if let Some(workspace_id) = self.endpoint.snapshot.as_deref().and_then(|snapshot| {
-                let entries = navigation_rows::workspace_entries(snapshot);
-                let entry = entries.get(index)?;
-                Some(snapshot.workspaces[entry.index].workspace_id.clone())
-            }) {
+            if let Some(workspace_id) = self
+                .endpoint
+                .snapshot
+                .as_deref()
+                .and_then(|snapshot| Some(snapshot.workspaces.get(index)?.workspace_id.clone()))
+            {
                 self.mode = ClientShellMode::Terminal;
                 self.navigate_workspace_id = None;
                 self.push_endpoint_method(

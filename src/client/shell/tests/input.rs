@@ -852,7 +852,6 @@ fn plain_text_in_navigate_mode_runs_the_navigate_binding_on_a_report_all_host() 
     let mut snapshot = snapshot();
     let mut second = snapshot.workspaces[0].clone();
     second.workspace_id = "ws_2".into();
-    second.number = 2;
     second.label = "second".into();
     second.focused = false;
     snapshot.workspaces.push(second);

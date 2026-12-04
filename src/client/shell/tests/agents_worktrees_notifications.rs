@@ -46,7 +46,6 @@ fn workspace_actions_preserve_selected_target_without_confirmation() {
     let mut snapshot = snapshot();
     let mut second = snapshot.workspaces[0].clone();
     second.workspace_id = "ws_2".into();
-    second.number = 2;
     second.label = "second".into();
     second.focused = false;
     snapshot.workspaces.push(second);
@@ -92,7 +91,7 @@ fn workspace_actions_preserve_selected_target_without_confirmation() {
     assert!(matches!(
         &request.action,
         crate::actions::Action::WorkspaceClose(params)
-            if params.workspace_id == "ws_2" && !params.close_group
+            if params.workspace_id == "ws_2"
     ));
 }
 
@@ -101,7 +100,6 @@ fn navigate_mode_selects_workspace_locally_then_focuses_by_stable_id() {
     let mut snapshot = snapshot();
     let mut second = snapshot.workspaces[0].clone();
     second.workspace_id = "ws_2".into();
-    second.number = 2;
     second.label = "second".into();
     second.focused = false;
     snapshot.workspaces.push(second);
@@ -160,18 +158,11 @@ fn semantic_notifications_use_client_policy_and_stable_navigation_targets() {
     projected.agents.push(ClientShellAgent {
         pane_id: "pane_2".into(),
         workspace_id: "ws_2".into(),
-        tab_id: "tab_2".into(),
-        name: None,
         display_agent: Some("codex".into()),
-        agent: Some("codex".into()),
         title: None,
         terminal_title: None,
-        terminal_title_stripped: None,
         agent_status: AgentStatus::Blocked,
         state_change_seq: 1,
-        state_labels: Vec::new(),
-        tokens: Vec::new(),
-        focused: false,
     });
     state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());

@@ -74,7 +74,7 @@ impl ClientShellState {
                 }
                 if action == keybindings::KeybindAction::CloseWorkspace {
                     if let Some(workspace_id) = self.workspace_action_id() {
-                        self.request_workspace_close(workspace_id, None, outcome);
+                        self.request_workspace_close(workspace_id, outcome);
                     }
                     outcome.repaint = true;
                     return;

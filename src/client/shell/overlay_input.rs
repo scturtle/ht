@@ -490,21 +490,11 @@ impl ClientShellState {
     pub(super) fn request_workspace_close(
         &mut self,
         workspace_id: String,
-        close_group: Option<bool>,
         outcome: &mut ClientShellInput,
     ) {
-        let close_group = close_group.unwrap_or_else(|| {
-            self.endpoint.snapshot.as_deref().is_some_and(|snapshot| {
-                snapshot.workspaces.iter().any(|workspace| {
-                    workspace.workspace_id == workspace_id
-                        && super::navigation_rows::workspace_close_is_group(snapshot, workspace)
-                })
-            })
-        });
         self.push_endpoint_method(
             crate::actions::Action::WorkspaceClose(crate::actions::WorkspaceCloseParams {
                 workspace_id,
-                close_group,
             }),
             outcome,
         );

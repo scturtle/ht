@@ -43,24 +43,12 @@ fn internal_request_keeps_its_correlation_id_and_typed_action() {
         id: "client-shell:42".into(),
         action: Action::WorkspaceClose(WorkspaceCloseParams {
             workspace_id: "w1".into(),
-            close_group: false,
         }),
     };
     let cloned = request.clone();
     assert_eq!(cloned.id, request.id);
     assert_eq!(cloned.action.name(), "workspace.close");
     assert_eq!(cloned, request);
-}
-
-#[test]
-fn workspace_close_group_intent_defaults_to_false() {
-    let params: WorkspaceCloseParams =
-        serde_json::from_value(serde_json::json!({"workspace_id": "w1"})).unwrap();
-    assert!(!params.close_group);
-    let explicit: WorkspaceCloseParams =
-        serde_json::from_value(serde_json::json!({"workspace_id": "w1", "close_group": true}))
-            .unwrap();
-    assert!(explicit.close_group);
 }
 
 #[test]

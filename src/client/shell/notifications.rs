@@ -285,18 +285,11 @@ mod tests {
         snapshot.agents.push(crate::protocol::ClientShellAgent {
             pane_id: "pane_1".into(),
             workspace_id: "ws_1".into(),
-            tab_id: "tab_1".into(),
-            name: Some("agent".into()),
-            display_agent: None,
-            agent: Some("agent".into()),
+            display_agent: Some("agent".into()),
             title: None,
             terminal_title: None,
-            terminal_title_stripped: None,
             agent_status: crate::actions::AgentStatus::Idle,
             state_change_seq: 2,
-            state_labels: Vec::new(),
-            tokens: Vec::new(),
-            focused: true,
         });
         state.set_snapshot(Box::new(snapshot));
 
@@ -329,18 +322,11 @@ mod tests {
         snapshot.agents.push(crate::protocol::ClientShellAgent {
             pane_id: "pane_1".into(),
             workspace_id: "ws_1".into(),
-            tab_id: "tab_1".into(),
-            name: Some("agent".into()),
-            display_agent: None,
-            agent: Some("agent".into()),
+            display_agent: Some("agent".into()),
             title: None,
             terminal_title: None,
-            terminal_title_stripped: None,
             agent_status: crate::actions::AgentStatus::Working,
             state_change_seq: 1,
-            state_labels: Vec::new(),
-            tokens: Vec::new(),
-            focused: false,
         });
         state.set_snapshot(Box::new(snapshot.clone()));
         let now = std::time::Instant::now();

@@ -11,18 +11,11 @@ fn agent_snapshot(
     next.agents = vec![crate::protocol::ClientShellAgent {
         pane_id: pane.pane_id.clone(),
         workspace_id: pane.workspace_id.clone(),
-        tab_id: pane.tab_id.clone(),
-        name: None,
         display_agent: None,
-        agent: None,
         title: None,
         terminal_title: None,
-        terminal_title_stripped: None,
         agent_status: status,
         state_change_seq: sequence,
-        state_labels: Vec::new(),
-        tokens: Vec::new(),
-        focused: true,
     }];
     next
 }
@@ -70,7 +63,6 @@ fn surface_acknowledgement_updates_the_presented_snapshot_in_place() {
     let accepted = state.endpoint.snapshot.as_deref().unwrap();
     assert!(std::ptr::eq(accepted, allocation));
     assert_eq!(accepted.agents[0].agent_status, Idle);
-    assert_eq!(accepted.tabs[0].agent_status, Idle);
     assert_eq!(accepted.workspaces[0].agent_status, Idle);
     assert!(!state.acknowledge_active_surface_agents(&surface));
 }

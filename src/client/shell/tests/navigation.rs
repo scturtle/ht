@@ -15,18 +15,11 @@ fn agents() -> ClientShellSnapshot {
         projected.agents.push(ClientShellAgent {
             pane_id: id.into(),
             workspace_id: "ws_1".into(),
-            tab_id: "tab_1".into(),
-            name: None,
-            display_agent: None,
-            agent: Some("pi".into()),
+            display_agent: Some("pi".into()),
             title: None,
             terminal_title: None,
-            terminal_title_stripped: None,
             agent_status: status,
             state_change_seq: sequence,
-            state_labels: Vec::new(),
-            tokens: Vec::new(),
-            focused: false,
         });
     }
     projected
@@ -35,10 +28,7 @@ fn agents() -> ClientShellSnapshot {
 #[test]
 fn only_mobile_prefix_w_opens_the_workspace_switcher() {
     for width in [106, 44] {
-        let mut projected = agents();
-        projected.agent_view_label = Some("review".into());
-        projected.agent_order = vec!["pane_1".into()];
-        let mut state = state_with_snapshot(projected);
+        let mut state = state_with_snapshot(agents());
         state.set_pane_surface(surface());
         state.compose(width, 40).expect("terminal");
         let open = state.handle_input_bytes(b"\x01w");

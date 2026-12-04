@@ -234,7 +234,6 @@ pub(super) enum ClientContextMenuAction {
 pub(super) enum ClientContextMenuTarget {
     Workspace {
         workspace_id: String,
-        close_group: bool,
     },
     Tab {
         tab_id: String,
@@ -520,22 +519,14 @@ pub(crate) struct ClientShellState {
     pub(super) visible_endpoint_notice: Option<ClientVisibleEndpointNotice>,
     pub(super) outer_focused: Option<bool>,
     pub(super) host_background: Option<crate::terminal::RgbColor>,
-    pub(super) local_config_diagnostic: Option<String>,
     pub(super) config_diagnostic: Option<String>,
     pub(super) endpoint_error: Option<String>,
     pub(super) endpoint_error_deadline: Option<std::time::Instant>,
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct WorkspaceEntry {
-    pub(super) index: usize,
-    pub(super) indented: bool,
-    pub(super) last_child: bool,
-}
-
 impl ClientShellState {
     pub(crate) fn new(mut config: ClientShellConfig) -> Self {
-        let local_config_diagnostic = config.startup_config_diagnostic.take();
+        let config_diagnostic = config.startup_config_diagnostic.take();
         Self {
             config,
             pane_surface: None,
@@ -597,8 +588,7 @@ impl ClientShellState {
             visible_endpoint_notice: None,
             outer_focused: None,
             host_background: None,
-            config_diagnostic: local_config_diagnostic.clone(),
-            local_config_diagnostic,
+            config_diagnostic,
             endpoint_error: None,
             endpoint_error_deadline: None,
         }
@@ -692,10 +682,6 @@ impl ClientShellState {
         let endpoint_boot_changed =
             self.endpoint.snapshot.is_some() && self.graphics.scope() != graphics_scope;
         self.graphics.set_scope(&graphics_scope);
-        self.config_diagnostic = super::config::merged_config_diagnostic(
-            self.local_config_diagnostic.as_deref(),
-            snapshot.config_diagnostic.as_deref(),
-        );
         let boot_changed = endpoint_boot_changed
             || self
                 .endpoint

@@ -22,18 +22,11 @@ fn mobile_header_alert_and_switcher_stable_targets() {
     projected.agents.push(ClientShellAgent {
         pane_id: "pane_1".into(),
         workspace_id: "ws_1".into(),
-        tab_id: "tab_1".into(),
-        name: Some("pi".into()),
         display_agent: Some("pi".into()),
-        agent: Some("pi".into()),
         title: None,
         terminal_title: None,
-        terminal_title_stripped: None,
         agent_status: AgentStatus::Blocked,
         state_change_seq: 1,
-        state_labels: vec![("blocked".into(), "waiting".into())],
-        tokens: Vec::new(),
-        focused: true,
     });
     projected.workspaces[0].agent_status = AgentStatus::Blocked;
     state.set_snapshot(Box::new(projected));
@@ -143,35 +136,24 @@ fn mobile_workspace_rows_are_compact_and_tabs_still_belong_to_the_focused_worksp
     projected.tabs.push(ClientShellTab {
         tab_id: "tab_7".into(),
         workspace_id: "ws_1".into(),
-        number: 7,
         label: "logs".into(),
         custom_label: true,
         focused: false,
-        agent_status: AgentStatus::Idle,
     });
     projected.workspaces.push(ClientShellWorkspace {
         workspace_id: "ws_2".into(),
-        active_tab_id: "tab_3".into(),
         new_workspace_cwd: "/feature".into(),
-        number: 2,
         label: "background".into(),
-        custom_label: true,
-        branch: Some("feature".into()),
-        git_ahead_behind: None,
-        tokens: Vec::new(),
-        worktree: None,
         focused: false,
         agent_status: AgentStatus::Idle,
     });
-    for (number, tab_id, label) in [(1, "tab_2", "one"), (7, "tab_3", "two")] {
+    for (tab_id, label) in [("tab_2", "one"), ("tab_3", "two")] {
         projected.tabs.push(ClientShellTab {
             tab_id: tab_id.into(),
             workspace_id: "ws_2".into(),
-            number,
             label: label.into(),
             custom_label: true,
             focused: false,
-            agent_status: AgentStatus::Idle,
         });
     }
     state.set_snapshot(Box::new(projected));
@@ -259,15 +241,8 @@ fn mobile_switcher_scroll_close_and_width_transition_clear_mobile_hits() {
     for index in 2..=9 {
         projected.workspaces.push(ClientShellWorkspace {
             workspace_id: format!("ws_{index}"),
-            active_tab_id: format!("tab_{index}"),
             new_workspace_cwd: "/tmp".into(),
-            number: index,
             label: format!("workspace-{index}"),
-            custom_label: true,
-            branch: None,
-            git_ahead_behind: None,
-            tokens: Vec::new(),
-            worktree: None,
             focused: false,
             agent_status: AgentStatus::Idle,
         });

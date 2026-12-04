@@ -31,7 +31,7 @@ impl Model {
 }
 
 #[test]
-fn snapshot_aggregates_status_in_pane_tab_and_space_order() {
+fn snapshot_keeps_pane_order_and_aggregates_workspace_status() {
     use actions::AgentStatus::*;
     let mut model = Model::new("projection".into());
     model.add_test_tab("workspace", "one", [
@@ -44,9 +44,8 @@ fn snapshot_aggregates_status_in_pane_tab_and_space_order() {
     model.focus_tab("two").unwrap();
     let snapshot = model.snapshot();
     assert_eq!(snapshot.workspaces.iter().map(|w| (w.agent_status, w.focused)).collect::<Vec<_>>(), [(Blocked, true), (Idle, false)]);
-    assert_eq!(snapshot.tabs.iter().map(|t| (t.agent_status, t.focused)).collect::<Vec<_>>(), [(Working, false), (Blocked, true), (Idle, false)]);
     assert_eq!(snapshot.panes.iter().map(|p| p.pane_id.as_str()).collect::<Vec<_>>(), ["first", "no-agent", "third", "second-tab", "elsewhere"]);
-    assert_eq!(snapshot.agents.iter().map(|a| (a.agent_status, a.focused)).collect::<Vec<_>>(), [(Working, false), (Done, false), (Blocked, true), (Idle, false)]);
+    assert_eq!(snapshot.agents.iter().map(|a| a.agent_status).collect::<Vec<_>>(), [Working, Done, Blocked, Idle]);
     assert_eq!(snapshot.focused_pane_id.as_deref(), Some("second-tab"));
 }
 

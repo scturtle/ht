@@ -6,7 +6,6 @@ fn grouped_snapshot() -> ClientShellSnapshot {
     let mut projected = snapshot();
     let mut next_tab = projected.tabs[0].clone();
     next_tab.tab_id = "tab_2".into();
-    next_tab.number = 8; // Stable identity, not display order.
     next_tab.label = "2".into();
     next_tab.focused = false;
     projected.tabs.push(next_tab);
@@ -127,7 +126,6 @@ fn mobile_compacts_and_scrolls_even_when_all_tabs_have_one_pane() {
         tab.tab_id = format!("tab_{index}");
         tab.label = format!("Long name {index}");
         tab.custom_label = true;
-        tab.number = index;
         tab.focused = index == 12;
 
         let mut pane = projected.panes[0].clone();
@@ -141,7 +139,6 @@ fn mobile_compacts_and_scrolls_even_when_all_tabs_have_one_pane() {
     projected.panes[0].focused = false;
     projected.focused_tab_id = Some("tab_12".into());
     projected.focused_pane_id = Some("pane_12".into());
-    projected.workspaces[0].active_tab_id = "tab_12".into();
     let mut state = state_with_snapshot(projected);
     state.set_pane_surface(surface());
     let frame = state.compose(29, 24).unwrap();

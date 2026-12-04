@@ -1,81 +1,21 @@
 use super::*;
 
 #[test]
-fn retired_announcement_data_does_not_open_a_modal_or_disable_live_overlays() {
-    let mut config = Config::default();
-    config.keys.help = crate::config::BindingConfig::one("f2");
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
-    assert!(state.overlay.is_none());
-    let mut projection = snapshot();
-    // The shared payload still has this field, but this Core-only UI no longer
-    // implements its modal. Receiving it must not swallow ordinary pane input.
-    projection.product_announcement = Some(crate::protocol::ClientShellProductAnnouncement {
-        version: "legacy".into(),
-        id: "unused".into(),
-        title: "unused".into(),
-        body: "unused".into(),
-        preview: false,
-    });
-    state.set_snapshot(Box::new(projection));
-    state.set_pane_surface(surface());
-    assert!(state.overlay.is_none());
-    let input = state.handle_input_bytes(b"x");
-    assert!(matches!(
-        input.requests.as_slice(),
-        [CoreCommand::PaneInput { pane_id, .. }] if pane_id == "pane_1"
-    ));
-    state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
-        KeyCode::F(2),
-        KeyModifiers::NONE,
-    ))]);
-    assert_eq!(
-        state.overlay.as_ref().map(ClientShellOverlay::kind),
-        Some(ClientShellOverlayKind::Help)
-    );
-    assert!(state.compose(106, 30).is_some());
-    state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
-        KeyCode::Esc,
-        KeyModifiers::NONE,
-    ))]);
-    assert!(state.overlay.is_none());
-}
-
-#[test]
-fn startup_config_diagnostics_are_client_rendered_and_persist_until_replaced() {
+fn startup_config_diagnostics_are_client_rendered_and_survive_core_reconnect() {
     let config = ClientShellConfig::from_config(&Config::default())
         .with_startup_config_diagnostic(Some("local config warning".into()));
     let mut state = ClientShellState::new(config);
-    let mut shared_snapshot = snapshot();
-    shared_snapshot.config_diagnostic = Some("local config warning".into());
-    state.set_snapshot(Box::new(shared_snapshot));
-    assert_eq!(
-        state.config_diagnostic.as_deref(),
-        Some("client + endpoint: local config warning")
-    );
-
-    let mut endpoint_snapshot = snapshot();
-    endpoint_snapshot.config_diagnostic = Some("endpoint config warning".into());
-    state.set_snapshot(Box::new(endpoint_snapshot));
+    state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
-
     let frame = state.compose(106, 20).expect("diagnostic frame");
-    let text = frame
-        .cells
-        .chunks(frame.width as usize)
-        .map(|row| {
-            row.iter()
-                .map(|cell| cell.symbol.as_str())
-                .collect::<String>()
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(text.contains("client: local config warning"));
-    assert!(text.contains("endpoint: endpoint config warning"));
+    assert!(frame_rows(&frame)
+        .iter()
+        .any(|row| row.contains("local config warning")));
 
     state.handle_input_bytes(b"x");
-    assert!(state.config_diagnostic.is_some());
-
-    state.set_snapshot(Box::new(snapshot()));
+    let mut reconnected = snapshot();
+    reconnected.boot_id = "new-boot".into();
+    state.set_snapshot(Box::new(reconnected));
     assert_eq!(
         state.config_diagnostic.as_deref(),
         Some("local config warning")
@@ -87,9 +27,8 @@ fn config_diagnostic_offsets_only_the_pane_rows_it_overlaps() {
     let mut config = ClientShellConfig::from_config(&Config::default());
     config.toast_delay_seconds = 0;
     let mut state = ClientShellState::new(config);
-    let mut endpoint_snapshot = snapshot();
-    endpoint_snapshot.config_diagnostic = Some("one-line warning".into());
-    state.set_snapshot(Box::new(endpoint_snapshot));
+    state.config_diagnostic = Some("one-line warning".into());
+    state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
     state.visible_notification = Some(ClientVisibleNotification {
         event: SemanticNotification {
@@ -118,9 +57,7 @@ fn config_diagnostic_offsets_only_the_pane_rows_it_overlaps() {
     })]);
     assert!(state.visible_notification.is_some());
 
-    let mut endpoint_snapshot = snapshot();
-    endpoint_snapshot.config_diagnostic = Some("first warning\nsecond warning".into());
-    state.set_snapshot(Box::new(endpoint_snapshot));
+    state.config_diagnostic = Some("first warning\nsecond warning".into());
     state.compose(106, 20).expect("two-line frame");
     assert_eq!(state.hits.notification_toast.y, first_uncovered_row);
 
@@ -189,7 +126,7 @@ fn local_reload_keeps_key_diagnostics_and_ignores_retired_commands() {
         .bindings
         .is_empty());
     assert!(
-        state.local_config_diagnostic.is_some(),
+        state.config_diagnostic.is_some(),
         "local key diagnostics must stay visible"
     );
     assert!(keybindings::resolve_direct_binding(

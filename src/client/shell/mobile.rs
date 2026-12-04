@@ -270,10 +270,7 @@ fn mobile_items(
         ClientMobileTarget::NewWorkspace,
         palette,
     ));
-    for entry in super::navigation_rows::workspace_entries(snapshot) {
-        let Some(workspace) = snapshot.workspaces.get(entry.index) else {
-            continue;
-        };
+    for workspace in &snapshot.workspaces {
         let selected =
             selected_workspace_id.is_some_and(|target| target.matches(&workspace.workspace_id));
         let background = if selected {
@@ -290,24 +287,6 @@ fn mobile_items(
             }
         } else {
             palette.panel_bg
-        };
-        let connector = if entry.indented {
-            if entry.last_child {
-                "└─ "
-            } else {
-                "├─ "
-            }
-        } else {
-            ""
-        };
-        let name = if entry.indented && !workspace.custom_label {
-            workspace
-                .branch
-                .as_deref()
-                .and_then(|branch| branch.strip_prefix("worktree/").or(Some(branch)))
-                .unwrap_or(&workspace.label)
-        } else {
-            &workspace.label
         };
         let dim = if stale {
             Modifier::DIM
@@ -327,7 +306,7 @@ fn mobile_items(
         items.push(MobileItem {
             line: Line::from(vec![
                 Span::styled(
-                    format!("  {connector}"),
+                    "  ",
                     Style::default()
                         .fg(palette.overlay0)
                         .bg(background)
@@ -340,12 +319,8 @@ fn mobile_items(
                 Span::styled(" ", Style::default().bg(background)),
                 Span::styled(
                     crate::ui::truncate_end(
-                        name,
-                        usize::from(content_width.saturating_sub(if entry.indented {
-                            8
-                        } else {
-                            5
-                        })),
+                        &workspace.label,
+                        usize::from(content_width.saturating_sub(5)),
                     ),
                     Style::default()
                         .fg(foreground)

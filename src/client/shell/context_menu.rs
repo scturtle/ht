@@ -6,13 +6,9 @@ impl ClientContextMenuOverlay {
 
         let item = |label, action| ClientContextMenuItem { label, action };
         match &self.target {
-            ClientContextMenuTarget::Workspace { close_group, .. } => vec![
-                item("Rename", Action::Rename),
-                item(
-                    if *close_group { "Close group" } else { "Close" },
-                    Action::Close,
-                ),
-            ],
+            ClientContextMenuTarget::Workspace { .. } => {
+                vec![item("Rename", Action::Rename), item("Close", Action::Close)]
+            }
             ClientContextMenuTarget::Tab { close_pane_id, .. } => {
                 let mut items = vec![
                     item("New tab", Action::NewTab),
@@ -43,19 +39,15 @@ impl ClientShellState {
         let Some(snapshot) = self.endpoint.snapshot.as_deref() else {
             return;
         };
-        let Some(workspace) = snapshot
+        if !snapshot
             .workspaces
             .iter()
-            .find(|workspace| workspace.workspace_id == workspace_id)
-        else {
+            .any(|workspace| workspace.workspace_id == workspace_id)
+        {
             return;
-        };
-        let close_group = super::navigation_rows::workspace_close_is_group(snapshot, workspace);
+        }
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
-            target: ClientContextMenuTarget::Workspace {
-                workspace_id,
-                close_group,
-            },
+            target: ClientContextMenuTarget::Workspace { workspace_id },
             x,
             y,
             highlighted: 0,
@@ -131,11 +123,9 @@ impl ClientShellState {
             return;
         };
         match menu.target {
-            ClientContextMenuTarget::Workspace {
-                workspace_id,
-                close_group,
-                ..
-            } => self.activate_workspace_context_action(workspace_id, close_group, action, outcome),
+            ClientContextMenuTarget::Workspace { workspace_id } => {
+                self.activate_workspace_context_action(workspace_id, action, outcome);
+            }
             ClientContextMenuTarget::Tab {
                 tab_id,
                 workspace_id,
@@ -180,7 +170,6 @@ impl ClientShellState {
     fn activate_workspace_context_action(
         &mut self,
         workspace_id: String,
-        close_group: bool,
         action: ClientContextMenuAction,
         outcome: &mut ClientShellInput,
     ) {
@@ -206,7 +195,7 @@ impl ClientShellState {
                 }
             }
             ClientContextMenuAction::Close => {
-                self.request_workspace_close(workspace_id, Some(close_group), outcome);
+                self.request_workspace_close(workspace_id, outcome);
             }
             _ => {}
         }

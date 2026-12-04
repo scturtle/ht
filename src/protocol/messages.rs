@@ -678,93 +678,41 @@ impl FrameData {
     }
 }
 
-fn deserialize_client_shell_agent_status<'de, D>(
-    deserializer: D,
-) -> Result<crate::actions::AgentStatus, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    if !deserializer.is_human_readable() {
-        return crate::actions::AgentStatus::deserialize(deserializer);
-    }
-    let value = String::deserialize(deserializer)?;
-    Ok(match value.as_str() {
-        "idle" => crate::actions::AgentStatus::Idle,
-        "working" => crate::actions::AgentStatus::Working,
-        "blocked" => crate::actions::AgentStatus::Blocked,
-        "done" => crate::actions::AgentStatus::Done,
-        _ => crate::actions::AgentStatus::Unknown,
-    })
-}
-
-/// Initial resource projection used by the stable client-owned shell.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// In-process projection used by the client-owned shell.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientShellSnapshot {
     /// Changes whenever the adapter projection is rebuilt, including relay recovery.
     pub boot_id: String,
     /// Monotonic replacement revision within one endpoint boot.
     pub revision: u64,
-    /// Endpoint startup/reload config warning, filtered for client-owned keybindings.
-    pub config_diagnostic: Option<String>,
-    /// Unseen announcement owned and persisted by this endpoint.
-    pub product_announcement: Option<ClientShellProductAnnouncement>,
     pub focused_workspace_id: Option<String>,
     pub focused_tab_id: Option<String>,
     pub focused_pane_id: Option<String>,
-    pub agent_view_label: Option<String>,
-    pub agent_order: Vec<String>,
     pub workspaces: Vec<ClientShellWorkspace>,
     pub tabs: Vec<ClientShellTab>,
     pub panes: Vec<ClientShellPane>,
     pub agents: Vec<ClientShellAgent>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ClientShellProductAnnouncement {
-    pub version: String,
-    pub id: String,
-    pub title: String,
-    pub body: String,
-    pub preview: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientShellWorkspace {
     pub workspace_id: String,
-    pub active_tab_id: String,
     pub new_workspace_cwd: String,
-    pub number: usize,
     pub label: String,
-    pub custom_label: bool,
-    pub branch: Option<String>,
-    pub git_ahead_behind: Option<(usize, usize)>,
-    pub tokens: Vec<(String, String)>,
-    pub worktree: Option<ClientShellWorktree>,
     pub focused: bool,
-    #[serde(deserialize_with = "deserialize_client_shell_agent_status")]
     pub agent_status: crate::actions::AgentStatus,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ClientShellWorktree {
-    pub key: String,
-    pub label: String,
-    pub is_linked_worktree: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientShellTab {
     pub tab_id: String,
     pub workspace_id: String,
-    pub number: usize,
     pub label: String,
     pub custom_label: bool,
     pub focused: bool,
-    #[serde(deserialize_with = "deserialize_client_shell_agent_status")]
-    pub agent_status: crate::actions::AgentStatus,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientShellPane {
     pub pane_id: String,
     pub workspace_id: String,
@@ -775,23 +723,15 @@ pub struct ClientShellPane {
     pub focused: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientShellAgent {
     pub pane_id: String,
     pub workspace_id: String,
-    pub tab_id: String,
-    pub name: Option<String>,
     pub display_agent: Option<String>,
-    pub agent: Option<String>,
     pub title: Option<String>,
     pub terminal_title: Option<String>,
-    pub terminal_title_stripped: Option<String>,
-    #[serde(deserialize_with = "deserialize_client_shell_agent_status")]
     pub agent_status: crate::actions::AgentStatus,
     pub state_change_seq: u64,
-    pub state_labels: Vec<(String, String)>,
-    pub tokens: Vec<(String, String)>,
-    pub focused: bool,
 }
 
 /// Origin-relative geometry for one pane in a rendered pane surface.

@@ -1,7 +1,6 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 mod actions;
-mod navigation_rows;
 mod navigator;
 mod workspace_navigation;
 use workspace_navigation::{PendingWorkspaceHighlight, WorkspaceNavigationTarget};
@@ -52,8 +51,7 @@ use super::{
 use crate::config::{Config, LiveKeybindConfig, TabBarPositionConfig};
 use crate::protocol::{
     ClientMousePosition, ClientPaneInputEvent, ClientShellSnapshot, ClientShellTab,
-    ClientShellWorkspace, ClientSurfaceSize, FrameData, PaneSurfaceFrame, SemanticNotification,
-    SemanticNotificationKind,
+    ClientSurfaceSize, FrameData, PaneSurfaceFrame, SemanticNotification, SemanticNotificationKind,
 };
 #[cfg(test)]
 use crate::raw_input::RawInputEvent;

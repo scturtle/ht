@@ -1,50 +1,16 @@
 use super::*;
 
-pub(super) fn merged_config_diagnostic(
-    local: Option<&str>,
-    endpoint: Option<&str>,
-) -> Option<String> {
-    match (local, endpoint) {
-        (Some(local), Some(endpoint)) if local == endpoint => {
-            Some(format!("client + endpoint: {local}"))
-        }
-        (Some(local), Some(endpoint)) => Some(format!("client: {local}\nendpoint: {endpoint}")),
-        (Some(local), None) => Some(local.to_owned()),
-        (None, Some(endpoint)) => Some(endpoint.to_owned()),
-        (None, None) => None,
-    }
-}
-
 impl ClientShellState {
-    pub(super) fn set_local_config_diagnostic(&mut self, diagnostic: Option<String>) {
-        self.local_config_diagnostic = diagnostic;
-        self.config_diagnostic = merged_config_diagnostic(
-            self.local_config_diagnostic.as_deref(),
-            self.endpoint
-                .snapshot
-                .as_deref()
-                .and_then(|snapshot| snapshot.config_diagnostic.as_deref()),
-        );
-    }
-
     pub(crate) fn reload_client_config(&mut self) {
-        match crate::config::load_live_config() {
-            Ok(loaded) => {
-                let diagnostics = self.config.apply_live_config(
-                    &loaded.config,
-                    &loaded.diagnostics,
-                    &loaded.invalid_sections,
-                );
-                self.set_local_config_diagnostic(crate::config::config_diagnostic_summary(
-                    &diagnostics,
-                ));
-            }
-            Err(diagnostics) => {
-                self.set_local_config_diagnostic(crate::config::config_diagnostic_summary(
-                    &diagnostics,
-                ));
-            }
-        }
+        let diagnostics = match crate::config::load_live_config() {
+            Ok(loaded) => self.config.apply_live_config(
+                &loaded.config,
+                &loaded.diagnostics,
+                &loaded.invalid_sections,
+            ),
+            Err(diagnostics) => diagnostics,
+        };
+        self.config_diagnostic = crate::config::config_diagnostic_summary(&diagnostics);
     }
 }
 

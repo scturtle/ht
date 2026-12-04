@@ -15,10 +15,6 @@ pub(crate) use result::*;
 pub(crate) use tabs::*;
 pub(crate) use workspaces::*;
 
-fn is_false(value: &bool) -> bool {
-    !*value
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ActionRequest {
     pub id: String,

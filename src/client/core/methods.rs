@@ -77,17 +77,10 @@ impl Session {
             focused: self.model.focused() == Some(id),
             cwd: text("cwd"),
             foreground_cwd: text("last_cwd"),
-            restore_error: None,
             label: super::metadata::pane_label(facts),
-            agent: None,
-            title: None,
             terminal_title: text("title"),
-            terminal_title_stripped: text("title"),
             display_agent: facts["status"]["app"].as_str().map(str::to_owned),
             agent_status: status(facts),
-            state_labels: Default::default(),
-            tokens: Default::default(),
-            agent_session: None,
             scroll: view.and_then(|v| v.terminal.scroll_metrics()).map(|s| {
                 actions::PaneScrollInfo {
                     offset_from_bottom: s.offset_from_bottom as u64,

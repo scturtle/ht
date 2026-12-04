@@ -1095,7 +1095,6 @@ fn navigator_renders_every_terminal_in_workspace_sections() {
         tab.tab_id = format!("tab_{label}");
         tab.label = label.into();
         tab.focused = false;
-        tab.number = snapshot.tabs.len() + 1;
         let mut pane = snapshot.panes[0].clone();
         pane.pane_id = format!("pane_{label}");
         pane.tab_id = tab.tab_id.clone();
@@ -1106,13 +1105,11 @@ fn navigator_renders_every_terminal_in_workspace_sections() {
     }
     let mut workspace = snapshot.workspaces[0].clone();
     workspace.workspace_id = "ws_2".into();
-    workspace.active_tab_id = "tab_last".into();
     workspace.label = "second".into();
-    workspace.number = 2;
     workspace.focused = false;
     let mut tab = snapshot.tabs[0].clone();
     tab.workspace_id = workspace.workspace_id.clone();
-    tab.tab_id = workspace.active_tab_id.clone();
+    tab.tab_id = "tab_last".into();
     tab.label = "last".into();
     tab.focused = false;
     let mut pane = snapshot.panes[0].clone();
@@ -1198,26 +1195,17 @@ fn navigator_keeps_split_agents_individually_actionable() {
     let first_agent = ClientShellAgent {
         pane_id: "pane_1".into(),
         workspace_id: "ws_1".into(),
-        tab_id: "tab_1".into(),
-        name: Some("writer".into()),
-        display_agent: None,
-        agent: Some("pi".into()),
-        title: Some("implementing navigation".into()),
-        terminal_title: None,
-        terminal_title_stripped: None,
+        display_agent: Some("pi".into()),
+        title: None,
+        terminal_title: Some("writer".into()),
         agent_status: AgentStatus::Working,
         state_change_seq: 1,
-        state_labels: Vec::new(),
-        tokens: Vec::new(),
-        focused: true,
     };
     let mut second_agent = first_agent.clone();
     second_agent.pane_id = "pane_2".into();
-    second_agent.name = Some("reviewer".into());
-    second_agent.agent = Some("claude".into());
-    second_agent.title = Some("checking navigation".into());
+    second_agent.display_agent = Some("claude".into());
+    second_agent.title = Some("reviewer".into());
     second_agent.agent_status = AgentStatus::Blocked;
-    second_agent.focused = false;
     projected.agents = vec![first_agent, second_agent];
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(projected));
@@ -1292,7 +1280,6 @@ fn navigator_omits_tab_numbers_from_unnamed_single_pane_rows() {
     for (number, label) in [(2, "2"), (3, "logs")] {
         let mut tab = projected.tabs[0].clone();
         tab.tab_id = format!("tab_{number}");
-        tab.number = number;
         tab.label = label.into();
         tab.custom_label = number == 3;
         tab.focused = false;
@@ -1353,11 +1340,10 @@ fn navigator_horizontal_arrows_jump_workspace_sections() {
     let mut last = projected.workspaces[0].clone();
     last.workspace_id = "ws_last".into();
     last.label = "last".into();
-    last.active_tab_id = "tab_last".into();
     last.focused = false;
     let mut tab = projected.tabs[0].clone();
     tab.workspace_id = last.workspace_id.clone();
-    tab.tab_id = last.active_tab_id.clone();
+    tab.tab_id = "tab_last".into();
     tab.focused = false;
     for (id, label) in [
         ("pane_last", "needle-last"),
@@ -1580,15 +1566,12 @@ fn navigator_scale_snapshot(workspaces: usize, tabs: usize, panes: usize) -> Cli
     for w in 0..workspaces {
         let mut workspace = workspace_template.clone();
         workspace.workspace_id = format!("workspace_{w}");
-        workspace.active_tab_id = format!("tab_{w}_0");
-        workspace.number = w + 1;
         workspace.label = format!("workspace {w}");
         workspace.focused = w == 0;
         for t in 0..tabs {
             let mut tab = tab_template.clone();
             tab.workspace_id = workspace.workspace_id.clone();
             tab.tab_id = format!("tab_{w}_{t}");
-            tab.number = t + 1;
             tab.label = format!("tab {t}");
             tab.focused = w == 0 && t == 0;
             for p in 0..panes {
