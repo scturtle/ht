@@ -1,6 +1,5 @@
 //! The UI's endpoint lifecycle. Core relay I/O and recovery live in `client::core`.
-use super::core::EndpointHandle;
-use crate::protocol::ClientMessage;
+use super::{core::EndpointHandle, events::CoreCommand};
 use std::{io, time::Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12,11 +11,6 @@ pub(crate) enum ClientEndpointStatus {
     Reconnecting,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SendOutcome {
-    Sent,
-    NotSent,
-}
 /// Owns the UI endpoint and revokes it if transport recovery fails.
 pub(crate) struct EndpointConnection {
     endpoint: Option<EndpointHandle>,
@@ -34,20 +28,15 @@ impl EndpointConnection {
     }
     /// Failed sends revoke the endpoint and leave one failure for the lifecycle
     /// loop. Callers must not bypass that transition or retry uncertain delivery.
-    pub(crate) fn send(&mut self, message: &ClientMessage) -> SendOutcome {
-        let result = self
-            .endpoint
-            .as_mut()
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::NotConnected, "Core connection unavailable")
-            })
-            .and_then(|endpoint| endpoint.send(message));
-        match result {
-            Ok(true) => SendOutcome::Sent,
-            Ok(false) => SendOutcome::NotSent,
+    pub(super) fn send(&mut self, command: CoreCommand) -> bool {
+        let Some(endpoint) = self.endpoint.as_mut() else {
+            return false;
+        };
+        match endpoint.send(command) {
+            Ok(sent) => sent,
             Err(error) => {
                 self.fail(error);
-                SendOutcome::NotSent
+                false
             }
         }
     }
@@ -78,9 +67,7 @@ impl EndpointConnection {
 impl Drop for EndpointConnection {
     fn drop(&mut self) {
         if let Some(endpoint) = self.endpoint.as_mut() {
-            let _ = endpoint.send(&ClientMessage::Detach);
-            let _ = endpoint.flush(Instant::now() + std::time::Duration::from_millis(250));
-            endpoint.disconnect();
+            endpoint.detach(Instant::now() + std::time::Duration::from_millis(250));
         }
     }
 }
@@ -91,18 +78,13 @@ mod tests {
     use crate::client::core::test_support::endpoint;
 
     #[test]
-    fn clean_worker_stop_does_not_turn_late_mouse_input_into_failure() {
+    fn clean_worker_stop_does_not_turn_late_input_into_failure() {
         let (mut endpoint, probe) = endpoint();
         // The worker can stop before its detach event reaches the UI.
         endpoint.disconnect();
         let mut connection = EndpointConnection::new(endpoint);
-        for bytes in [b"\x1b[<35;66;20M".as_slice(), b"\x1b[<64;66;20M", b"\x1b[A"] {
-            assert_eq!(
-                connection.send(&ClientMessage::Input {
-                    data: bytes.to_vec()
-                }),
-                SendOutcome::NotSent
-            );
+        for focused in [false, true] {
+            assert!(!connection.send(CoreCommand::Focus { focused }));
         }
         assert!(probe.drain().is_empty());
         assert!(connection.take_failure().is_none());
@@ -115,12 +97,7 @@ mod tests {
         let (endpoint, probe) = endpoint();
         probe.fail(io::Error::new(io::ErrorKind::TimedOut, "writer deadline"));
         let mut connection = EndpointConnection::new(endpoint);
-        assert_eq!(
-            connection.send(&ClientMessage::Input {
-                data: b"\x1b[<64;66;20M".to_vec()
-            }),
-            SendOutcome::NotSent
-        );
+        assert!(!connection.send(CoreCommand::Focus { focused: false }));
         assert!(
             !connection.accept_detach(),
             "a late detach must not hide the recorded failure"
@@ -133,9 +110,10 @@ mod tests {
     }
 
     #[test]
-    fn detach_flushes_before_only_its_own_relay_is_disconnected() {
+    fn detach_waits_for_save_after_already_queued_input() {
         let (handle, probe) = endpoint();
-        let connection = EndpointConnection::new(handle);
+        let mut connection = EndpointConnection::new(handle);
+        assert!(connection.send(CoreCommand::Focus { focused: true }));
         let worker = std::thread::spawn(move || {
             probe.acknowledge_detach();
             probe
@@ -150,10 +128,7 @@ mod tests {
         let mut connection = EndpointConnection::new(handle);
         connection.fail(io::Error::new(io::ErrorKind::BrokenPipe, "lost"));
         assert!(!connection.is_connected());
-        assert_eq!(
-            connection.send(&ClientMessage::Detach),
-            SendOutcome::NotSent
-        );
+        assert!(!connection.send(CoreCommand::Focus { focused: false }));
         assert_eq!(
             connection.take_failure().unwrap().kind(),
             io::ErrorKind::BrokenPipe
@@ -172,16 +147,10 @@ mod tests {
         let (handle, probe) = endpoint();
         let mut connection = EndpointConnection::new(handle);
         probe.fail(io::Error::new(io::ErrorKind::TimedOut, "writer deadline"));
-        assert_eq!(
-            connection.send(&ClientMessage::Detach),
-            SendOutcome::NotSent
-        );
+        assert!(!connection.send(CoreCommand::Focus { focused: false }));
         assert!(!connection.is_connected());
         // Repeated sends cannot retry delivery or overwrite the original error.
-        assert_eq!(
-            connection.send(&ClientMessage::Detach),
-            SendOutcome::NotSent
-        );
+        assert!(!connection.send(CoreCommand::Focus { focused: false }));
         let failure = connection.take_failure().unwrap();
         assert_eq!(failure.kind(), io::ErrorKind::TimedOut);
         assert_eq!(failure.to_string(), "writer deadline");

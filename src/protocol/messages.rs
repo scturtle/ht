@@ -427,101 +427,6 @@ impl ClientInputEvent {
     }
 }
 
-/// Messages sent from the client to the Core adapter carried as typed values.
-#[derive(Debug, Clone, PartialEq)]
-pub enum ClientMessage {
-    /// Raw input bytes read from the client's stdin.
-    Input {
-        /// Raw terminal input (possibly multi-byte escape sequences).
-        data: Vec<u8>,
-    },
-
-    /// Image bytes read from the client's local clipboard for remote paste bridging.
-    ClipboardImage {
-        /// Stable terminal target selected by the client that read the clipboard.
-        target: ClientClipboardImageTarget,
-        /// Image file extension without a leading dot.
-        extension: String,
-        /// Raw image bytes.
-        data: Vec<u8>,
-    },
-
-    /// Terminal resize notification from the client.
-    Resize {
-        /// New terminal width in columns.
-        cols: u16,
-        /// New terminal height in rows.
-        rows: u16,
-        /// Width of a terminal cell in physical pixels, or 0 when client-side Kitty graphics are disabled.
-        cell_width_px: u32,
-        /// Height of a terminal cell in physical pixels, or 0 when unavailable.
-        cell_height_px: u32,
-        /// Whether this resize carries coherent exact geometry for SGR pixel mouse input.
-        pixel_mouse: bool,
-    },
-
-    /// Graceful disconnect request.
-    Detach,
-
-    /// Scroll input handled by a direct terminal attach client.
-    AttachScroll {
-        /// Original input source for routing.
-        source: AttachScrollSource,
-        /// Scroll direction.
-        direction: AttachScrollDirection,
-        /// Number of terminal rows to move when using host scrollback.
-        lines: u16,
-        /// Mouse column relative to the attached terminal, when available.
-        column: Option<u16>,
-        /// Mouse row relative to the attached terminal, when available.
-        row: Option<u16>,
-        /// Crossterm-compatible modifier bits for forwarded mouse wheel events.
-        modifiers: u8,
-    },
-
-    /// Resize the pane viewport of a client-owned shell.
-    ClientShellResize {
-        cell_width_px: u32,
-        cell_height_px: u32,
-        surface_size: ClientSurfaceSize,
-        /// Whether this resize carries coherent exact geometry for SGR pixel mouse input.
-        pixel_mouse: bool,
-    },
-
-    /// Deliver client-classified semantic input directly to a stable pane target.
-    ClientShellPaneInput {
-        pane_id: String,
-        events: Vec<ClientPaneInputEvent>,
-    },
-
-    /// Invoke one endpoint operation through this client shell's selected connection.
-    ///
-    /// The request travels as a typed value: in-process transport carries no
-    /// serialized API envelope between the shell and the Core adapter.
-    ClientShellEndpointRequest {
-        boot_id: String,
-        request: Box<crate::actions::ActionRequest>,
-    },
-
-    /// Deliver one structured mouse event to a directly attached terminal.
-    AttachMouse {
-        kind: ClientMouseKind,
-        position: ClientMousePosition,
-        geometry: Option<ClientMouseGeometry>,
-        modifiers: u8,
-        lines: u16,
-    },
-
-    /// Publish one host terminal color or appearance update observed by a client-owned shell.
-    ClientShellHostTheme { update: ClientHostThemeUpdate },
-
-    /// Publish whether the outer terminal containing a client shell has focus.
-    ClientShellFocus { focused: bool },
-
-    /// Update this client's shell mouse-capture preference after config reload.
-    ClientShellMouseCapture { enabled: bool },
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientHostColor {
     pub r: u8,
@@ -562,27 +467,6 @@ pub enum ClientHostThemeUpdate {
         color: ClientHostColor,
     },
     PaletteColors(Vec<(u8, ClientHostColor)>),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ClientClipboardImageTarget {
-    DirectTerminal,
-    Pane(String),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AttachScrollDirection {
-    Up,
-    Down,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AttachScrollSource {
-    Wheel,
-    PageKey {
-        /// Original key bytes to forward when the child application owns page keys.
-        input: Vec<u8>,
-    },
 }
 
 // ---------------------------------------------------------------------------
@@ -1128,46 +1012,6 @@ pub struct SemanticNotification {
     pub tab_id: Option<String>,
     pub pane_id: Option<String>,
     pub position: Option<crate::config::ToastHerdrPosition>,
-}
-
-/// Approximate retained cost of one queued in-process client message.
-///
-/// In-process transport carries typed values, so this only bounds memory rather
-/// than measuring an encoded envelope.
-pub fn queued_message_cost(message: &ClientMessage) -> usize {
-    match message {
-        ClientMessage::Input { data } => data.len(),
-        ClientMessage::ClipboardImage { data, .. } => data.len(),
-        ClientMessage::ClientShellPaneInput { pane_id, events } => {
-            let payload: usize = events
-                .iter()
-                .map(|event| match event {
-                    ClientPaneInputEvent::Paste(text) | ClientPaneInputEvent::TextCommit(text) => {
-                        text.len()
-                    }
-                    ClientPaneInputEvent::Key { generated_text, .. } => generated_text
-                        .as_ref()
-                        .map_or(std::mem::size_of::<ClientPaneInputEvent>(), String::len),
-                    ClientPaneInputEvent::Mouse { .. } => {
-                        std::mem::size_of::<ClientPaneInputEvent>()
-                    }
-                })
-                .sum();
-            payload.saturating_add(pane_id.len())
-        }
-        ClientMessage::ClientShellEndpointRequest { request, .. } => {
-            std::mem::size_of_val(request.as_ref())
-        }
-        _ => std::mem::size_of::<ClientMessage>(),
-    }
-}
-
-/// Failure payload of one endpoint operation, carried typed instead of as an
-/// public JSON error envelope.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EndpointResponseError {
-    pub code: Option<String>,
-    pub message: String,
 }
 
 // ---------------------------------------------------------------------------

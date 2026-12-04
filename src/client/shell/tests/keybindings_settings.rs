@@ -194,7 +194,7 @@ fn ctrl_alt_p_and_n_reach_the_pane_by_default() {
         assert!(outcome.actions.is_empty());
         assert!(matches!(
             &outcome.requests[..],
-            [ClientMessage::ClientShellPaneInput { .. }]
+            [CoreCommand::PaneInput { .. }]
         ));
     }
 }
@@ -295,7 +295,7 @@ fn generic_endpoint_failures_and_control_errors_are_visible() {
     let (repaint, actions) = state.handle_endpoint_result(
         "boot-1",
         &request_id,
-        Err(ClientShellEndpointError {
+        Err(CoreActionError {
             code: Some("not_found".into()),
             message: "workspace no longer exists".into(),
         }),
@@ -365,7 +365,7 @@ fn endpoint_timeout_is_a_deduplicated_server_notice() {
     let (repaint, actions) = state.handle_endpoint_result(
         "boot-1",
         &request_id,
-        Err(ClientShellEndpointError {
+        Err(CoreActionError {
             code: Some("endpoint_timeout".into()),
             message: "transport timeout".into(),
         }),

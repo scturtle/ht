@@ -162,7 +162,7 @@ impl ClientShellState {
         pane_id: String,
         absolute_row: u32,
         generation: u64,
-        result: Result<crate::actions::ActionResult, ClientShellEndpointError>,
+        result: Result<crate::actions::ActionResult, CoreActionError>,
     ) -> (bool, Vec<ClientShellAction>) {
         if self.word_selection_generation != generation
             || self.word_selection_gesture.as_ref().is_none_or(|gesture| {

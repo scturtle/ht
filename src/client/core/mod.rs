@@ -22,8 +22,7 @@ pub(in crate::client) mod view;
 mod wake;
 mod writer;
 
-use super::events::{ClientLoopEvent, EndpointEvent};
-use crate::protocol::ClientMessage;
+use super::events::{ClientLoopEvent, CoreCommand, CoreEvent};
 #[cfg(test)]
 pub(in crate::client) use endpoint::test_support;
 pub(super) use endpoint::EndpointHandle;
@@ -194,22 +193,18 @@ fn drain_input(receiver: &mpsc::Receiver<WorkerCommand>, queued: &AtomicUsize) -
                     dropped += batch.messages.len();
                 }
             }
-            WorkerCommand::Flush(done) => {
-                // A flush barrier for the dead connection is satisfied, not lost.
-                let _ = done.send(());
-            }
+            // Dropping the acknowledgement releases the exiting client; the
+            // dead connection cannot save anything on its behalf.
+            WorkerCommand::Detach(_) => {}
         }
     }
     dropped
 }
 
 /// Deliver adapter output through the existing client event loop.
-fn emit(
-    events: &tokio::sync::mpsc::Sender<ClientLoopEvent>,
-    message: EndpointEvent,
-) -> io::Result<()> {
+fn emit(events: &tokio::sync::mpsc::Sender<ClientLoopEvent>, message: CoreEvent) -> io::Result<()> {
     events
-        .blocking_send(ClientLoopEvent::Endpoint(Box::new(message)))
+        .blocking_send(ClientLoopEvent::Core(Box::new(message)))
         .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "client stopped"))
 }
 
@@ -241,11 +236,8 @@ fn run_connection(
                         .map_err(|_| io::Error::other("Core input batch poisoned"))?,
                 );
                 queued.fetch_sub(batch.bytes, Ordering::AcqRel);
-                for message in batch.messages {
-                    if matches!(message, ClientMessage::Detach) {
-                        return session.save();
-                    }
-                    for reply in session.message(message)? {
+                for command in batch.messages {
+                    for reply in session.command(command)? {
                         emit(events, reply)?;
                     }
                     if session.is_closed() {
@@ -253,9 +245,17 @@ fn run_connection(
                     }
                 }
             }
-            Ok(WorkerCommand::Flush(done)) => {
-                worked = true;
-                let _ = done.send(());
+            Ok(WorkerCommand::Detach(saved)) => {
+                // A failed preference save must not recover a relay the user is leaving.
+                match session.save() {
+                    Ok(()) => {
+                        let _ = saved.send(());
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "failed to save presentation preferences on detach")
+                    }
+                }
+                return Ok(());
             }
             Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
             Err(mpsc::TryRecvError::Empty) => {}
@@ -366,7 +366,7 @@ pub(super) fn start(
                         // Re-gate the shell before publishing the replacement projection.
                         if let Err(failed) = emit(
                             &events,
-                            EndpointEvent::Methods {
+                            CoreEvent::Methods {
                                 methods: session.advertised_methods(),
                             },
                         ) {
@@ -376,13 +376,13 @@ pub(super) fn start(
                 }
             };
             let event = match result {
-                Ok(()) => ClientLoopEvent::EndpointDetached,
+                Ok(()) => ClientLoopEvent::CoreDetached,
                 Err(failed) => {
                     tracing::warn!(error = %failed, "Core endpoint failed");
                     if let Ok(mut slot) = error.lock() {
                         *slot = Some(failed);
                     }
-                    ClientLoopEvent::EndpointFailed
+                    ClientLoopEvent::CoreFailed
                 }
             };
             // Close input before publishing the outcome: late input must not enter a
@@ -429,7 +429,7 @@ mod reconnect_tests {
     }
 
     #[test]
-    fn queued_input_is_discarded_and_flush_barriers_are_satisfied() {
+    fn recovery_discards_queued_input_and_releases_a_detaching_client() {
         let (sender, receiver) = mpsc::sync_channel(8);
         let queued = AtomicUsize::new(0);
         let mut expected = 0;
@@ -439,21 +439,20 @@ mod reconnect_tests {
             expected += bytes;
             sender
                 .send(WorkerCommand::Input(Arc::new(Mutex::new(InputBatch {
-                    messages: vec![ClientMessage::Detach, ClientMessage::Detach],
+                    messages: vec![CoreCommand::Focus { focused: true }],
                     bytes,
                 }))))
                 .expect("queued batch");
         }
-        let (done, wait) = mpsc::channel();
+        let (saved, wait) = mpsc::channel();
         sender
-            .send(WorkerCommand::Flush(done))
-            .expect("queued flush");
+            .send(WorkerCommand::Detach(saved))
+            .expect("queued detach");
 
         let dropped = drain_input(&receiver, &queued);
-        assert_eq!(dropped, 6, "every queued message must be accounted for");
+        assert_eq!(dropped, 3, "every queued message must be accounted for");
         assert_eq!(queued.load(Ordering::Acquire), 0, "accounting must reset");
-        // A flush issued for the dead connection was satisfied by discarding it.
-        assert!(wait.recv_timeout(Duration::from_millis(50)).is_ok());
+        assert_eq!(wait.try_recv(), Err(mpsc::TryRecvError::Disconnected));
         assert_eq!(expected, 30);
         assert!(receiver.try_recv().is_err(), "the queue must be empty");
     }

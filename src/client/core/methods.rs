@@ -4,9 +4,13 @@ use super::{
     model::{invalid, status, MAX_PANES},
     session::Session,
     transport::DATA,
-    EndpointEvent,
+    CoreCommand, CoreEvent,
 };
-use crate::{actions, layout::PaneId, protocol::*};
+use crate::{
+    actions,
+    client::events::{CoreActionError, CoreActionResponse},
+    layout::PaneId,
+};
 use serde_json::{json, Value};
 use std::io;
 
@@ -209,25 +213,24 @@ impl Session {
         }
     }
 
-    pub fn message(&mut self, message: ClientMessage) -> io::Result<Vec<EndpointEvent>> {
+    pub fn command(&mut self, command: CoreCommand) -> io::Result<Vec<CoreEvent>> {
         let mut out = Vec::new();
-        match message {
-            ClientMessage::ClientShellResize {
+        match command {
+            CoreCommand::Resize {
                 cell_width_px,
                 cell_height_px,
                 surface_size,
-                ..
             } => {
                 self.resize(surface_size, cell_width_px, cell_height_px)?;
             }
-            ClientMessage::ClientShellFocus { focused } => {
+            CoreCommand::Focus { focused } => {
                 self.focused = focused;
                 self.focus()?;
             }
-            ClientMessage::ClientShellHostTheme { update } => {
+            CoreCommand::HostTheme { update } => {
                 self.theme(update)?;
             }
-            ClientMessage::ClientShellPaneInput { pane_id, events } => {
+            CoreCommand::PaneInput { pane_id, events } => {
                 let result = (|| -> io::Result<()> {
                     if let Some((channel, data)) =
                         input::for_target(&self.model, &self.views, &pane_id, &events)?
@@ -241,7 +244,7 @@ impl Session {
                 }
                 self.dirty = true;
             }
-            ClientMessage::ClientShellEndpointRequest { boot_id, request } => {
+            CoreCommand::Action { boot_id, request } => {
                 let request = *request;
                 let focus_change = matches!(
                     &request.action,
@@ -282,11 +285,10 @@ impl Session {
                         result = Err(io::Error::new(error.kind(), format!("layout/focus changed, but presentation synchronization failed: {error}")));
                     }
                 }
-                let request_id = request.id.clone();
                 let response = match result {
                     Ok(result) => {
                         self.dirty |= !read_only && !metadata_only;
-                        Ok(Box::new(result))
+                        Ok(result)
                     }
                     Err(error) => {
                         let code = if error.to_string() == "stale_content" {
@@ -300,22 +302,17 @@ impl Session {
                         } else {
                             "core_action_failed"
                         };
-                        Err(EndpointResponseError {
+                        Err(CoreActionError {
                             code: Some(code.to_owned()),
                             message: error.to_string(),
                         })
                     }
                 };
-                out.push(EndpointEvent::Response {
+                out.push(CoreEvent::Response(Box::new(CoreActionResponse {
                     boot_id,
-                    request_id,
+                    request_id: request.id,
                     result: response,
-                });
-            }
-            // These are client presentation preferences, not runtime commands.
-            ClientMessage::ClientShellMouseCapture { .. } => {}
-            other => {
-                tracing::debug!(?other, "unimplemented non-runtime Core client message");
+                })));
             }
         }
         Ok(out)

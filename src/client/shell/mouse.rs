@@ -70,7 +70,7 @@ impl ClientShellState {
         &mut self,
         pane_id: String,
         serial: u64,
-        result: Result<crate::actions::ActionResult, ClientShellEndpointError>,
+        result: Result<crate::actions::ActionResult, CoreActionError>,
         outcome: &mut ClientShellInput,
     ) -> bool {
         if self.pane_scroll_in_flight.get(&pane_id).copied() != Some(serial) {

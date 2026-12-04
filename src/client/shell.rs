@@ -45,10 +45,13 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use unicode_width::UnicodeWidthStr;
 
-use super::connection::ClientEndpointStatus;
+use super::{
+    connection::ClientEndpointStatus,
+    events::{CoreActionError, CoreCommand},
+};
 use crate::config::{Config, LiveKeybindConfig, TabBarPositionConfig};
 use crate::protocol::{
-    ClientMessage, ClientMousePosition, ClientPaneInputEvent, ClientShellSnapshot, ClientShellTab,
+    ClientMousePosition, ClientPaneInputEvent, ClientShellSnapshot, ClientShellTab,
     ClientShellWorkspace, ClientSurfaceSize, FrameData, PaneSurfaceFrame, SemanticNotification,
     SemanticNotificationKind,
 };
@@ -57,7 +60,7 @@ use crate::raw_input::RawInputEvent;
 use crate::ui::{panel_contrast_fg, Palette};
 
 fn push_pane_event(pane_id: String, event: ClientPaneInputEvent, outcome: &mut ClientShellInput) {
-    if let Some(ClientMessage::ClientShellPaneInput {
+    if let Some(CoreCommand::PaneInput {
         pane_id: pending_pane,
         events,
     }) = outcome.requests.last_mut()
@@ -67,7 +70,7 @@ fn push_pane_event(pane_id: String, event: ClientPaneInputEvent, outcome: &mut C
             return;
         }
     }
-    outcome.requests.push(ClientMessage::ClientShellPaneInput {
+    outcome.requests.push(CoreCommand::PaneInput {
         pane_id,
         events: vec![event],
     });

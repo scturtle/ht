@@ -24,7 +24,7 @@ mod state;
 mod timer;
 
 use clipboard_forwarding::forward_clipboard;
-use events::{ClientLoopEvent, EndpointEvent};
+use events::{ClientLoopEvent, CoreCommand, CoreEvent};
 use loop_config::ClientLoopConfig;
 use shell_runtime::*;
 use state::ClientState;
@@ -71,7 +71,6 @@ use std::time::Duration;
 use tracing::{debug, info, warn};
 
 use crate::protocol::render_ansi;
-use crate::protocol::ClientMessage;
 
 pub fn run_core_client() -> io::Result<()> {
     let core_options = core::Options::from_environment()?;
@@ -274,7 +273,7 @@ async fn run_client_loop(
 
     let endpoint = core::start(initial, &event_tx).map_err(ClientError::ConnectionFailed)?;
     let mut connection = connection::EndpointConnection::new(endpoint);
-    connection.send(&ClientMessage::ClientShellFocus { focused: true });
+    connection.send(CoreCommand::Focus { focused: true });
 
     // Main event loop.
     let mut client_timer = timer::ClientLoopTimer::new();
@@ -361,7 +360,6 @@ async fn run_client_loop(
             }
             ClientLoopEvent::TerminalUnavailable(err) => {
                 info!(err = %err, "client terminal unavailable; detaching");
-                connection.send(&ClientMessage::Detach);
                 return Ok(());
             }
             ClientLoopEvent::Resize(
@@ -407,22 +405,21 @@ async fn run_client_loop(
                     new_rows,
                     cell_width_px,
                     cell_height_px,
-                    pixel_mouse_available,
                 );
-                connection.send(&msg);
+                connection.send(msg);
             }
-            ClientLoopEvent::Endpoint(event) => {
+            ClientLoopEvent::Core(event) => {
                 if !connection.is_connected() {
                     continue;
                 }
                 match *event {
-                    EndpointEvent::Snapshot(snapshot) => {
+                    CoreEvent::Snapshot(snapshot) => {
                         for id in endpoint_commands.observe_snapshot(&snapshot.boot_id) {
                             state.shell.cancel_endpoint_request(&id);
                         }
                         install_client_shell_snapshot(&mut state, snapshot, &mut connection)?;
                     }
-                    EndpointEvent::PaneSurface(surface) => {
+                    CoreEvent::PaneSurface(surface) => {
                         let composed = {
                             let shell = &mut state.shell;
                             shell.set_pane_surface(surface);
@@ -432,14 +429,14 @@ async fn run_client_loop(
                             state.present_frame(frame);
                         }
                     }
-                    EndpointEvent::TerminalBell { count } => {
+                    CoreEvent::TerminalBell { count } => {
                         if let Err(err) =
                             crate::terminal_effects::write_terminal_bells(&mut io::stdout(), count)
                         {
                             warn!(err = %err, "failed to emit terminal bell");
                         }
                     }
-                    EndpointEvent::Error { message } => {
+                    CoreEvent::Error { message } => {
                         let shell = &mut state.shell;
                         if shell.receive_endpoint_error(message) {
                             let frame = shell.compose(state.reported_size.0, state.reported_size.1);
@@ -448,16 +445,10 @@ async fn run_client_loop(
                             }
                         }
                     }
-                    EndpointEvent::Response {
-                        boot_id,
-                        request_id,
-                        result,
-                    } => {
-                        let Some(completed) =
-                            endpoint_commands.receive_response(&boot_id, &request_id, result)
-                        else {
+                    CoreEvent::Response(completed) => {
+                        if !endpoint_commands.complete(&completed) {
                             continue;
-                        };
+                        }
                         let (repaint, actions) = state.shell.handle_endpoint_result(
                             &completed.boot_id,
                             &completed.request_id,
@@ -504,7 +495,7 @@ async fn run_client_loop(
                             }
                         }
                     }
-                    EndpointEvent::Clipboard { data } => {
+                    CoreEvent::Clipboard { data } => {
                         if forward_clipboard(&data) {
                             let (width, height) = state.reported_size;
                             let frame = state
@@ -518,7 +509,7 @@ async fn run_client_loop(
                         }
                         let _ = io::stdout().flush();
                     }
-                    EndpointEvent::MouseCapture {
+                    CoreEvent::MouseCapture {
                         enabled,
                         sgr_pixels,
                     } => {
@@ -540,21 +531,21 @@ async fn run_client_loop(
                         host_mouse_capture_active.store(enabled, Ordering::Release);
                         host_sgr_pixels_active.store(next_sgr_pixels, Ordering::Release);
                     }
-                    EndpointEvent::KeyboardReportAll { enabled } => {
+                    CoreEvent::KeyboardReportAll { enabled } => {
                         state.pane_keyboard_report_all = enabled;
                         sync_client_shell_keyboard_report_all(&mut state)?;
                     }
-                    EndpointEvent::Methods { methods } => {
+                    CoreEvent::Methods { methods } => {
                         install_client_shell_methods(&mut state, methods);
                     }
                 }
             }
-            ClientLoopEvent::EndpointDetached => {
+            ClientLoopEvent::CoreDetached => {
                 if connection.accept_detach() {
                     return Ok(());
                 }
             }
-            ClientLoopEvent::EndpointFailed => {
+            ClientLoopEvent::CoreFailed => {
                 connection.fail(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
                     "connection was lost",
@@ -620,7 +611,6 @@ async fn run_client_loop(
 
     // A termination signal stops the host input workers and detaches only this UI.
     should_quit.store(true, Ordering::Release);
-    connection.send(&ClientMessage::Detach);
     let _ = io::stdout().flush();
 
     Ok(())

@@ -185,7 +185,7 @@ fn capability_refresh_does_not_replace_a_removed_highlight_or_forward_enter() {
     assert!(!outcome
         .requests
         .iter()
-        .any(|request| matches!(request, ClientMessage::ClientShellPaneInput { .. })));
+        .any(|request| matches!(request, CoreCommand::PaneInput { .. })));
     assert!(state.overlay.is_none());
 }
 
@@ -335,11 +335,11 @@ fn failed_selection_copy_does_not_send_terminal_input() {
             pane_id: "pane_1".into(),
             text: String::new(),
         }),
-        Err(ClientShellEndpointError {
+        Err(CoreActionError {
             code: Some("endpoint_cancelled".into()),
             message: "cancelled".into(),
         }),
-        Err(ClientShellEndpointError {
+        Err(CoreActionError {
             code: Some("selection_unavailable".into()),
             message: "selection text is unavailable".into(),
         }),
@@ -384,7 +384,7 @@ fn cancelled_link_activation_does_not_replay_mouse_input() {
     let (_, actions) = state.handle_endpoint_result(
         "boot-1",
         request_id(&outcome.actions),
-        Err(ClientShellEndpointError {
+        Err(CoreActionError {
             code: Some("endpoint_cancelled".into()),
             message: "cancelled".into(),
         }),

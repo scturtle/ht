@@ -141,7 +141,7 @@ pub(crate) struct ClientShellInput {
     pub repaint: bool,
     pub resize: bool,
     pub refresh_host_colors: bool,
-    pub requests: Vec<ClientMessage>,
+    pub requests: Vec<CoreCommand>,
     pub actions: Vec<ClientShellAction>,
 }
 
@@ -351,11 +351,6 @@ pub(super) struct ClientVisibleEndpointNotice {
     pub(super) title: String,
     pub(super) body: String,
     pub(super) deadline: std::time::Instant,
-}
-
-pub(crate) struct ClientShellEndpointError {
-    pub code: Option<String>,
-    pub message: String,
 }
 
 pub(crate) enum ClientShellNotificationEffect {

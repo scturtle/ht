@@ -46,11 +46,11 @@ fn host_theme_update(event: &RawInputEvent) -> Option<crate::protocol::ClientHos
 }
 
 fn push_host_theme_update(
-    requests: &mut Vec<ClientMessage>,
+    requests: &mut Vec<CoreCommand>,
     update: crate::protocol::ClientHostThemeUpdate,
 ) {
     if let crate::protocol::ClientHostThemeUpdate::PaletteColors(colors) = &update {
-        if let Some(ClientMessage::ClientShellHostTheme {
+        if let Some(CoreCommand::HostTheme {
             update: crate::protocol::ClientHostThemeUpdate::PaletteColors(pending),
         }) = requests.last_mut()
         {
@@ -60,7 +60,7 @@ fn push_host_theme_update(
             }
         }
     }
-    requests.push(ClientMessage::ClientShellHostTheme { update });
+    requests.push(CoreCommand::HostTheme { update });
 }
 
 impl ClientShellState {
@@ -235,17 +235,13 @@ impl ClientShellState {
                     if let Some(surface) = self.pane_surface.clone() {
                         outcome.repaint |= self.acknowledge_active_surface_agents(&surface);
                     }
-                    outcome
-                        .requests
-                        .push(ClientMessage::ClientShellFocus { focused: true });
+                    outcome.requests.push(CoreCommand::Focus { focused: true });
                 }
                 RawInputEvent::OuterFocusLost => {
                     outcome.repaint |= self.clear_link_hover();
                     self.outer_focused = Some(false);
                     self.release_input_leases(&mut outcome);
-                    outcome
-                        .requests
-                        .push(ClientMessage::ClientShellFocus { focused: false });
+                    outcome.requests.push(CoreCommand::Focus { focused: false });
                 }
                 RawInputEvent::HostDefaultColor {
                     kind: crate::terminal::DefaultColorKind::Background,

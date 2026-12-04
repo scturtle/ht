@@ -70,17 +70,17 @@ fn graphics_over_budget_finish_without_another_input_or_core_event() {
         theme: Default::default(),
         display: json!({}),
     };
-    let assets = |messages: Vec<EndpointEvent>| {
+    let assets = |messages: Vec<CoreEvent>| {
         messages
             .into_iter()
             .filter_map(|m| match m {
-                EndpointEvent::PaneSurface(surface) => Some(surface.graphics.assets.len()),
+                CoreEvent::PaneSurface(surface) => Some(surface.graphics.assets.len()),
                 _ => None,
             })
             .sum::<usize>()
     };
     let first = session.publish().unwrap();
-    assert!(matches!(first.first(), Some(EndpointEvent::Snapshot(_))));
+    assert!(matches!(first.first(), Some(CoreEvent::Snapshot(_))));
     assert_eq!(assets(first), 1);
     assert!(
         !super::super::should_wait_for_work(false, &session),

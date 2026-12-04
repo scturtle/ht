@@ -188,7 +188,7 @@ impl ClientShellState {
     pub(super) fn complete_link_hover(
         &mut self,
         target: LinkHoverTarget,
-        result: Result<crate::actions::ActionResult, ClientShellEndpointError>,
+        result: Result<crate::actions::ActionResult, CoreActionError>,
     ) -> (bool, Vec<ClientShellAction>) {
         let cancelled = result
             .as_ref()

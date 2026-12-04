@@ -291,7 +291,7 @@ impl ClientShellState {
         let (repaint, actions) = self.handle_endpoint_result(
             &boot_id,
             request_id,
-            Err(ClientShellEndpointError {
+            Err(CoreActionError {
                 code: Some("endpoint_cancelled".into()),
                 message: "This server action was interrupted. Check its state before retrying."
                     .into(),
@@ -308,7 +308,7 @@ impl ClientShellState {
         &mut self,
         boot_id: &str,
         request_id: &str,
-        result: Result<crate::actions::ActionResult, ClientShellEndpointError>,
+        result: Result<crate::actions::ActionResult, CoreActionError>,
     ) -> (bool, Vec<ClientShellAction>) {
         let Some(pending) = self.pending_requests.remove(request_id) else {
             return (false, Vec::new());

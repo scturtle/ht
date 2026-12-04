@@ -22,7 +22,7 @@ fn retired_announcement_data_does_not_open_a_modal_or_disable_live_overlays() {
     let input = state.handle_input_bytes(b"x");
     assert!(matches!(
         input.requests.as_slice(),
-        [ClientMessage::ClientShellPaneInput { pane_id, .. }] if pane_id == "pane_1"
+        [CoreCommand::PaneInput { pane_id, .. }] if pane_id == "pane_1"
     ));
     state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
         KeyCode::F(2),

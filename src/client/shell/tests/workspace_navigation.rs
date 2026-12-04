@@ -247,7 +247,7 @@ fn failed_local_navigation_releases_only_its_own_highlight() {
             state.handle_endpoint_result(
                 "boot-1",
                 &request_id,
-                Err(ClientShellEndpointError {
+                Err(CoreActionError {
                     code: Some(failure.into()),
                     message: "focus failed".into(),
                 }),

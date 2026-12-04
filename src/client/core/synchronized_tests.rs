@@ -166,7 +166,7 @@ fn foreground_event_updates_nested_facts_not_the_program_identity() {
     }
 }
 
-fn data(session: &mut Session, id: PaneId, bytes: &[u8]) -> Vec<EndpointEvent> {
+fn data(session: &mut Session, id: PaneId, bytes: &[u8]) -> Vec<CoreEvent> {
     session
         .consume(Frame {
             channel: session.views[&id].channel,
@@ -181,7 +181,7 @@ fn surface(session: &mut Session) -> Option<PaneSurfaceFrame> {
         .unwrap()
         .into_iter()
         .find_map(|m| match m {
-            EndpointEvent::PaneSurface(s) => Some(s),
+            CoreEvent::PaneSurface(s) => Some(s),
             _ => None,
         })
 }
@@ -376,14 +376,14 @@ fn synchronized_effects_and_input_protocols_are_not_gated_on_paint() {
     );
     assert!(effects
         .iter()
-        .any(|m| matches!(m, EndpointEvent::TerminalBell { .. })));
+        .any(|m| matches!(m, CoreEvent::TerminalBell { .. })));
     assert!(effects
         .iter()
-        .any(|m| matches!(m, EndpointEvent::Clipboard { .. })));
+        .any(|m| matches!(m, CoreEvent::Clipboard { .. })));
     let messages = s.publish().unwrap();
     assert!(messages
         .iter()
-        .any(|m| matches!(m, EndpointEvent::MouseCapture { enabled: true, .. })));
+        .any(|m| matches!(m, CoreEvent::MouseCapture { enabled: true, .. })));
     assert!(!s.dirty);
 }
 

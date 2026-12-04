@@ -1,16 +1,16 @@
 //! Live terminal effects, separate from presentation invalidation and human input.
-use super::EndpointEvent;
+use super::CoreEvent;
 use crate::pane::ProcessBytesResult;
 use base64::Engine as _;
 
-pub(super) fn append(result: &ProcessBytesResult, messages: &mut Vec<EndpointEvent>) {
+pub(super) fn append(result: &ProcessBytesResult, messages: &mut Vec<CoreEvent>) {
     if result.terminal_bells > 0 {
-        messages.push(EndpointEvent::TerminalBell {
+        messages.push(CoreEvent::TerminalBell {
             count: result.terminal_bells,
         });
     }
     for bytes in &result.clipboard_writes {
-        messages.push(EndpointEvent::Clipboard {
+        messages.push(CoreEvent::Clipboard {
             data: base64::engine::general_purpose::STANDARD.encode(bytes),
         });
     }
@@ -33,11 +33,8 @@ mod tests {
         assert!(!result.terminal_responses.is_empty());
         let mut messages = vec![];
         append(&result, &mut messages);
-        assert!(matches!(
-            messages[0],
-            EndpointEvent::TerminalBell { count: 1 }
-        ));
-        assert!(matches!(&messages[1],EndpointEvent::Clipboard{data} if data=="Y2xpcGJvYXJk"));
+        assert!(matches!(messages[0], CoreEvent::TerminalBell { count: 1 }));
+        assert!(matches!(&messages[1],CoreEvent::Clipboard{data} if data=="Y2xpcGJvYXJk"));
         view.visible = true;
         let done = view.process_output(PaneId::from_raw(1), b"\x1b[?2026l");
         assert!(done.request_render);

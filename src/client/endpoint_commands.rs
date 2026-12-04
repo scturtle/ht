@@ -1,12 +1,9 @@
 //! The single Core command lane, correlated by projection boot and request ID.
 use super::{
-    connection::{EndpointConnection, SendOutcome},
-    shell::ClientShellEndpointError,
+    connection::EndpointConnection,
+    events::{CoreActionError, CoreActionResponse, CoreCommand},
 };
-use crate::{
-    actions::{ActionRequest, ActionResult},
-    protocol::ClientMessage,
-};
+use crate::actions::ActionRequest;
 use std::{
     collections::VecDeque,
     time::{Duration, Instant},
@@ -20,11 +17,6 @@ struct InFlightCommand {
     boot_id: String,
     request_id: String,
     sent_at: Instant,
-}
-pub(super) struct EndpointCommandResult {
-    pub(super) boot_id: String,
-    pub(super) request_id: String,
-    pub(super) result: Result<ActionResult, ClientShellEndpointError>,
 }
 #[derive(Default)]
 pub(super) struct EndpointCommands {
@@ -46,11 +38,11 @@ impl EndpointCommands {
                 cancelled.push(request_id);
                 continue;
             }
-            let message = ClientMessage::ClientShellEndpointRequest {
+            let message = CoreCommand::Action {
                 boot_id: command.boot_id.clone(),
                 request: command.request,
             };
-            if connection.send(&message) != SendOutcome::Sent {
+            if !connection.send(message) {
                 cancelled.push(request_id);
                 continue;
             }
@@ -95,16 +87,16 @@ impl EndpointCommands {
         });
         cancelled
     }
-    pub(super) fn expire(&mut self, now: Instant) -> Option<EndpointCommandResult> {
+    pub(super) fn expire(&mut self, now: Instant) -> Option<CoreActionResponse> {
         let sent_at = self.in_flight.as_ref()?.sent_at;
         if now.saturating_duration_since(sent_at) < ENDPOINT_COMMAND_TIMEOUT {
             return None;
         }
         let command = self.in_flight.take()?;
-        Some(EndpointCommandResult {
+        Some(CoreActionResponse {
             boot_id: command.boot_id,
             request_id: command.request_id,
-            result: Err(ClientShellEndpointError {
+            result: Err(CoreActionError {
                 code: Some("endpoint_timeout".into()),
                 message:
                     "Core did not respond to the action; delivery is uncertain and was not retried"
@@ -112,32 +104,29 @@ impl EndpointCommands {
             }),
         })
     }
-    pub(super) fn receive_response(
-        &mut self,
-        boot: &str,
-        id: &str,
-        result: Result<Box<ActionResult>, crate::protocol::EndpointResponseError>,
-    ) -> Option<EndpointCommandResult> {
-        // Request IDs advance for the lifetime of the UI, even across a reconnect.
-        // Once a command leaves the lane, its late reply cannot complete another one.
-        if !self.matches(boot, id) {
-            return None;
+    pub(super) fn complete(&mut self, response: &CoreActionResponse) -> bool {
+        // A late reply cannot complete a command on a new boot or after a timeout.
+        if !self.matches(&response.boot_id, &response.request_id) {
+            return false;
         }
-        let command = self.in_flight.take()?;
-        Some(EndpointCommandResult {
-            boot_id: command.boot_id,
-            request_id: command.request_id,
-            result: result.map(|r| *r).map_err(|e| ClientShellEndpointError {
-                code: e.code,
-                message: e.message,
-            }),
-        })
+        self.in_flight = None;
+        true
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::actions::ActionResult;
+
+    fn reply(boot: &str, id: &str) -> CoreActionResponse {
+        CoreActionResponse {
+            boot_id: boot.into(),
+            request_id: id.into(),
+            result: Ok(ActionResult::Ok {}),
+        }
+    }
+
     fn commands() -> EndpointCommands {
         EndpointCommands {
             in_flight: Some(InFlightCommand {
@@ -152,33 +141,11 @@ mod tests {
     fn response_completion_is_correlated_and_clears_the_lane() {
         let mut c = commands();
         for (boot, id) in [("boot-b", "request-a"), ("boot-a", "request-b")] {
-            assert!(c
-                .receive_response(boot, id, Ok(Box::new(ActionResult::Ok {})))
-                .is_none());
+            assert!(!c.complete(&reply(boot, id)));
             assert!(c.in_flight.is_some());
         }
-        assert!(c
-            .receive_response("boot-a", "request-a", Ok(Box::new(ActionResult::Ok {})))
-            .is_some());
+        assert!(c.complete(&reply("boot-a", "request-a")));
         assert!(c.in_flight.is_none());
-    }
-    #[test]
-    fn large_selection_response_survives_without_truncation() {
-        let mut c = commands();
-        let selection = "selected".repeat(160_000);
-        let completed = c
-            .receive_response(
-                "boot-a",
-                "request-a",
-                Ok(Box::new(ActionResult::PaneSelection {
-                    pane_id: "w1:p1".into(),
-                    text: selection.clone(),
-                })),
-            )
-            .unwrap();
-        assert!(
-            matches!(completed.result,Ok(ActionResult::PaneSelection {text,..}) if text==selection)
-        );
     }
     #[test]
     fn timeout_does_not_replay_a_command_and_its_late_reply_cannot_complete_the_next_one() {
@@ -198,9 +165,7 @@ mod tests {
             request_id: "next".into(),
             sent_at: Instant::now(),
         });
-        assert!(c
-            .receive_response("boot-a", "request-a", Ok(Box::new(ActionResult::Ok {})))
-            .is_none());
+        assert!(!c.complete(&reply("boot-a", "request-a")));
         assert!(c.accepts_response("boot-a", "next"));
     }
     #[test]
@@ -209,8 +174,6 @@ mod tests {
         assert_eq!(c.observe_snapshot("boot-b"), ["request-a"]);
         assert!(c.in_flight.is_none() && c.queued.is_empty());
         assert!(c.observe_snapshot("boot-b").is_empty());
-        assert!(c
-            .receive_response("boot-a", "request-a", Ok(Box::new(ActionResult::Ok {})))
-            .is_none());
+        assert!(!c.complete(&reply("boot-a", "request-a")));
     }
 }

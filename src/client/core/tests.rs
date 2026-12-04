@@ -176,7 +176,7 @@ fn tiny_input_bursts_are_batched_and_keep_order() {
     let (mut endpoint, receiver) = endpoint();
     for i in 0..1000 {
         endpoint
-            .send(&ClientMessage::ClientShellFocus {
+            .send(CoreCommand::Focus {
                 focused: i % 2 == 0,
             })
             .unwrap();
@@ -187,9 +187,7 @@ fn tiny_input_bursts_are_batched_and_keep_order() {
         let batch = std::mem::take(&mut *batch.lock().unwrap());
         endpoint.queued.fetch_sub(batch.bytes, Ordering::AcqRel);
         for message in batch.messages {
-            assert!(
-                matches!(message,ClientMessage::ClientShellFocus{focused} if focused==(count%2==0))
-            );
+            assert!(matches!(message,CoreCommand::Focus{focused} if focused==(count%2==0)));
             count += 1;
         }
         batches += 1;
@@ -202,13 +200,11 @@ fn tiny_input_bursts_are_batched_and_keep_order() {
 #[test]
 fn recovery_drain_does_not_leave_new_input_in_an_orphaned_batch() {
     let (mut endpoint, receiver) = endpoint();
-    endpoint
-        .send(&ClientMessage::ClientShellFocus { focused: true })
-        .unwrap();
+    endpoint.send(CoreCommand::Focus { focused: true }).unwrap();
     assert_eq!(drain_input(&receiver, &endpoint.queued), 1);
     assert_eq!(endpoint.queued.load(Ordering::Acquire), 0);
     endpoint
-        .send(&ClientMessage::ClientShellFocus { focused: false })
+        .send(CoreCommand::Focus { focused: false })
         .unwrap();
     let WorkerCommand::Input(batch) = receiver
         .try_recv()
@@ -220,38 +216,22 @@ fn recovery_drain_does_not_leave_new_input_in_an_orphaned_batch() {
     assert_eq!(batch.messages.len(), 1);
     assert!(matches!(
         batch.messages[0],
-        ClientMessage::ClientShellFocus { focused: false }
+        CoreCommand::Focus { focused: false }
     ));
     assert_eq!(endpoint.queued.load(Ordering::Acquire), batch.bytes);
 }
 
 #[test]
-fn input_memory_and_flush_barriers_are_bounded() {
-    let (mut endpoint, receiver) = endpoint();
-    endpoint
-        .send(&ClientMessage::ClientShellFocus { focused: true })
-        .unwrap();
-    assert!(endpoint.flush(Instant::now()).is_err());
-    endpoint
-        .send(&ClientMessage::ClientShellFocus { focused: false })
-        .unwrap();
-    let WorkerCommand::Input(first) = receiver.recv().unwrap() else {
-        panic!("first batch")
-    };
-    assert_eq!(first.lock().unwrap().messages.len(), 1);
-    assert!(matches!(receiver.recv().unwrap(), WorkerCommand::Flush(_)));
-    let WorkerCommand::Input(last) = receiver.recv().unwrap() else {
-        panic!("last batch")
-    };
-    assert_eq!(last.lock().unwrap().messages.len(), 1);
-    let paste = ClientMessage::ClientShellPaneInput {
+fn queued_input_memory_is_bounded() {
+    let (mut endpoint, _receiver) = endpoint();
+    let paste = CoreCommand::PaneInput {
         pane_id: "opaque/terminal".into(),
         events: vec![crate::protocol::ClientPaneInputEvent::Paste(
             "a".repeat(512 * 1024),
         )],
     };
     let mut accepted = 0;
-    while endpoint.send(&paste).is_ok() {
+    while endpoint.send(paste.clone()).is_ok() {
         accepted += 1;
         assert!(accepted < 9);
     }

@@ -65,13 +65,11 @@ pub(super) fn client_shell_resize_message(
     rows: u16,
     cell_width_px: u32,
     cell_height_px: u32,
-    pixel_mouse: bool,
-) -> ClientMessage {
-    ClientMessage::ClientShellResize {
+) -> CoreCommand {
+    CoreCommand::Resize {
         cell_width_px,
         cell_height_px,
         surface_size: shell.surface_size(cols, rows),
-        pixel_mouse,
     }
 }
 pub(super) fn sync_client_shell_keyboard_report_all(
@@ -95,7 +93,6 @@ pub(super) fn install_client_shell_snapshot(
     if !endpoints.is_connected() {
         return Ok(());
     }
-    let pixels = state.pixel_mouse_available();
     let shell = &mut state.shell;
     let previous = shell.surface_size(state.reported_size.0, state.reported_size.1);
     let epoch_changed = shell.set_snapshot(snapshot);
@@ -108,7 +105,6 @@ pub(super) fn install_client_shell_snapshot(
             state.reported_size.1,
             state.reported_cell_size.0,
             state.reported_cell_size.1,
-            pixels,
         )
     });
     let frame = shell.compose(state.reported_size.0, state.reported_size.1);
@@ -117,7 +113,7 @@ pub(super) fn install_client_shell_snapshot(
     }
     state.present_graphics(&cleanup);
     if let Some(resize) = resize {
-        endpoints.send(&resize);
+        endpoints.send(resize);
     }
     if let Some(frame) = frame {
         state.present_frame(frame);
@@ -132,7 +128,6 @@ pub(super) fn finish_client_shell_input(
     commands: &mut endpoint_commands::EndpointCommands,
 ) -> Result<bool, ClientError> {
     if outcome.detach {
-        endpoints.send(&ClientMessage::Detach);
         return Ok(true);
     }
     if outcome.resize {
@@ -142,9 +137,8 @@ pub(super) fn finish_client_shell_input(
             state.reported_size.1,
             state.reported_cell_size.0,
             state.reported_cell_size.1,
-            state.pixel_mouse_available(),
         );
-        endpoints.send(&resize);
+        endpoints.send(resize);
     }
     if outcome.refresh_host_colors {
         query_host_terminal_theme(&state.host_color_replies_expected);
@@ -171,8 +165,8 @@ pub(super) fn finish_client_shell_input(
     let online = state.shell.endpoint_is_online();
     for request in outcome.requests {
         // Host observations are meaningful before the first snapshot or paint.
-        if matches!(&request, ClientMessage::ClientShellHostTheme { .. }) || online {
-            endpoints.send(&request);
+        if matches!(&request, CoreCommand::HostTheme { .. }) || online {
+            endpoints.send(request);
         }
     }
     if let Some(frame) = frame {
@@ -281,7 +275,7 @@ mod tests {
 
         assert_eq!(
             probe.drain(),
-            vec![ClientMessage::ClientShellHostTheme {
+            vec![CoreCommand::HostTheme {
                 update: crate::protocol::ClientHostThemeUpdate::DefaultColor {
                     kind: crate::protocol::ClientHostDefaultColorKind::Background,
                     color: crate::protocol::ClientHostColor {

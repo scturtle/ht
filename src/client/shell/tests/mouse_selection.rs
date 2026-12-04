@@ -164,7 +164,7 @@ fn ctrl_click_routes_link_activation_through_endpoint_then_client_host() {
     let (_, actions) = state.handle_endpoint_result(
         "boot-1",
         &request.id,
-        Err(ClientShellEndpointError {
+        Err(CoreActionError {
             code: Some("plugin_link_failed".into()),
             message: "Plugin could not start".into(),
         }),
@@ -706,7 +706,7 @@ fn pane_mouse_input_keeps_stable_target_and_endpoint_encoding() {
         row: pane.inner_rect.y + 1,
         modifiers: KeyModifiers::ALT,
     })]);
-    let [ClientMessage::ClientShellPaneInput { pane_id, events }] = &click.requests[..] else {
+    let [CoreCommand::PaneInput { pane_id, events }] = &click.requests[..] else {
         panic!("pane application click should use targeted canonical input");
     };
     assert_eq!(pane_id, "pane_1");
@@ -739,7 +739,7 @@ fn pane_mouse_input_keeps_stable_target_and_endpoint_encoding() {
         })]);
     assert!(matches!(
         &release.requests[..],
-        [ClientMessage::ClientShellPaneInput { pane_id, events }]
+        [CoreCommand::PaneInput { pane_id, events }]
             if pane_id == "pane_1"
                 && matches!(
                     &events[..],
@@ -774,7 +774,7 @@ fn pane_pixel_mouse_preserves_pane_relative_pixel_coordinates() {
     let outcome = state.handle_pixel_mouse(report.as_bytes(), geometry);
     assert!(matches!(
         &outcome.requests[..],
-        [ClientMessage::ClientShellPaneInput { pane_id, events }]
+        [CoreCommand::PaneInput { pane_id, events }]
             if pane_id == "pane_1"
                 && matches!(
                     &events[..],
@@ -792,8 +792,8 @@ fn pane_pixel_mouse_preserves_pane_relative_pixel_coordinates() {
     assert!(matches!(
         &lost.requests[..],
         [
-            ClientMessage::ClientShellPaneInput { pane_id, events },
-            ClientMessage::ClientShellFocus { focused: false }
+            CoreCommand::PaneInput { pane_id, events },
+            CoreCommand::Focus { focused: false }
         ] if pane_id == "pane_1" && matches!(
             &events[..],
             [ClientPaneInputEvent::Mouse {
@@ -827,7 +827,7 @@ fn pane_owned_right_click_forwards_the_complete_gesture() {
     })]);
     assert!(matches!(
         &down.requests[..],
-        [ClientMessage::ClientShellPaneInput { pane_id, .. }] if pane_id == "pane_1"
+        [CoreCommand::PaneInput { pane_id, .. }] if pane_id == "pane_1"
     ));
     assert!(state.overlay.is_none());
     assert!(state.pane_mouse_gesture.is_some());
@@ -840,7 +840,7 @@ fn pane_owned_right_click_forwards_the_complete_gesture() {
     })]);
     assert!(matches!(
         &up.requests[..],
-        [ClientMessage::ClientShellPaneInput { pane_id, events }]
+        [CoreCommand::PaneInput { pane_id, events }]
             if pane_id == "pane_1"
                 && matches!(
                     &events[..],

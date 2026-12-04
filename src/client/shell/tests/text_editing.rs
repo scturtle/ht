@@ -186,7 +186,7 @@ fn copy_search_owns_prefix_but_parked_prompt_does_not_steal_input() {
     state.mode = ClientShellMode::Terminal;
     let input = state.handle_raw_events(vec![RawInputEvent::Text(TextCommit::new("terminal"))]);
     assert!(
-        matches!(&input.requests[..], [ClientMessage::ClientShellPaneInput { events, .. }] if matches!(&events[..], [ClientPaneInputEvent::TextCommit(text)] if text == "terminal"))
+        matches!(&input.requests[..], [CoreCommand::PaneInput { events, .. }] if matches!(&events[..], [ClientPaneInputEvent::TextCommit(text)] if text == "terminal"))
     );
     assert_eq!(editor(&mut state).as_str(), "Xab");
     state.mode = ClientShellMode::Copy;

@@ -24,7 +24,7 @@ accent = "#123456"
     assert_eq!(state.host_background, Some(color));
     assert!(matches!(
         background.requests.as_slice(),
-        [ClientMessage::ClientShellHostTheme {
+        [CoreCommand::HostTheme {
             update: crate::protocol::ClientHostThemeUpdate::DefaultColor { .. }
         }]
     ));
@@ -48,7 +48,7 @@ fn full_host_palette_response_is_sent_as_one_theme_update() {
 
     let outcome = state.handle_input_bytes(responses.as_bytes());
 
-    let [ClientMessage::ClientShellHostTheme {
+    let [CoreCommand::HostTheme {
         update: crate::protocol::ClientHostThemeUpdate::PaletteColors(colors),
     }] = outcome.requests.as_slice()
     else {
@@ -219,7 +219,7 @@ fn pane_key_events(
         .requests
         .iter()
         .filter_map(|request| match request {
-            ClientMessage::ClientShellPaneInput { events, .. } => Some(events),
+            CoreCommand::PaneInput { events, .. } => Some(events),
             _ => None,
         })
         .flatten()
@@ -449,7 +449,7 @@ fn physical_release_uses_the_leased_press_code_with_current_modifiers() {
 
     assert!(matches!(
         &outcome.requests[..],
-        [ClientMessage::ClientShellPaneInput { events, .. }]
+        [CoreCommand::PaneInput { events, .. }]
             if matches!(
                 &events[..],
                 [ClientPaneInputEvent::Key {
@@ -570,7 +570,7 @@ fn pixel_host_reports_use_cells_without_target_pixel_mode_and_release_outside() 
     let down = state.handle_pixel_mouse(format!("\x1b[<0;{x};{y}M").as_bytes(), geometry);
     assert!(matches!(
         &down.requests[..],
-        [ClientMessage::ClientShellPaneInput { events, .. }]
+        [CoreCommand::PaneInput { events, .. }]
             if matches!(
                 &events[..],
                 [ClientPaneInputEvent::Mouse {
@@ -584,7 +584,7 @@ fn pixel_host_reports_use_cells_without_target_pixel_mode_and_release_outside() 
     let release = state.handle_pixel_mouse(b"\x1b[<0;1;1m", geometry);
     assert!(matches!(
         &release.requests[..],
-        [ClientMessage::ClientShellPaneInput { pane_id, events }]
+        [CoreCommand::PaneInput { pane_id, events }]
             if pane_id == "pane_1"
                 && matches!(
                     &events[..],
@@ -608,7 +608,7 @@ fn shell_targets_unconsumed_input_and_keeps_prefix_local() {
 
     let text = state.handle_input_bytes(b"hello");
     assert_eq!(text.requests.len(), 1);
-    let ClientMessage::ClientShellPaneInput { pane_id, events } = &text.requests[0] else {
+    let CoreCommand::PaneInput { pane_id, events } = &text.requests[0] else {
         panic!("expected targeted pane input");
     };
     assert_eq!(pane_id, "pane_1");
@@ -624,7 +624,7 @@ fn shell_targets_unconsumed_input_and_keeps_prefix_local() {
 
     let interrupt = state.handle_input_bytes(b"\x1b[99;5u");
     assert_eq!(interrupt.requests.len(), 1);
-    let ClientMessage::ClientShellPaneInput { events, .. } = &interrupt.requests[0] else {
+    let CoreCommand::PaneInput { events, .. } = &interrupt.requests[0] else {
         panic!("expected semantic interrupt");
     };
     assert!(matches!(
@@ -638,7 +638,7 @@ fn shell_targets_unconsumed_input_and_keeps_prefix_local() {
     ));
 
     let alt = state.handle_input_bytes(b"\x1b[120;3u");
-    let ClientMessage::ClientShellPaneInput { events, .. } = &alt.requests[0] else {
+    let CoreCommand::PaneInput { events, .. } = &alt.requests[0] else {
         panic!("expected semantic alt key");
     };
     assert!(matches!(
@@ -661,14 +661,14 @@ fn pane_key_release_keeps_the_press_target() {
 
     let press = state.handle_input_bytes(b"\x1b[99;5u");
     let release = state.handle_input_bytes(b"\x1b[99;5:3u");
-    let ClientMessage::ClientShellPaneInput {
+    let CoreCommand::PaneInput {
         pane_id: press_target,
         ..
     } = &press.requests[0]
     else {
         panic!("expected targeted press");
     };
-    let ClientMessage::ClientShellPaneInput {
+    let CoreCommand::PaneInput {
         pane_id: release_target,
         events,
     } = &release.requests[0]
@@ -860,7 +860,7 @@ fn pane_text_commits(outcome: &ClientShellInput) -> Vec<String> {
         .requests
         .iter()
         .filter_map(|request| match request {
-            ClientMessage::ClientShellPaneInput { events, .. } => Some(events),
+            CoreCommand::PaneInput { events, .. } => Some(events),
             _ => None,
         })
         .flatten()

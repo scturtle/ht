@@ -1,6 +1,6 @@
 //! Typed, bounded input queue between the UI and the Core adapter worker.
 use super::wake;
-use crate::protocol::ClientMessage;
+use super::CoreCommand;
 use std::{
     io,
     sync::{
@@ -12,12 +12,12 @@ use std::{
 
 #[derive(Default)]
 pub(super) struct InputBatch {
-    pub(super) messages: Vec<ClientMessage>,
+    pub(super) messages: Vec<CoreCommand>,
     pub(super) bytes: usize,
 }
 pub(super) enum WorkerCommand {
     Input(Arc<Mutex<InputBatch>>),
-    Flush(mpsc::Sender<()>),
+    Detach(mpsc::Sender<()>),
 }
 /// UI-side handle to the adapter worker; sending here only queues typed messages.
 pub(in crate::client) struct EndpointHandle {
@@ -46,7 +46,7 @@ impl EndpointHandle {
 
     /// `false` means a cleanly stopped worker no longer accepts input. The UI
     /// learns about the detach separately; late input is not a transport failure.
-    pub(in crate::client) fn send(&mut self, message: &ClientMessage) -> io::Result<bool> {
+    pub(in crate::client) fn send(&mut self, message: CoreCommand) -> io::Result<bool> {
         if self.stopped.load(Ordering::Acquire) {
             if self.error.lock().is_ok_and(|error| error.is_none()) {
                 return Ok(false);
@@ -56,13 +56,10 @@ impl EndpointHandle {
                 "Core endpoint stopped",
             ));
         }
-        // In-process only: these are typed values, never an encoded envelope.
-        let bytes = crate::protocol::queued_message_cost(message)
-            .saturating_add(std::mem::size_of::<ClientMessage>());
+        let bytes = message.queue_cost();
         if bytes > 1024 * 1024 {
             return Err(io::Error::other("Core input exceeds 1 MiB"));
         }
-        let message = message.clone();
         self.queued
             .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
                 n.checked_add(bytes).filter(|n| *n <= 4 * 1024 * 1024)
@@ -103,15 +100,18 @@ impl EndpointHandle {
         self.stopped.store(true, Ordering::Release);
         self.wake.notify();
     }
-    pub(in crate::client) fn flush(&mut self, deadline: Instant) -> io::Result<()> {
-        self.pending = None; // Preserve the flush barrier: never append behind it.
-        let (done, wait) = mpsc::channel();
-        self.sender
-            .try_send(WorkerCommand::Flush(done))
-            .map_err(|_| io::Error::other("Core flush queue closed"))?;
-        self.wake.notify();
-        wait.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .map_err(io::Error::other)
+    /// Give the worker a bounded chance to save presentation preferences after
+    /// consuming prior input. The handle's drop disconnects only the relay.
+    pub(in crate::client) fn detach(&mut self, deadline: Instant) {
+        if self.stopped.load(Ordering::Acquire) {
+            return;
+        }
+        self.pending = None;
+        let (saved, wait) = mpsc::channel();
+        if self.sender.try_send(WorkerCommand::Detach(saved)).is_ok() {
+            self.wake.notify();
+            let _ = wait.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+        }
     }
     pub(in crate::client) fn take_error(&mut self) -> Option<io::Error> {
         self.error.lock().ok()?.take()
@@ -147,7 +147,7 @@ pub(in crate::client) mod test_support {
     }
 
     impl EndpointProbe {
-        pub(in crate::client) fn drain(&self) -> Vec<ClientMessage> {
+        pub(in crate::client) fn drain(&self) -> Vec<CoreCommand> {
             let mut messages = Vec::new();
             while let Ok(command) = self.receiver.try_recv() {
                 match command {
@@ -156,9 +156,7 @@ pub(in crate::client) mod test_support {
                         self.queued.fetch_sub(batch.bytes, Ordering::AcqRel);
                         messages.extend(batch.messages);
                     }
-                    WorkerCommand::Flush(done) => {
-                        let _ = done.send(());
-                    }
+                    WorkerCommand::Detach(_) => panic!("unexpected detach while draining input"),
                 }
             }
             messages
@@ -179,23 +177,20 @@ pub(in crate::client) mod test_support {
                 .recv_timeout(std::time::Duration::from_secs(1))
                 .unwrap();
             let WorkerCommand::Input(batch) = command else {
-                panic!("detach must precede the flush barrier");
+                panic!("queued input must precede detach");
             };
             let batch = std::mem::take(&mut *batch.lock().unwrap());
             self.queued.fetch_sub(batch.bytes, Ordering::AcqRel);
-            assert_eq!(batch.messages, vec![ClientMessage::Detach]);
+            assert_eq!(batch.messages, vec![CoreCommand::Focus { focused: true }]);
             let command = self
                 .receiver
                 .recv_timeout(std::time::Duration::from_secs(1))
                 .unwrap();
-            let WorkerCommand::Flush(done) = command else {
-                panic!("flush must follow detach");
+            let WorkerCommand::Detach(saved) = command else {
+                panic!("expected detach after queued input");
             };
-            assert!(
-                !self.is_stopped(),
-                "disconnect must follow flush acknowledgement"
-            );
-            done.send(()).unwrap();
+            assert!(!self.is_stopped(), "disconnect must wait for save");
+            saved.send(()).unwrap();
         }
     }
 }

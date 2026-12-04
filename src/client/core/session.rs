@@ -13,7 +13,7 @@ use super::{
     model::{invalid, Model},
     transport::{CoreRelay, Frame, CLOSE, RESIZE},
     view::{self, Renderer, View},
-    EndpointEvent,
+    CoreEvent,
 };
 use crate::layout::PaneId;
 use crate::protocol::*;
@@ -516,7 +516,7 @@ impl Session {
         self.update_synchronized_deadline();
     }
 
-    pub fn publish(&mut self) -> io::Result<Vec<EndpointEvent>> {
+    pub fn publish(&mut self) -> io::Result<Vec<CoreEvent>> {
         if self.synchronized_deadline.is_some() {
             self.expire_synchronized(Instant::now());
         }
@@ -526,25 +526,25 @@ impl Session {
         let mut out = Vec::new();
         let snapshot_changed = self.snapshot_dirty;
         if self.snapshot_dirty {
-            out.push(EndpointEvent::Snapshot(Box::new(self.model.snapshot())));
+            out.push(CoreEvent::Snapshot(Box::new(self.model.snapshot())));
             self.snapshot_dirty = false;
         }
         if self.dirty {
             let surface = self.renderer.compose(&self.model, &self.views, self.size)?;
-            out.push(EndpointEvent::PaneSurface(surface));
+            out.push(CoreEvent::PaneSurface(surface));
             let view = self
                 .model
                 .focused()
                 .and_then(|id| self.views.get(&id))
                 .filter(|view| !view.closed);
-            out.push(EndpointEvent::KeyboardReportAll {
+            out.push(CoreEvent::KeyboardReportAll {
                 enabled: view.is_some_and(|view| {
                     view.terminal
                         .keyboard_protocol(crate::input::KeyboardProtocol::Legacy)
                         .reports_all_keys()
                 }),
             });
-            out.push(EndpointEvent::MouseCapture {
+            out.push(CoreEvent::MouseCapture {
                 enabled: view.is_some_and(|view| view.terminal.mouse_reporting_enabled()),
                 sgr_pixels: view.is_some_and(|view| view.terminal.sgr_pixel_mouse_enabled()),
             });
@@ -553,7 +553,7 @@ impl Session {
             self.dirty = self.renderer.graphics_pending();
         } else if snapshot_changed {
             if let Some(surface) = self.renderer.retain_projection(&self.model) {
-                out.push(EndpointEvent::PaneSurface(surface));
+                out.push(CoreEvent::PaneSurface(surface));
             }
         }
         Ok(out)

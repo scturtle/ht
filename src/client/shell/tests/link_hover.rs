@@ -260,7 +260,7 @@ fn ctrl_hover_is_silent_when_unsupported_or_rejected() {
     state.handle_endpoint_result(
         "boot-1",
         &id,
-        Err(ClientShellEndpointError {
+        Err(CoreActionError {
             code: Some("endpoint_timeout".into()),
             message: "timeout".into(),
         }),

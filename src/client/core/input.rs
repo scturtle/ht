@@ -1,5 +1,5 @@
 //! Same semantic input and Ghostty encoders as pane input, without a PTY writer.
-use super::{view::View, EndpointEvent};
+use super::{view::View, CoreEvent};
 use crate::protocol::{ClientMousePosition, ClientPaneInputEvent};
 use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
 
@@ -23,7 +23,7 @@ pub(super) fn continuation_only(events: &[ClientPaneInputEvent]) -> bool {
     })
 }
 
-pub(super) fn rejection(events: &[ClientPaneInputEvent], reason: &str) -> EndpointEvent {
+pub(super) fn rejection(events: &[ClientPaneInputEvent], reason: &str) -> CoreEvent {
     let action = if events
         .iter()
         .any(|event| matches!(event, ClientPaneInputEvent::Paste(_)))
@@ -32,7 +32,7 @@ pub(super) fn rejection(events: &[ClientPaneInputEvent], reason: &str) -> Endpoi
     } else {
         "Input"
     };
-    EndpointEvent::Error {
+    CoreEvent::Error {
         message: format!("{action} rejected: {reason}"),
     }
 }

@@ -46,16 +46,6 @@ fn internal_request_keeps_its_correlation_id_and_typed_action() {
     assert_eq!(cloned.id, request.id);
     assert_eq!(cloned.action.name(), "workspace.close");
     assert_eq!(cloned, request);
-    let message = crate::protocol::ClientMessage::ClientShellEndpointRequest {
-        boot_id: "projection-7".into(),
-        request: Box::new(request),
-    };
-    let crate::protocol::ClientMessage::ClientShellEndpointRequest { boot_id, request } = message
-    else {
-        panic!("expected typed internal action");
-    };
-    assert_eq!(boot_id, "projection-7");
-    assert_eq!(request, Box::new(cloned));
 }
 
 #[test]

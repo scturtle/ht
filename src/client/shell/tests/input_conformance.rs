@@ -327,7 +327,7 @@ impl HerdrPath {
     ) -> bool {
         let mut owned = outcome.detach;
         for request in outcome.requests {
-            if let ClientMessage::ClientShellPaneInput { events: batch, .. } = request {
+            if let CoreCommand::PaneInput { events: batch, .. } = request {
                 events.extend(batch);
             }
         }

@@ -97,7 +97,7 @@ fn client_selection_uses_host_background_and_repaints_when_it_changes() {
         assert!(outcome
             .requests
             .iter()
-            .any(|request| matches!(request, ClientMessage::ClientShellHostTheme { .. })));
+            .any(|request| matches!(request, CoreCommand::HostTheme { .. })));
         let frame = state.compose(106, 20).expect("host-colored selection");
         let cell = &frame.cells[cell_index];
         assert_eq!(
