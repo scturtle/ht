@@ -66,7 +66,7 @@ pub(in crate::client) struct Session {
     options: Option<super::Options>,
     pub(super) model: Model,
     pub(super) shell: Vec<String>,
-    scrollback: crate::config::AdvancedConfig,
+    pub(super) scrollback: crate::config::AdvancedConfig,
     pub(super) views: HashMap<PaneId, View>,
     channels: HashMap<u32, PaneId>,
     pub(super) document_version: u64,

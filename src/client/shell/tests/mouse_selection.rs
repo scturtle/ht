@@ -79,143 +79,103 @@ fn selection_release_copies_latest_position_before_deferred_paint() {
 }
 
 #[test]
-fn ctrl_click_routes_link_activation_through_endpoint_then_client_host() {
+fn ctrl_click_opens_a_surface_osc8_link_and_owns_only_its_gesture() {
     let mut state = state_with_snapshot(snapshot());
-    state.set_pane_surface(surface());
+    let mut paint = surface();
+    paint.panes[0].mouse_reporting = true;
+    paint.frame.hyperlinks.push("https://example.test/".into());
+    paint.frame.cells[1].hyperlink = Some(0);
+    state.set_pane_surface(paint);
     state.compose(106, 20).expect("pane frame");
     let pane = state.hits.panes[0].clone();
     let down = MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
-        column: pane.inner_rect.x + 2,
-        row: pane.inner_rect.y + 1,
+        column: pane.inner_rect.x + 1,
+        row: pane.inner_rect.y,
         modifiers: KeyModifiers::CONTROL,
     };
-    let activate = state.handle_raw_events(vec![RawInputEvent::Mouse(down)]);
-    let [ClientShellAction::Endpoint { request, .. }] = &activate.actions[..] else {
-        panic!("expected link activation request");
-    };
-    let request_id = request.id.clone();
-    assert!(matches!(
-        &request.action,
-        crate::actions::Action::PaneLinkActivate(params)
-            if params.pane_id == "pane_1" && params.viewport_row == 1 && params.col == 2
-    ));
-
-    let up = MouseEvent {
-        kind: MouseEventKind::Up(MouseButton::Left),
-        ..down
-    };
-    let held = state.handle_raw_events(vec![RawInputEvent::Mouse(up)]);
-    assert!(held.requests.is_empty() && held.actions.is_empty());
-    let (_, actions) = state.handle_endpoint_result(
-        "boot-1",
-        &request_id,
-        Ok(crate::actions::ActionResult::PaneLinkActivated {
-            url: Some("https://example.test".to_owned()),
-            handled: false,
-        }),
+    let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(down)]);
+    assert!(
+        matches!(&outcome.actions[..], [ClientShellAction::OpenSafeWebUrl(url)]
+        if url == "https://example.test/")
     );
-    assert!(matches!(
-        &actions[..],
-        [ClientShellAction::OpenSafeWebUrl(url)] if url == "https://example.test"
-    ));
+    assert!(outcome.requests.is_empty() && state.pending_requests.is_empty());
+
+    for kind in [
+        MouseEventKind::Drag(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+            kind,
+            modifiers: KeyModifiers::empty(),
+            ..down
+        })]);
+        assert!(outcome.requests.is_empty() && outcome.actions.is_empty());
+    }
     assert!(!state.url_click_consumes_until_up);
 
-    let activate = |state: &mut ClientShellState, url: &str, handled| {
-        let click = state.handle_raw_events(vec![RawInputEvent::Mouse(down)]);
-        let [ClientShellAction::Endpoint { request, .. }] = &click.actions[..] else {
-            panic!("expected link activation request");
-        };
-        state.handle_raw_events(vec![RawInputEvent::Mouse(up)]);
-        state
-            .handle_endpoint_result(
-                "boot-1",
-                &request.id,
-                Ok(crate::actions::ActionResult::PaneLinkActivated {
-                    url: Some(url.into()),
-                    handled,
-                }),
-            )
-            .1
-    };
-    for url in [
-        "https://example.test",
-        "file:///C:/Code/note.md",
-        "obsidian://open?vault=meta",
-    ] {
-        assert!(
-            activate(&mut state, url, true).is_empty(),
-            "claimed links belong to plugins"
-        );
-        if !url.starts_with("https:") {
-            assert!(
-                matches!(
-                    &activate(&mut state, url, false)[..],
-                    [ClientShellAction::ReplayMouse(_)]
-                ),
-                "unclaimed non-web links must not open externally"
-            );
-        }
-    }
-    let click = state.handle_raw_events(vec![RawInputEvent::Mouse(down)]);
-    let [ClientShellAction::Endpoint { request, .. }] = &click.actions[..] else {
-        panic!("expected link activation request");
-    };
-    let (_, actions) = state.handle_endpoint_result(
-        "boot-1",
-        &request.id,
-        Err(CoreActionError {
-            code: Some("plugin_link_failed".into()),
-            message: "Plugin could not start".into(),
-        }),
-    );
-    assert!(
-        actions.is_empty(),
-        "claimed-link errors must not fall through"
-    );
-    assert!(state.visible_endpoint_notice.is_some());
-    state.handle_raw_events(vec![RawInputEvent::Mouse(up)]);
+    let ordinary = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+        modifiers: KeyModifiers::empty(),
+        ..down
+    })]);
+    assert!(matches!(
+        &ordinary.requests[..],
+        [CoreCommand::PaneInput { .. }]
+    ));
+    assert!(ordinary
+        .actions
+        .iter()
+        .all(|action| !matches!(action, ClientShellAction::OpenSafeWebUrl(_))));
 }
 
 #[test]
-fn ctrl_click_without_a_link_replays_the_original_gesture() {
-    let mut state = state_with_snapshot(snapshot());
-    state.set_pane_surface(surface());
-    state.compose(106, 20).expect("pane frame");
-    let pane = state.hits.panes[0].clone();
-    let down = MouseEvent {
-        kind: MouseEventKind::Down(MouseButton::Left),
-        column: pane.inner_rect.x + 2,
-        row: pane.inner_rect.y + 1,
-        modifiers: KeyModifiers::CONTROL,
-    };
-    let activate = state.handle_raw_events(vec![RawInputEvent::Mouse(down)]);
-    let request_id = match &activate.actions[..] {
-        [ClientShellAction::Endpoint { request, .. }] => request.id.clone(),
-        _ => panic!("expected link activation request"),
-    };
-    let (_, actions) = state.handle_endpoint_result(
-        "boot-1",
-        &request_id,
-        Ok(crate::actions::ActionResult::PaneLinkActivated {
-            url: None,
-            handled: false,
-        }),
-    );
-    assert!(matches!(
-        &actions[..],
-        [ClientShellAction::ReplayMouse(events)] if events == &vec![down]
-    ));
-    let replay = match actions.into_iter().next().expect("replay action") {
-        ClientShellAction::ReplayMouse(events) => state.replay_mouse_events(events),
-        _ => unreachable!(),
-    };
-    assert!(matches!(
-        &replay.actions[..],
-        [ClientShellAction::Endpoint { request, .. }]
-            if matches!(request.action, crate::actions::Action::PaneFocus(_))
-    ));
-    assert!(state.selection.is_some());
+fn ctrl_click_without_a_web_link_keeps_normal_pane_mouse_routing() {
+    for (url, mouse_reporting) in [
+        (None, false),
+        (None, true),
+        (Some("file:///tmp/test"), true),
+    ] {
+        let mut state = state_with_snapshot(snapshot());
+        let mut paint = surface();
+        paint.panes[0].mouse_reporting = mouse_reporting;
+        if let Some(url) = url {
+            paint.frame.hyperlinks.push(url.into());
+            paint.frame.cells[1].hyperlink = Some(0);
+        }
+        state.set_pane_surface(paint);
+        state.compose(106, 20).expect("pane frame");
+        let pane = &state.hits.panes[0];
+        let down = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: pane.inner_rect.x + 1,
+            row: pane.inner_rect.y,
+            modifiers: KeyModifiers::CONTROL,
+        };
+        let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(down)]);
+        assert!(
+            matches!(&outcome.actions[..], [ClientShellAction::Endpoint { request, .. }]
+            if matches!(&request.action, crate::actions::Action::PaneFocus(_)))
+        );
+        assert!(!state.url_click_consumes_until_up);
+        if mouse_reporting {
+            assert!(matches!(&outcome.requests[..],
+            [CoreCommand::PaneInput { events, .. }] if matches!(
+                &events[..],
+                [ClientPaneInputEvent::Mouse { modifiers, .. }] if *modifiers == KeyModifiers::CONTROL.bits()
+            )));
+            let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+                kind: MouseEventKind::Up(MouseButton::Left),
+                ..down
+            })]);
+            assert!(matches!(
+                &outcome.requests[..],
+                [CoreCommand::PaneInput { .. }]
+            ));
+        } else {
+            assert!(outcome.requests.is_empty());
+            assert!(state.selection.is_some());
+        }
+    }
 }
 
 #[test]
@@ -808,51 +768,53 @@ fn pane_pixel_mouse_preserves_pane_relative_pixel_coordinates() {
 }
 
 #[test]
-fn pane_owned_right_click_forwards_the_complete_gesture() {
-    let mut snapshot = snapshot();
-    snapshot.panes[0].right_click_passthrough = true;
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
-    state.set_snapshot(Box::new(snapshot));
-    let mut pane_surface = surface();
-    pane_surface.panes[0].mouse_reporting = true;
-    state.set_pane_surface(pane_surface);
-    state.compose(106, 20).expect("composed frame");
-    let pane = state.hits.panes[0].clone();
+fn right_click_forwards_the_complete_gesture_without_a_pane_menu() {
+    use crate::protocol::{ClientMouseButton, ClientMouseKind};
 
-    let down = state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
-        kind: MouseEventKind::Down(MouseButton::Right),
-        column: pane.inner_rect.x + 1,
-        row: pane.inner_rect.y,
-        modifiers: KeyModifiers::empty(),
-    })]);
-    assert!(matches!(
-        &down.requests[..],
-        [CoreCommand::PaneInput { pane_id, .. }] if pane_id == "pane_1"
-    ));
-    assert!(state.overlay.is_none());
-    assert!(state.pane_mouse_gesture.is_some());
+    for (reporting, modifiers) in [(true, KeyModifiers::ALT), (false, KeyModifiers::empty())] {
+        let mut state = state_with_snapshot(snapshot());
+        let mut pane_surface = surface();
+        pane_surface.panes[0].mouse_reporting = reporting;
+        state.set_pane_surface(pane_surface);
+        state.compose(106, 20).expect("composed frame");
+        let pane = state.hits.panes[0].inner_rect;
 
-    let up = state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
-        kind: MouseEventKind::Up(MouseButton::Right),
-        column: 0,
-        row: 0,
-        modifiers: KeyModifiers::empty(),
-    })]);
-    assert!(matches!(
-        &up.requests[..],
-        [CoreCommand::PaneInput { pane_id, events }]
-            if pane_id == "pane_1"
-                && matches!(
-                    &events[..],
-                    [ClientPaneInputEvent::Mouse {
-                        kind: crate::protocol::ClientMouseKind::Up(
-                            crate::protocol::ClientMouseButton::Right
-                        ),
-                        ..
-                    }]
-                )
-    ));
-    assert!(state.pane_mouse_gesture.is_none());
+        for (kind, expected, (column, row)) in [
+            (
+                MouseEventKind::Down(MouseButton::Right),
+                ClientMouseKind::Down(ClientMouseButton::Right),
+                (pane.x + 1, pane.y),
+            ),
+            (
+                MouseEventKind::Drag(MouseButton::Right),
+                ClientMouseKind::Drag(ClientMouseButton::Right),
+                (0, 0),
+            ),
+            (
+                MouseEventKind::Up(MouseButton::Right),
+                ClientMouseKind::Up(ClientMouseButton::Right),
+                (0, 0),
+            ),
+        ] {
+            let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers,
+            })]);
+            assert!(matches!(
+                &outcome.requests[..],
+                [CoreCommand::PaneInput { pane_id, events }] if pane_id == "pane_1"
+                    && matches!(&events[..], [ClientPaneInputEvent::Mouse { kind, modifiers: bits, .. }]
+                        if *kind == expected && *bits == modifiers.bits())
+            ));
+            assert!(state.overlay.is_none());
+            assert_eq!(
+                state.pane_mouse_gesture.is_some(),
+                kind != MouseEventKind::Up(MouseButton::Right)
+            );
+        }
+    }
 }
 
 #[test]

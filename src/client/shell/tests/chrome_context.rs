@@ -206,14 +206,16 @@ fn context_menus_capture_stable_targets_and_route_actions() {
     state.overlay = None;
     state.mode = ClientShellMode::Terminal;
     state.compose(106, 20).expect("composed frame");
-    let pane = state.hits.panes[0].rect;
+    let tab = state.hits.tabs[0].0;
     state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Right),
-        column: pane.x + 1,
-        row: pane.y,
+        column: tab.x + 1,
+        row: tab.y,
         modifiers: KeyModifiers::empty(),
     })]);
-    state.compose(106, 20).expect("pane context menu");
+    state
+        .compose(106, 20)
+        .expect("single-pane tab context menu");
     let close_index = match state.overlay.as_ref() {
         Some(ClientShellOverlay::ContextMenu(menu)) => menu
             .items()

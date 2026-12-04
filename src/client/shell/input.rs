@@ -168,17 +168,6 @@ impl ClientShellState {
         false
     }
 
-    pub(crate) fn replay_mouse_events(
-        &mut self,
-        events: Vec<crossterm::event::MouseEvent>,
-    ) -> ClientShellInput {
-        self.replaying_url_click = true;
-        let outcome =
-            self.handle_raw_events(events.into_iter().map(RawInputEvent::Mouse).collect());
-        self.replaying_url_click = false;
-        outcome
-    }
-
     pub(crate) fn handle_raw_events(&mut self, events: Vec<RawInputEvent>) -> ClientShellInput {
         let mut outcome = ClientShellInput::default();
         if !events.is_empty() && self.endpoint_error.take().is_some() {
@@ -354,10 +343,6 @@ impl ClientShellState {
             );
         }
         if let Some(gesture) = self.pane_mouse_gesture.take() {
-            let modifiers = gesture
-                .last_event
-                .modifiers
-                .difference(gesture.stripped_modifiers);
             let geometry = matches!(
                 gesture.last_position,
                 crate::protocol::ClientMousePosition::Pixels { .. }
@@ -376,7 +361,7 @@ impl ClientShellState {
                     ),
                     position: gesture.last_position,
                     geometry,
-                    modifiers: modifiers.bits(),
+                    modifiers: gesture.last_modifiers.bits(),
                     lines: self.config.mouse_scroll_lines.min(u16::MAX as usize) as u16,
                 },
                 outcome,

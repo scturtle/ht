@@ -5,7 +5,7 @@ impl ClientContextMenuOverlay {
         use ClientContextMenuAction as Action;
 
         let item = |label, action| ClientContextMenuItem { label, action };
-        let mut items = match &self.target {
+        match &self.target {
             ClientContextMenuTarget::Workspace { close_group, .. } => vec![
                 item("Rename", Action::Rename),
                 item(
@@ -13,87 +13,32 @@ impl ClientContextMenuOverlay {
                     Action::Close,
                 ),
             ],
-            ClientContextMenuTarget::Tab { .. } => vec![
-                item("New tab", Action::NewTab),
-                item("Rename", Action::Rename),
-            ],
+            ClientContextMenuTarget::Tab { close_pane_id, .. } => {
+                let mut items = vec![
+                    item("New tab", Action::NewTab),
+                    item("Rename", Action::Rename),
+                ];
+                if close_pane_id.is_some() {
+                    items.push(item("Close pane", Action::ClosePane));
+                }
+                items
+            }
             ClientContextMenuTarget::Pane {
-                has_manual_label,
-                right_click_passthrough,
-                tab_group,
-                ..
+                has_manual_label, ..
             } => {
                 let mut items = vec![item("Rename pane", Action::RenamePane)];
                 if *has_manual_label {
                     items.push(item("Clear pane name", Action::ClearPaneName));
                 }
-                items.extend([
-                    item(
-                        if *right_click_passthrough {
-                            "Use Herdr right-click menu"
-                        } else {
-                            "Send right-clicks to pane"
-                        },
-                        Action::ToggleRightClickPassthrough,
-                    ),
-                    item("Close pane", Action::ClosePane),
-                ]);
-                if tab_group.is_some() {
-                    items.push(item("Rename tab", Action::RenameTab));
-                }
+                items.push(item("Close pane", Action::ClosePane));
+                items.push(item("Rename tab", Action::RenameTab));
                 items
             }
-        };
-        items.retain(|item| {
-            let method = match item.action {
-                Action::RenamePane | Action::ClearPaneName => "pane.rename",
-                Action::ClosePane => "pane.close",
-                Action::RenameTab => "tab.rename",
-                Action::NewTab => "tab.create",
-                Action::Rename => match self.target {
-                    ClientContextMenuTarget::Workspace { .. } => "workspace.rename",
-                    _ => "tab.rename",
-                },
-                Action::Close => "workspace.close",
-                Action::ToggleRightClickPassthrough => return true,
-            };
-            self.methods
-                .as_ref()
-                .is_none_or(|methods| methods.contains(method))
-        });
-        items
+        }
     }
 }
 
 impl ClientShellState {
-    /// Re-gate an already open context menu against the current method set.
-    ///
-    /// The highlight follows its action rather than its index: an item that the
-    /// new set does not support cannot leave a different action sitting under
-    /// the old position for the next Enter.
-    pub(super) fn refresh_context_menu_methods(&mut self) {
-        let Some(ClientShellOverlay::ContextMenu(menu)) = self.overlay.as_ref() else {
-            return;
-        };
-        let highlighted = menu.highlighted;
-        let selected = menu.items().get(highlighted).map(|item| item.action);
-        let methods = self.endpoint.methods.clone();
-        let Some(ClientShellOverlay::ContextMenu(menu)) = self.overlay.as_mut() else {
-            return;
-        };
-        menu.methods = methods;
-        let items = menu.items();
-        menu.highlighted = selected
-            .and_then(|action| items.iter().position(|item| item.action == action))
-            // No valid selection if the action disappeared. The existing
-            // out-of-range activation guard consumes Enter and closes the menu;
-            // do not substitute another action or send Enter to the program.
-            .unwrap_or(items.len());
-        // Rows captured against the old item list would activate whatever moved
-        // under them: drop them until the next compose re-lays the menu out.
-        self.hits.context_menu_rows.clear();
-    }
-
     pub(super) fn open_workspace_context_menu(&mut self, workspace_id: String, x: u16, y: u16) {
         let Some(snapshot) = self.endpoint.snapshot.as_deref() else {
             return;
@@ -107,7 +52,6 @@ impl ClientShellState {
         };
         let close_group = super::navigation_rows::workspace_close_is_group(snapshot, workspace);
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
-            methods: self.endpoint.methods.clone(),
             target: ClientContextMenuTarget::Workspace {
                 workspace_id,
                 close_group,
@@ -119,19 +63,22 @@ impl ClientShellState {
     }
 
     pub(super) fn open_tab_context_menu(&mut self, tab_id: String, x: u16, y: u16) {
-        let Some(tab) = self
-            .endpoint
-            .snapshot
-            .as_deref()
-            .and_then(|snapshot| snapshot.tabs.iter().find(|tab| tab.tab_id == tab_id))
-        else {
+        let Some(snapshot) = self.endpoint.snapshot.as_deref() else {
             return;
         };
+        let Some(tab) = snapshot.tabs.iter().find(|tab| tab.tab_id == tab_id) else {
+            return;
+        };
+        let mut panes = snapshot.panes.iter().filter(|pane| pane.tab_id == tab_id);
+        let close_pane_id = match (panes.next(), panes.next()) {
+            (Some(pane), None) => Some(pane.pane_id.clone()),
+            _ => None,
+        };
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
-            methods: self.endpoint.methods.clone(),
             target: ClientContextMenuTarget::Tab {
                 tab_id,
                 workspace_id: tab.workspace_id.clone(),
+                close_pane_id,
             },
             x,
             y,
@@ -139,15 +86,7 @@ impl ClientShellState {
         }));
     }
 
-    pub(super) fn open_pane_context_menu(&mut self, pane_id: String, x: u16, y: u16) {
-        self.open_pane_menu(pane_id, false, x, y);
-    }
-
     pub(super) fn open_tab_pane_context_menu(&mut self, pane_id: String, x: u16, y: u16) {
-        self.open_pane_menu(pane_id, true, x, y);
-    }
-
-    fn open_pane_menu(&mut self, pane_id: String, from_tab_bar: bool, x: u16, y: u16) {
         let Some(snapshot) = self.endpoint.snapshot.as_deref() else {
             return;
         };
@@ -155,13 +94,11 @@ impl ClientShellState {
             return;
         };
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
-            methods: self.endpoint.methods.clone(),
             target: ClientContextMenuTarget::Pane {
                 pane_id,
                 workspace_id: pane.workspace_id.clone(),
-                tab_group: from_tab_bar.then(|| pane.tab_id.clone()),
+                tab_id: pane.tab_id.clone(),
                 has_manual_label: pane.label.is_some(),
-                right_click_passthrough: pane.right_click_passthrough,
             },
             x,
             y,
@@ -202,22 +139,28 @@ impl ClientShellState {
             ClientContextMenuTarget::Tab {
                 tab_id,
                 workspace_id,
-            } => self.activate_tab_context_action(tab_id, workspace_id, action, outcome),
+                close_pane_id,
+            } => {
+                if action == ClientContextMenuAction::ClosePane {
+                    if let Some(pane_id) = close_pane_id {
+                        self.request_pane_close(pane_id, outcome);
+                    }
+                } else {
+                    self.activate_tab_context_action(tab_id, workspace_id, action, outcome);
+                }
+            }
             ClientContextMenuTarget::Pane {
                 pane_id,
                 workspace_id,
-                right_click_passthrough,
-                tab_group,
+                tab_id,
                 ..
             } => {
                 if action == ClientContextMenuAction::RenameTab {
-                    if let Some(tab_id) = tab_group.filter(|tab_id| {
-                        self.endpoint.snapshot.as_deref().is_some_and(|snapshot| {
-                            snapshot
-                                .panes
-                                .iter()
-                                .any(|pane| pane.pane_id == pane_id && &pane.tab_id == tab_id)
-                        })
+                    if self.endpoint.snapshot.as_deref().is_some_and(|snapshot| {
+                        snapshot
+                            .panes
+                            .iter()
+                            .any(|pane| pane.pane_id == pane_id && pane.tab_id == tab_id)
                     }) {
                         self.activate_tab_context_action(
                             tab_id,
@@ -227,12 +170,7 @@ impl ClientShellState {
                         );
                     }
                 } else {
-                    self.activate_pane_context_action(
-                        pane_id,
-                        right_click_passthrough,
-                        action,
-                        outcome,
-                    );
+                    self.activate_pane_context_action(pane_id, action, outcome);
                 }
             }
         }
@@ -327,11 +265,10 @@ impl ClientShellState {
     fn activate_pane_context_action(
         &mut self,
         pane_id: String,
-        right_click_passthrough: bool,
         action: ClientContextMenuAction,
         outcome: &mut ClientShellInput,
     ) {
-        use crate::actions::{Action, PaneInputSetParams, PaneRenameParams, PaneRightClickTarget};
+        use crate::actions::{Action, PaneRenameParams};
 
         match action {
             ClientContextMenuAction::RenamePane => {
@@ -352,17 +289,6 @@ impl ClientShellState {
                 Action::PaneRename(PaneRenameParams {
                     pane_id,
                     label: None,
-                }),
-                outcome,
-            ),
-            ClientContextMenuAction::ToggleRightClickPassthrough => self.push_endpoint_method(
-                Action::PaneInputSet(PaneInputSetParams {
-                    pane_id,
-                    right_click: if right_click_passthrough {
-                        PaneRightClickTarget::Herdr
-                    } else {
-                        PaneRightClickTarget::Pane
-                    },
                 }),
                 outcome,
             ),

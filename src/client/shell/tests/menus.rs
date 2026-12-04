@@ -58,30 +58,15 @@ fn painted_global(
 
 fn pane_context_menu(x: u16, y: u16, highlighted: usize) -> ClientContextMenuOverlay {
     ClientContextMenuOverlay {
-        methods: None,
         target: ClientContextMenuTarget::Pane {
             pane_id: "pane_1".into(),
             workspace_id: "ws_1".into(),
-            tab_group: None,
+            tab_id: "tab_1".into(),
             has_manual_label: false,
-            right_click_passthrough: false,
         },
         x,
         y,
         highlighted,
-    }
-}
-
-fn tab_context_menu(x: u16, y: u16, methods: &[&str]) -> ClientContextMenuOverlay {
-    ClientContextMenuOverlay {
-        methods: Some(methods.iter().map(|method| (*method).to_string()).collect()),
-        target: ClientContextMenuTarget::Tab {
-            tab_id: "tab_1".into(),
-            workspace_id: "ws_1".into(),
-        },
-        x,
-        y,
-        highlighted: 0,
     }
 }
 
@@ -194,16 +179,6 @@ fn menu_frames_keep_the_existing_cells_styles_and_row_hits() {
             )
             .fingerprint(),
         );
-        // Every item gated away by capabilities: the panel keeps its minimum width.
-        hashes.push(
-            painted_context(
-                Rect::new(0, 0, 20, 6),
-                false,
-                &tab_context_menu(0, 5, &["workspace.list"]),
-                &palette,
-            )
-            .fingerprint(),
-        );
         // Short screen: the pane menu is taller than the window.
         hashes.push(
             painted_context(
@@ -216,8 +191,8 @@ fn menu_frames_keep_the_existing_cells_styles_and_row_hits() {
         );
     }
     // Frozen from the pre-refactor renderers; regenerate only for an explained
-    // visual change, never to hide a diff. Settings changed the global menu;
-    // retiring native actions removed the split and tab-close entries.
+    // visual change, never to hide a diff. The pane menu now lives on the
+    // tab bar, where it also offers Rename tab.
     assert_eq!(
         hashes,
         [
@@ -226,21 +201,19 @@ fn menu_frames_keep_the_existing_cells_styles_and_row_hits() {
             10335611173078272972,
             16516313914029720483,
             17610719380000164917,
-            2548604356291958990,
-            5382289266281750124,
-            7352428443116133148,
-            12679051088765218619,
-            6979758321051042574,
+            17117069611514402310,
+            623738080020086380,
+            16190997245600845198,
+            7231899437864995113,
             16340729584275160786,
             1869004341548720022,
             15975299008599594424,
             1042060000735657755,
             16063732747639853577,
-            15928516754772226880,
-            10829983585831594832,
-            13821112714905745454,
-            13341582256592687363,
-            12359267749767982308,
+            14164583613127394942,
+            3240605412494420958,
+            12645608311018849234,
+            11843207087683726783,
         ]
     );
 }
@@ -293,7 +266,7 @@ fn menu_rows_draw_exactly_the_rects_they_publish_as_hits() {
     }
 
     // Context menu rows start flush: no leading space.
-    let menu = pane_context_menu(10, 8, 4);
+    let menu = pane_context_menu(10, 8, 1);
     let labels = menu.items();
     let context = painted_context(Rect::new(0, 0, 106, 30), false, &menu, &palette);
     assert_eq!(context.rows.len(), labels.len());
@@ -314,12 +287,12 @@ fn menu_rows_draw_exactly_the_rects_they_publish_as_hits() {
             "row {index}"
         );
         let style = context.buffer[(row.x, row.y)].style();
-        let expected = if index == 4 { selected } else { normal };
+        let expected = if index == 1 { selected } else { normal };
         assert_eq!(style.fg, expected.fg, "row {index}");
         assert_eq!(style.bg, expected.bg, "row {index}");
         assert_eq!(
             style.add_modifier.contains(Modifier::BOLD),
-            index == 4,
+            index == 1,
             "row {index}"
         );
     }
@@ -400,7 +373,7 @@ fn global_menu_keeps_jk_and_the_context_menu_keeps_only_arrow_keys() {
     assert_eq!(global_highlighted(&global), last + 1);
 
     let mut context = menu_state(106, 30);
-    context.open_pane_context_menu("pane_1".into(), 20, 6);
+    context.open_tab_pane_context_menu("pane_1".into(), 20, 6);
     let first = context_highlighted(&context);
     let letter = context.handle_input_bytes(b"j");
     assert!(
@@ -419,23 +392,22 @@ fn global_menu_keeps_jk_and_the_context_menu_keeps_only_arrow_keys() {
 }
 
 #[test]
-fn context_menu_capability_refresh_drops_stale_rows_instead_of_rebinding_them() {
+fn new_projection_revision_invalidates_context_menu_hits_until_recompose() {
     let mut state = menu_state(106, 30);
-    state.set_endpoint_methods(Some(vec!["pane.rename".into(), "pane.close".into()]));
-    state.open_pane_context_menu("pane_1".into(), 20, 6);
+    state.open_tab_pane_context_menu("pane_1".into(), 20, 6);
     assert_eq!(context_highlighted(&state), 0);
     state.compose(106, 30).expect("laid out menu rows");
     let stale_row = state.hits.context_menu_rows[0].0;
     assert!(!state.hits.context_menu_rows.is_empty());
 
-    // The re-gated list no longer starts with pane.rename, so the old first row
-    // now covers the right-click toggle. Its hits must be gone, not rebound.
-    assert!(state.set_endpoint_methods(Some(vec!["pane.close".into(),])));
+    let mut next = snapshot();
+    next.revision += 1;
+    state.set_snapshot(Box::new(next));
     assert!(state.hits.context_menu_rows.is_empty());
-    let Some(ClientShellOverlay::ContextMenu(menu)) = state.overlay.as_ref() else {
-        panic!("the menu stays open across the refresh");
-    };
-    assert!(menu.items().get(menu.highlighted).is_none());
+    assert!(matches!(
+        state.overlay,
+        Some(ClientShellOverlay::ContextMenu(_))
+    ));
 
     let click = state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),

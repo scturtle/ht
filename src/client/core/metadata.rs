@@ -1,10 +1,9 @@
 //! Shared terminal metadata through existing Core APIs, not TUI-owned storage.
-use super::{model::invalid, session::Session};
+use super::{model::invalid, session::Session, transport::TERMINAL_LABEL};
 use crate::actions;
 use serde_json::{json, Value};
 use std::io;
 
-const LABEL_METHOD: &str = "terminal.label";
 const DISPLAY_NAME: &str = "herdr.display_name";
 
 /// Public Core snapshots expose the current cwd under foreground, not the
@@ -14,12 +13,6 @@ pub(super) fn current_cwd(facts: &Value) -> Option<&str> {
         .as_str()
         .or_else(|| facts["last_cwd"].as_str())
         .or_else(|| facts["cwd"].as_str())
-}
-
-pub(super) fn supports_rename(hello: &Value) -> bool {
-    hello["methods"]
-        .as_array()
-        .is_some_and(|methods| methods.iter().any(|m| m == LABEL_METHOD))
 }
 
 pub(super) fn pane_label(facts: &Value) -> Option<String> {
@@ -39,19 +32,13 @@ impl Session {
         &mut self,
         params: actions::PaneRenameParams,
     ) -> io::Result<actions::ActionResult> {
-        if !supports_rename(&self.core.hello) {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "Core does not support terminal labels",
-            ));
-        }
         let id = self.target(Some(&params.pane_id))?;
         let address = self.model.records[&id].address.clone();
         let label = manual_pane_label(params.label.as_deref());
         // Existing Core contract: an empty value removes this key. No input,
         // program identity change, document CAS, PTY action or local persistence.
         let facts = self.core.request(
-            LABEL_METHOD,
+            TERMINAL_LABEL,
             json!({
                 "terminal": address, "labels": {DISPLAY_NAME: label.unwrap_or_default()}
             }),

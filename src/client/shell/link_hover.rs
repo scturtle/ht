@@ -1,6 +1,5 @@
 use super::*;
-use crate::actions::{PaneLinkActivateParams, PaneLinkRegion};
-use crate::protocol::SurfaceRect;
+use crate::protocol::{PaneSurfacePane, SurfaceRect};
 use crossterm::event::{KeyModifiers, MouseEvent, MouseEventKind};
 
 /// Only web URLs are eligible for host opening; paths and other schemes stay local.
@@ -8,67 +7,88 @@ pub(in crate::client) fn safe_web_url(url: &str) -> Option<&str> {
     (url.starts_with("http://") || url.starts_with("https://")).then_some(url)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct LinkHoverTarget {
+struct LinkHoverTarget {
     pane_id: String,
     inner_rect: Rect,
     source_rect: SurfaceRect,
     content_revision: u64,
     offset_from_bottom: Option<u64>,
-    row: u16,
-    col: u16,
 }
 
 impl LinkHoverTarget {
-    fn same_content(&self, other: &Self) -> bool {
-        self.pane_id == other.pane_id
-            && self.inner_rect == other.inner_rect
-            && self.source_rect == other.source_rect
-            && self.content_revision == other.content_revision
-            && self.offset_from_bottom == other.offset_from_bottom
+    fn matches_pane(&self, pane: &PaneSurfacePane) -> bool {
+        self.pane_id == pane.pane_id
+            && self.source_rect == pane.inner_rect
+            && self.content_revision == pane.content_revision
+            && self.offset_from_bottom == pane.scroll.map(|scroll| scroll.offset_from_bottom)
+    }
+
+    fn matches_hit(&self, hit: &PaneHit) -> bool {
+        self.pane_id == hit.pane_id && self.inner_rect == hit.inner_rect
+    }
+}
+
+/// Inclusive display-cell columns on one viewport row.
+pub(super) struct LinkRegion {
+    pub(super) row: u16,
+    pub(super) start_col: u16,
+    pub(super) end_col: u16,
+}
+
+impl LinkRegion {
+    fn contains(&self, col: u16, row: u16) -> bool {
+        self.row == row && (self.start_col..=self.end_col).contains(&col)
     }
 }
 
 pub(super) struct LinkHover {
     target: LinkHoverTarget,
-    pub(super) regions: Vec<PaneLinkRegion>,
-    resolved: bool,
+    pub(super) regions: Vec<LinkRegion>,
 }
 
 impl ClientShellState {
     pub(super) fn clear_link_hover(&mut self) -> bool {
-        self.link_hover
-            .take()
-            .is_some_and(|hover| !hover.regions.is_empty())
+        self.link_hover.take().is_some()
     }
 
-    fn link_hover_allowed(&self) -> bool {
-        self.mode == ClientShellMode::Terminal
-            && self.overlay.is_none()
-            && self.outer_focused != Some(false)
-            && self.chrome_drag.is_none()
-            && self.pane_mouse_gesture.is_none()
+    fn link_surface(&self) -> Option<&PaneSurfaceFrame> {
+        if self.mode != ClientShellMode::Terminal
+            || self.overlay.is_some()
+            || self.outer_focused == Some(false)
+            || self.chrome_drag.is_some()
+            || self.pane_mouse_gesture.is_some()
+            || !self.endpoint_is_online()
+        {
+            return None;
+        }
+        let surface = self.pane_surface.as_ref()?;
+        let snapshot = self.endpoint.snapshot.as_ref()?;
+        (surface.boot_id == snapshot.boot_id && surface.projection_revision == snapshot.revision)
+            .then_some(surface)
+    }
+
+    fn link_pane_at(&self, mouse: MouseEvent) -> Option<(&FrameData, &PaneHit, &PaneSurfacePane)> {
+        let surface = self.link_surface()?;
+        let point = (mouse.column, mouse.row);
+        if contains(self.hits.notification_toast, point) {
+            return None;
+        }
+        let hit = self
+            .hits
+            .panes
+            .iter()
+            .find(|hit| contains(hit.inner_rect, point))?;
+        let pane = surface
+            .panes
+            .iter()
+            .find(|pane| pane.pane_id == hit.pane_id && pane.content_revision.is_multiple_of(2))?;
+        Some((&surface.frame, hit, pane))
     }
 
     fn link_hover_target_current(&self, target: &LinkHoverTarget) -> bool {
-        self.link_hover_allowed()
-            && self.pane_surface.as_ref().is_some_and(|surface| {
-                self.endpoint.snapshot.as_ref().is_some_and(|snapshot| {
-                    surface.boot_id == snapshot.boot_id
-                        && surface.projection_revision == snapshot.revision
-                }) && surface.panes.iter().any(|pane| {
-                    pane.pane_id == target.pane_id
-                        && pane.inner_rect == target.source_rect
-                        && pane.content_revision == target.content_revision
-                        && pane.scroll.map(|scroll| scroll.offset_from_bottom)
-                            == target.offset_from_bottom
-                })
-            })
-            && self
-                .hits
-                .panes
-                .iter()
-                .any(|hit| hit.pane_id == target.pane_id && hit.inner_rect == target.inner_rect)
+        self.link_surface()
+            .is_some_and(|surface| surface.panes.iter().any(|pane| target.matches_pane(pane)))
+            && self.hits.panes.iter().any(|hit| target.matches_hit(hit))
     }
 
     pub(super) fn invalidate_link_hover(&mut self) {
@@ -81,230 +101,61 @@ impl ClientShellState {
         }
     }
 
-    pub(super) fn update_link_hover(&mut self, mouse: MouseEvent, outcome: &mut ClientShellInput) {
-        if mouse.kind != MouseEventKind::Moved
-            || !mouse.modifiers.contains(KeyModifiers::CONTROL)
-            || !self.link_hover_allowed()
-        {
-            outcome.repaint |= self.clear_link_hover();
-            return;
-        }
-        let Some(hit) = self
-            .hits
-            .panes
-            .iter()
-            .find(|hit| contains(hit.inner_rect, (mouse.column, mouse.row)))
-        else {
-            outcome.repaint |= self.clear_link_hover();
-            return;
-        };
-        let Some(pane) = self.pane_surface.as_ref().and_then(|surface| {
-            surface
-                .panes
-                .iter()
-                .find(|pane| pane.pane_id == hit.pane_id)
-        }) else {
-            outcome.repaint |= self.clear_link_hover();
-            return;
-        };
-        let target = LinkHoverTarget {
-            pane_id: hit.pane_id.clone(),
-            inner_rect: hit.inner_rect,
-            source_rect: pane.inner_rect,
-            content_revision: pane.content_revision,
-            offset_from_bottom: pane.scroll.map(|scroll| scroll.offset_from_bottom),
-            row: mouse.row.saturating_sub(hit.inner_rect.y),
-            col: mouse.column.saturating_sub(hit.inner_rect.x),
-        };
-        if !self.link_hover_target_current(&target) || !target.content_revision.is_multiple_of(2) {
-            outcome.repaint |= self.clear_link_hover();
-            return;
-        }
-        if self.link_hover.as_ref().is_some_and(|hover| {
-            hover.target.same_content(&target)
-                && (hover.target == target
-                    || hover
-                        .regions
-                        .iter()
-                        .any(|region| region_contains(region, target.col, target.row)))
-        }) {
-            self.request_link_hover(outcome);
-            return;
-        }
-        outcome.repaint |= self.clear_link_hover();
-        let explicit = self.explicit_link_regions(&target);
-        let resolved = explicit.is_some();
-        let regions = explicit.unwrap_or_default();
-        outcome.repaint |= !regions.is_empty();
-        self.link_hover = Some(LinkHover {
-            target,
-            regions,
-            resolved,
-        });
-        self.request_link_hover(outcome);
-    }
-
-    fn request_link_hover(&mut self, outcome: &mut ClientShellInput) {
-        if self
-            .pending_requests
-            .values()
-            .any(|pending| matches!(pending.kind, PendingEndpointKind::PaneLinkResolve { .. }))
-        {
-            return;
-        }
-        let Some(hover) = self.link_hover.as_ref().filter(|hover| !hover.resolved) else {
-            return;
-        };
-        if !self.link_hover_target_current(&hover.target) {
-            return;
-        }
-        let target = hover.target.clone();
-        // Hover is optional and speculative: do not probe unadvertised methods or show notices.
-        if !self.endpoint_is_online()
-            || !self
-                .endpoint
-                .methods
-                .as_ref()
-                .is_some_and(|methods| methods.iter().any(|method| method == "pane.link.resolve"))
-        {
-            if let Some(hover) = self.link_hover.as_mut() {
-                hover.resolved = true;
-            }
-            return;
-        }
-        self.push_endpoint_method_with_kind(
-            crate::actions::Action::PaneLinkResolve(PaneLinkActivateParams {
-                pane_id: target.pane_id.clone(),
-                viewport_row: target.row,
-                col: target.col,
-                content_revision: Some(target.content_revision),
-                offset_from_bottom: target.offset_from_bottom,
-            }),
-            PendingEndpointKind::PaneLinkResolve { target },
-            outcome,
-        );
-    }
-
-    pub(super) fn complete_link_hover(
+    /// Take ownership of a click only if the current surface has a safe OSC 8
+    /// destination at that cell. Otherwise the original gesture is untouched.
+    pub(super) fn open_surface_link(
         &mut self,
-        target: LinkHoverTarget,
-        result: Result<crate::actions::ActionResult, CoreActionError>,
-    ) -> (bool, Vec<ClientShellAction>) {
-        let cancelled = result
-            .as_ref()
-            .err()
-            .is_some_and(|error| error.code.as_deref() == Some("endpoint_cancelled"));
-        let mut outcome = ClientShellInput::default();
-        if self.link_hover_target_current(&target)
-            && self
-                .link_hover
-                .as_ref()
-                .is_some_and(|hover| hover.target == target)
-        {
-            let regions = match result {
-                Ok(crate::actions::ActionResult::PaneLinkResolved { regions })
-                    if regions.len() <= usize::from(target.inner_rect.height)
-                        && regions.iter().all(|region| {
-                            region.row < target.inner_rect.height
-                                && region.start_col <= region.end_col
-                                && region.end_col < target.inner_rect.width
-                        })
-                        && regions
-                            .iter()
-                            .any(|region| region_contains(region, target.col, target.row)) =>
-                {
-                    regions
-                }
-                _ => Vec::new(),
-            };
-            outcome.repaint = !regions.is_empty();
-            self.link_hover = Some(LinkHover {
-                target,
-                regions,
-                resolved: true,
-            });
-        }
-        if !cancelled {
-            self.request_link_hover(&mut outcome);
-        }
-        (outcome.repaint, outcome.actions)
+        mouse: MouseEvent,
+        outcome: &mut ClientShellInput,
+    ) -> bool {
+        let Some((frame, hit, pane)) = self.link_pane_at(mouse) else {
+            return false;
+        };
+        let col = mouse.column - hit.inner_rect.x;
+        let row = mouse.row - hit.inner_rect.y;
+        let Some(uri) =
+            web_link_at(frame, pane.inner_rect, col, row).map(|(_, uri)| uri.to_owned())
+        else {
+            return false;
+        };
+        self.last_pane_click = None;
+        self.url_click_consumes_until_up = true;
+        outcome.actions.push(ClientShellAction::OpenSafeWebUrl(uri));
+        true
     }
 
-    fn explicit_link_regions(&self, target: &LinkHoverTarget) -> Option<Vec<PaneLinkRegion>> {
-        let surface = self.pane_surface.as_ref()?;
-        let rect = target.source_rect;
-        let cell = |col: u16, row: u16| {
-            let x = usize::from(rect.x) + usize::from(col);
-            let y = usize::from(rect.y) + usize::from(row);
-            if x >= usize::from(surface.frame.width) || y >= usize::from(surface.frame.height) {
-                return None;
-            }
-            surface
-                .frame
-                .cells
-                .get(y * usize::from(surface.frame.width) + x)
+    pub(super) fn update_link_hover(&mut self, mouse: MouseEvent, outcome: &mut ClientShellInput) {
+        if mouse.kind != MouseEventKind::Moved || !mouse.modifiers.contains(KeyModifiers::CONTROL) {
+            outcome.repaint |= self.clear_link_hover();
+            return;
+        }
+        let Some((frame, hit, pane)) = self.link_pane_at(mouse) else {
+            outcome.repaint |= self.clear_link_hover();
+            return;
         };
-        let hyperlink_at = |col: u16, row: u16| {
-            let current = cell(col, row)?;
-            current.hyperlink.or_else(|| {
-                // Rendered wide-cell spacers may not carry their own OSC 8 metadata.
-                if col == 0 || !current.symbol.trim().is_empty() {
-                    return None;
-                }
-                let previous = cell(col - 1, row)?;
-                (previous.symbol.width() == 2)
-                    .then_some(previous.hyperlink)
-                    .flatten()
-            })
-        };
-        let hyperlink = hyperlink_at(target.col, target.row)?;
-        let uri = surface.frame.hyperlinks.get(hyperlink as usize)?;
-        if crate::client::shell::safe_web_url(uri).is_none() {
-            return Some(Vec::new());
+        let col = mouse.column - hit.inner_rect.x;
+        let row = mouse.row - hit.inner_rect.y;
+        if self.link_hover.as_ref().is_some_and(|hover| {
+            hover.target.matches_hit(hit)
+                && hover.target.matches_pane(pane)
+                && hover.regions.iter().any(|region| region.contains(col, row))
+        }) {
+            return;
         }
-        let width = usize::from(rect.width);
-        if width == 0 {
-            return Some(Vec::new());
-        }
-        let clicked = usize::from(target.row) * width + usize::from(target.col);
-        let mut start = clicked;
-        let mut end = clicked;
-        let matches = |index: usize| {
-            hyperlink_at((index % width) as u16, (index / width) as u16) == Some(hyperlink)
-        };
-        // Frame IDs identify destinations, not OSC 8 runs. Adjacent cells with
-        // the same destination form one hover region, including across rows.
-        let mut remaining = 8191usize;
-        while start > 0 && matches(start - 1) {
-            if remaining == 0 {
-                return Some(Vec::new());
-            }
-            remaining -= 1;
-            start -= 1;
-        }
-        while end + 1 < width * usize::from(rect.height) && matches(end + 1) {
-            if remaining == 0 {
-                return Some(Vec::new());
-            }
-            remaining -= 1;
-            end += 1;
-        }
-        let regions = (start / width..=end / width)
-            .map(|row| PaneLinkRegion {
-                row: row as u16,
-                start_col: if row == start / width {
-                    (start % width) as u16
-                } else {
-                    0
+        let next = web_link_at(frame, pane.inner_rect, col, row)
+            .and_then(|(id, _)| link_regions(frame, pane.inner_rect, id, col, row))
+            .map(|regions| LinkHover {
+                target: LinkHoverTarget {
+                    pane_id: hit.pane_id.clone(),
+                    inner_rect: hit.inner_rect,
+                    source_rect: pane.inner_rect,
+                    content_revision: pane.content_revision,
+                    offset_from_bottom: pane.scroll.map(|scroll| scroll.offset_from_bottom),
                 },
-                end_col: if row == end / width {
-                    (end % width) as u16
-                } else {
-                    rect.width - 1
-                },
-            })
-            .collect();
-        Some(regions)
+                regions,
+            });
+        outcome.repaint |= self.link_hover.is_some() || next.is_some();
+        self.link_hover = next;
     }
 
     #[cfg(test)]
@@ -367,8 +218,78 @@ impl ClientShellState {
     }
 }
 
-fn region_contains(region: &PaneLinkRegion, col: u16, row: u16) -> bool {
-    region.row == row && col >= region.start_col && col <= region.end_col
+fn hyperlink_at(frame: &FrameData, rect: SurfaceRect, col: u16, row: u16) -> Option<u32> {
+    let cell = |col, row| {
+        if col >= rect.width || row >= rect.height {
+            return None;
+        }
+        let x = usize::from(rect.x) + usize::from(col);
+        let y = usize::from(rect.y) + usize::from(row);
+        if x >= usize::from(frame.width) || y >= usize::from(frame.height) {
+            return None;
+        }
+        frame.cells.get(y * usize::from(frame.width) + x)
+    };
+    let current = cell(col, row)?;
+    current.hyperlink.or_else(|| {
+        // Wide-cell spacers may not carry their own OSC 8 metadata.
+        if col == 0 || !current.symbol.trim().is_empty() {
+            return None;
+        }
+        let previous = cell(col - 1, row)?;
+        (previous.symbol.width() == 2)
+            .then_some(previous.hyperlink)
+            .flatten()
+    })
+}
+
+fn web_link_at(frame: &FrameData, rect: SurfaceRect, col: u16, row: u16) -> Option<(u32, &str)> {
+    let id = hyperlink_at(frame, rect, col, row)?;
+    Some((id, safe_web_url(frame.hyperlinks.get(id as usize)?)?))
+}
+
+fn link_regions(
+    frame: &FrameData,
+    rect: SurfaceRect,
+    id: u32,
+    col: u16,
+    row: u16,
+) -> Option<Vec<LinkRegion>> {
+    let width = usize::from(rect.width);
+    let clicked = usize::from(row) * width + usize::from(col);
+    let mut start = clicked;
+    let mut end = clicked;
+    let matches = |index: usize| {
+        hyperlink_at(frame, rect, (index % width) as u16, (index / width) as u16) == Some(id)
+    };
+    // IDs are destinations, not runs. Group adjacent cells across rows but
+    // cap the scan so pointer motion cannot walk an unbounded linked viewport.
+    let mut remaining = 8191usize;
+    while start > 0 && matches(start - 1) {
+        remaining = remaining.checked_sub(1)?;
+        start -= 1;
+    }
+    while end + 1 < width * usize::from(rect.height) && matches(end + 1) {
+        remaining = remaining.checked_sub(1)?;
+        end += 1;
+    }
+    Some(
+        (start / width..=end / width)
+            .map(|row| LinkRegion {
+                row: row as u16,
+                start_col: if row == start / width {
+                    (start % width) as u16
+                } else {
+                    0
+                },
+                end_col: if row == end / width {
+                    (end % width) as u16
+                } else {
+                    rect.width - 1
+                },
+            })
+            .collect(),
+    )
 }
 
 #[cfg(test)]

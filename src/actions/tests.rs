@@ -15,6 +15,10 @@ fn internal_action_names_are_unique() {
         "worktree.remove",
         "product_announcement.dismiss",
         "client_shell.surface.set",
+        "pane.clear",
+        "pane.input.set",
+        "pane.link.activate",
+        "pane.link.resolve",
     ] {
         assert!(!names.contains(retired), "{retired}");
     }

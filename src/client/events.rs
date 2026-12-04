@@ -86,9 +86,6 @@ pub(super) enum CoreEvent {
         message: String,
     },
     Response(Box<CoreActionResponse>),
-    Methods {
-        methods: Vec<String>,
-    },
     KeyboardReportAll {
         enabled: bool,
     },

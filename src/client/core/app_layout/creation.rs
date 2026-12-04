@@ -1,11 +1,14 @@
 //! App tab/space creation spawns once, then publishes via a layout CAS.
 use super::{array_field, decode, edit_document, install, project, read, DocumentRpc};
 use crate::{
-    actions::{ActionResult, PaneInfo, TabCreateParams, TabInfo, WorkspaceCreateParams},
+    actions::{
+        ActionResult, PaneInfo, PaneTarget, TabCreateParams, TabInfo, WorkspaceCreateParams,
+    },
     client::core::{
         model::{invalid, MAX_PANES},
         organization::validate_label,
         session::Session,
+        transport::TERMINAL_LABEL,
     },
 };
 use serde_json::{json, Value};
@@ -131,7 +134,7 @@ impl Session {
         }
         let plan = NewTab::plan(&current.1, None, String::new())?;
         let cwd = std::env::current_dir()?.to_string_lossy().into_owned();
-        self.spawn_app_tab(current, plan, Some(cwd), HashMap::new(), true)?;
+        self.spawn_app_tab(current, plan, Some(cwd), HashMap::new(), true, None)?;
         Ok(())
     }
 
@@ -148,7 +151,47 @@ impl Session {
         let cwd = p
             .cwd
             .or_else(|| self.app_spawn_cwd(&current.1, &plan.workspace));
-        let (tab, root_pane) = self.spawn_app_tab(current, plan, cwd, p.env, p.focus)?;
+        let (tab, root_pane) = self.spawn_app_tab(current, plan, cwd, p.env, p.focus, None)?;
+        Ok(ActionResult::TabCreated { tab, root_pane })
+    }
+
+    pub(in crate::client::core) fn create_app_scrollback_tab(
+        &mut self,
+        p: PaneTarget,
+    ) -> io::Result<ActionResult> {
+        let id = self.target(Some(&p.pane_id))?;
+        let workspace = self
+            .model
+            .context(id)
+            .ok_or_else(|| invalid("pane has no workspace"))?
+            .0
+            .id
+            .clone();
+        let cwd =
+            super::super::metadata::current_cwd(&self.model.records[&id].facts).map(str::to_owned);
+        let current = read(&mut self.core)?;
+        let plan = NewTab::plan(&current.1, Some(&workspace), "Scrollback".into())?;
+        // With history requested, Core may send navigation keys to stitch a
+        // full-screen app's history. Export only the screen in that case.
+        let lines = if self
+            .views
+            .get(&id)
+            .is_some_and(|view| view.terminal.alternate_screen_active())
+        {
+            0
+        } else {
+            self.scrollback.scrollback_limit_lines
+        };
+        let result = self.core.request(
+            "terminal.read",
+            json!({"terminal": p.pane_id, "lines": lines}),
+        )?;
+        let text = result["text"]
+            .as_str()
+            .ok_or_else(|| invalid("Core terminal.read returned no text"))?;
+        let file = crate::platform::ScrollbackFile::new(text)?;
+        let (tab, root_pane) =
+            self.spawn_app_tab(current, plan, cwd, HashMap::new(), true, Some(file))?;
         Ok(ActionResult::TabCreated { tab, root_pane })
     }
 
@@ -175,7 +218,7 @@ impl Session {
             }),
             String::new(),
         );
-        let (tab, root_pane) = self.spawn_app_tab(current, plan, cwd, p.env, p.focus)?;
+        let (tab, root_pane) = self.spawn_app_tab(current, plan, cwd, p.env, p.focus, None)?;
         Ok(ActionResult::WorkspaceCreated {
             workspace: Box::new(self.model.workspace_info(&tab.workspace_id)?),
             tab,
@@ -202,10 +245,17 @@ impl Session {
         cwd: Option<String>,
         env: HashMap<String, String>,
         focus: bool,
+        editor_file: Option<crate::platform::ScrollbackFile>,
     ) -> io::Result<(TabInfo, PaneInfo)> {
+        let argv = editor_file.as_ref().map(|file| file.argv()).transpose()?;
         // Until the layout is confirmed, do not advertise the placement via
-        // labels: the desktop App would independently adopt the new shell.
-        let facts = self.run_terminal_with_labels(cwd, env, json!({}))?;
+        // labels: the desktop App would independently adopt the new terminal.
+        let facts = self.run_tab_program(cwd, env, argv.as_deref())?;
+        if let Some(file) = editor_file {
+            // The editor lives in Core, potentially longer than this client.
+            // Hand it the file even if publishing the tab later fails.
+            file.handoff();
+        }
         let address = facts["address"]
             .as_str()
             .ok_or_else(|| invalid("new terminal lacks an address"))?
@@ -234,10 +284,10 @@ impl Session {
             self.model.focus_tab(&plan.tab)?;
         }
         let labels = json!({"herdr.space":plan.workspace,"herdr.tab":plan.tab,"herdr.seen":"0"});
-        if let Err(error) = self.core.request(
-            "terminal.label",
-            json!({"terminal":address,"labels":labels}),
-        ) {
+        if let Err(error) = self
+            .core
+            .request(TERMINAL_LABEL, json!({"terminal":address,"labels":labels}))
+        {
             tracing::warn!(%error, %address, "new App tab is published but placement labels could not be set");
         }
         Ok((

@@ -7,31 +7,6 @@ use serde_json::json;
 use std::collections::HashMap;
 
 #[test]
-fn advertised_core_actions_are_internal_and_exclude_unimplemented_ui_actions() {
-    let names: std::collections::HashSet<_> =
-        crate::actions::Action::NAMES.iter().copied().collect();
-    let implemented: std::collections::HashSet<_> = methods::METHODS.iter().copied().collect();
-    assert_eq!(implemented.len(), methods::METHODS.len());
-    assert!(implemented.is_subset(&names));
-    for unavailable in [
-        "release_notes.dismiss",
-        "command.invoke",
-        "pane.clear",
-        "pane.edit_scrollback",
-        "pane.input.set",
-        "pane.link.activate",
-        "pane.link.resolve",
-        "server.reload_config",
-        "workspace.list",
-        "workspace.get",
-        "tab.list",
-        "tab.get",
-    ] {
-        assert!(!implemented.contains(unavailable), "{unavailable}");
-    }
-}
-
-#[test]
 fn a_shared_launch_without_an_override_uses_the_core_default() {
     assert_eq!(selected_socket(None, "default", false).unwrap(), None);
     let command = transport::command(
@@ -97,37 +72,6 @@ fn relay_receives_the_selected_socket_without_private_xdg_overrides() {
 
 fn endpoint() -> (EndpointHandle, mpsc::Receiver<WorkerCommand>) {
     EndpointHandle::channel(Default::default())
-}
-
-#[test]
-fn optional_core_labels_disable_only_pane_rename_not_the_connection_or_other_actions() {
-    for hello in [
-        json!({"methods":[]}),
-        json!({"methods":["terminal.get", "doc.set"]}),
-    ] {
-        let methods = methods::advertised(&hello);
-        assert!(!methods.iter().any(|method| method == "pane.rename"));
-        assert!(methods.iter().any(|method| method == "pane.close"));
-        assert!(methods.iter().any(|method| method == "workspace.create"));
-    }
-    assert!(methods::advertised(&json!({"methods":["terminal.label"]}))
-        .iter()
-        .any(|method| method == "pane.rename"));
-}
-
-#[test]
-fn client_does_not_advertise_unsupported_layout_actions() {
-    for name in [
-        "pane.split",
-        "pane.swap",
-        "pane.focus_direction",
-        "tab.close",
-        "pane.zoom",
-        "pane.resize",
-        "layout.set_split_ratio",
-    ] {
-        assert!(!methods::METHODS.contains(&name));
-    }
 }
 
 #[test]

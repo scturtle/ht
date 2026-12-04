@@ -12,8 +12,9 @@ upstream merge path. This file describes what still matters when changing code.
   attach per pane, snapshot + surface frames into the original shell UI.
 - The original UI in `src/client/shell/` and `src/ui/` is reused unchanged. Do
   not add a second chrome renderer.
-- Only advertise what the adapter actually implements
-  (`src/client/core/methods.rs`).
+- Only enable actions the adapter actually implements (`src/client/core/methods.rs`).
+  Check required Core methods (including `terminal.label`) at handshake; the UI
+  does not negotiate a separate method list.
 - `herdr-app` is the only layout document. Use scoped CAS edits without
   discarding unrelated fields or changing App geometry.
 - Wire kinds: DATA=0, CREDIT=1, CLOSE=2, RESIZE=3, FOCUS=4, FACTS=5,

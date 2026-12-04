@@ -127,7 +127,6 @@ impl Model {
                         cwd,
                         foreground_cwd: super::metadata::current_cwd(facts).map(str::to_owned),
                         focused,
-                        right_click_passthrough: false,
                     });
                     if facts["status"].is_object() {
                         let pane_status = status(facts);

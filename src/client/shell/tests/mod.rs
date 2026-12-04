@@ -51,7 +51,6 @@ pub(super) fn snapshot() -> ClientShellSnapshot {
             cwd: Some("/repo".into()),
             foreground_cwd: Some("/repo".into()),
             focused: true,
-            right_click_passthrough: false,
         }],
         agents: Vec::new(),
     }

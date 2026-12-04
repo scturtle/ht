@@ -4,31 +4,6 @@ use serde::{Deserialize, Serialize};
 
 use super::common::{AgentSessionInfo, AgentStatus};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum PaneRightClickTarget {
-    #[default]
-    Herdr,
-    Pane,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PaneInputSetParams {
-    pub pane_id: String,
-    pub right_click: PaneRightClickTarget,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PaneLinkActivateParams {
-    pub pane_id: String,
-    pub viewport_row: u16,
-    pub col: u16,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub content_revision: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub offset_from_bottom: Option<u64>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PaneScrollParams {
     pub pane_id: String,
@@ -149,12 +124,4 @@ pub struct PaneScrollInfo {
     pub offset_from_bottom: u64,
     pub max_offset_from_bottom: u64,
     pub viewport_rows: u64,
-}
-
-/// Inclusive display-cell columns on a pane's current viewport.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PaneLinkRegion {
-    pub row: u16,
-    pub start_col: u16,
-    pub end_col: u16,
 }

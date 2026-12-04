@@ -24,9 +24,8 @@ fn a_new_projection_epoch_accepts_restarted_revisions_but_its_stale_updates_do_n
 }
 
 #[test]
-fn core_config_reload_and_context_menu_only_offer_implemented_actions() {
+fn core_config_reload_stays_local() {
     let mut state = state_with_snapshot(snapshot());
-    state.set_endpoint_methods(Some(vec![]));
     let mut outcome = ClientShellInput::default();
     state.record_binding(
         keybindings::KeybindMatch::Action(keybindings::KeybindAction::ReloadConfig),
@@ -37,23 +36,6 @@ fn core_config_reload_and_context_menu_only_offer_implemented_actions() {
         outcome.actions.is_empty(),
         "Core config reload must remain client-local"
     );
-    let menu = ClientContextMenuOverlay {
-        methods: Some(Default::default()),
-        target: ClientContextMenuTarget::Pane {
-            pane_id: "p".into(),
-            workspace_id: "w".into(),
-            tab_group: None,
-            has_manual_label: true,
-            right_click_passthrough: false,
-        },
-        x: 0,
-        y: 0,
-        highlighted: 0,
-    };
-    assert!(menu.items().iter().all(|i| matches!(
-        i.action,
-        ClientContextMenuAction::ToggleRightClickPassthrough
-    )));
 }
 
 fn request_id(actions: &[ClientShellAction]) -> &str {
@@ -64,10 +46,9 @@ fn request_id(actions: &[ClientShellAction]) -> &str {
 }
 
 #[test]
-fn capability_refresh_preserves_pending_request_boot_fences() {
+fn a_new_revision_on_the_same_boot_preserves_pending_request_fences() {
     let mut state = state_with_snapshot(snapshot());
     state.set_pane_surface(surface());
-    state.set_endpoint_methods(Some(vec!["pane.focus".into()]));
     let boot_id = state.endpoint.snapshot.as_ref().unwrap().boot_id.clone();
     let mut outcome = ClientShellInput::default();
     state.push_endpoint_method(
@@ -78,7 +59,9 @@ fn capability_refresh_preserves_pending_request_boot_fences() {
     );
     let pending_id = request_id(&outcome.actions).to_owned();
 
-    state.set_endpoint_methods(Some(vec!["workspace.list".into()]));
+    let mut next = snapshot();
+    next.revision += 1;
+    state.set_snapshot(Box::new(next));
 
     let pending = state.pending_requests.get(&pending_id).expect("fence kept");
     assert_eq!(pending.boot_id, boot_id);
@@ -95,141 +78,45 @@ fn capability_refresh_preserves_pending_request_boot_fences() {
 }
 
 #[test]
-fn capability_refresh_regates_an_open_pane_context_menu() {
-    let mut state = state_with_snapshot(snapshot());
-    state.set_pane_surface(surface());
-    state.set_endpoint_methods(Some(vec!["pane.rename".into(), "pane.close".into()]));
-    state.open_pane_context_menu("pane_1".into(), 0, 0);
-    let Some(ClientShellOverlay::ContextMenu(menu)) = state.overlay.as_mut() else {
-        panic!("pane context menu");
-    };
-    let close = menu
-        .items()
-        .iter()
-        .position(|item| item.action == ClientContextMenuAction::ClosePane)
-        .expect("close pane item");
-    menu.highlighted = close;
-    assert!(menu
-        .items()
-        .iter()
-        .any(|item| item.action == ClientContextMenuAction::RenamePane));
-    state.compose(106, 20).expect("pane context menu rows");
-    assert!(!state.hits.context_menu_rows.is_empty());
-
-    // The replacement Core lost the optional pane.rename ability that Core only
-    // advertises while it reports terminal.label support.
-    assert!(state.set_endpoint_methods(Some(vec!["pane.close".into(),])));
-
-    let Some(ClientShellOverlay::ContextMenu(menu)) = state.overlay.as_ref() else {
-        panic!("the open context menu survives a capability refresh");
-    };
-    let actions = menu
-        .items()
-        .iter()
-        .map(|item| item.action)
-        .collect::<Vec<_>>();
-    assert!(
-        !actions.contains(&ClientContextMenuAction::RenamePane),
-        "{actions:?}"
-    );
-    assert_eq!(
-        actions[menu.highlighted],
-        ClientContextMenuAction::ClosePane
-    );
-    assert!(
-        state.hits.context_menu_rows.is_empty(),
-        "rows laid out for the old item list must not stay clickable"
-    );
-
-    let highlighted = menu.highlighted;
-    let mut outcome = ClientShellInput::default();
-    state.activate_context_menu_item(highlighted, &mut outcome);
-
-    let [ClientShellAction::Endpoint { request, .. }] = &outcome.actions[..] else {
-        panic!("close request: {:?}", outcome.actions);
-    };
-    assert!(matches!(
-        &request.action,
-        crate::actions::Action::PaneClose(params) if params.pane_id == "pane_1"
-    ));
-}
-
-#[test]
-fn capability_refresh_does_not_replace_a_removed_highlight_or_forward_enter() {
-    let mut state = state_with_snapshot(snapshot());
-    state.set_pane_surface(surface());
-    state.set_endpoint_methods(Some(vec!["pane.rename".into(), "pane.close".into()]));
-    state.open_pane_context_menu("pane_1".into(), 0, 0);
-    let Some(ClientShellOverlay::ContextMenu(menu)) = state.overlay.as_ref() else {
-        panic!("pane context menu");
-    };
-    assert_eq!(
-        menu.items()[menu.highlighted].action,
-        ClientContextMenuAction::RenamePane
-    );
-
-    state.set_endpoint_methods(Some(vec!["pane.split".into()]));
-    let Some(ClientShellOverlay::ContextMenu(menu)) = state.overlay.as_ref() else {
-        panic!("menu must consume the pending Enter rather than forward it to the program");
-    };
-    assert!(
-        menu.items().get(menu.highlighted).is_none(),
-        "a removed action must not become a different selection"
-    );
-    let outcome = state.handle_input_bytes(b"\r");
-    assert!(
-        outcome.actions.is_empty(),
-        "no replacement action: {:?}",
-        outcome.actions
-    );
-    assert!(!outcome
-        .requests
-        .iter()
-        .any(|request| matches!(request, CoreCommand::PaneInput { .. })));
-    assert!(state.overlay.is_none());
-}
-
-#[test]
-fn capability_refresh_preserves_an_open_context_menu_for_an_equivalent_set() {
-    let mut state = state_with_snapshot(snapshot());
-    state.set_pane_surface(surface());
-    state.set_endpoint_methods(Some(vec!["pane.rename".into(), "pane.close".into()]));
-    state.open_pane_context_menu("pane_1".into(), 0, 0);
-    let Some(ClientShellOverlay::ContextMenu(menu)) = state.overlay.as_mut() else {
-        panic!("pane context menu");
-    };
-    let close = menu
-        .items()
-        .iter()
-        .position(|item| item.action == ClientContextMenuAction::ClosePane)
-        .expect("close pane item");
-    menu.highlighted = close;
-    let before = menu
-        .items()
-        .iter()
-        .map(|item| item.action)
-        .collect::<Vec<_>>();
-
-    // Same set in another order: nothing to re-gate, so nothing may reset.
-    assert!(!state.set_endpoint_methods(Some(vec!["pane.close".into(), "pane.rename".into(),])));
-    // A different set that still gates exactly the same items.
-    assert!(state.set_endpoint_methods(Some(vec![
-        "pane.rename".into(),
-        "pane.close".into(),
-        "workspace.list".into(),
-    ])));
-
-    let Some(ClientShellOverlay::ContextMenu(menu)) = state.overlay.as_ref() else {
-        panic!("the open context menu survives a capability refresh");
-    };
-    assert_eq!(
-        menu.items()
+fn pane_context_menu_always_offers_rename_and_can_clear_an_existing_label() {
+    for name in [None, Some("build".to_owned())] {
+        let labeled = name.is_some();
+        let mut projected = snapshot();
+        projected.panes[0].label = name;
+        let mut state = state_with_snapshot(projected);
+        state.open_tab_pane_context_menu("pane_1".into(), 0, 0);
+        let Some(ClientShellOverlay::ContextMenu(menu)) = state.overlay.as_ref() else {
+            panic!("expected a pane context menu");
+        };
+        let items = menu.items();
+        assert_eq!(items[0].action, ClientContextMenuAction::RenamePane);
+        let clear = items
             .iter()
-            .map(|item| item.action)
-            .collect::<Vec<_>>(),
-        before
-    );
-    assert_eq!(menu.highlighted, close);
+            .position(|item| item.action == ClientContextMenuAction::ClearPaneName);
+        assert_eq!(clear.is_some(), labeled);
+        if let Some(clear) = clear {
+            let mut outcome = ClientShellInput::default();
+            state.activate_context_menu_item(clear, &mut outcome);
+            let [ClientShellAction::Endpoint { request, .. }] = &outcome.actions[..] else {
+                panic!("clear must enqueue a pane rename");
+            };
+            assert!(
+                matches!(&request.action, crate::actions::Action::PaneRename(params)
+                if params.pane_id == "pane_1" && params.label.is_none())
+            );
+        }
+    }
+}
+
+#[test]
+fn edit_scrollback_binding_targets_the_focused_pane() {
+    let mut state = state_with_snapshot(snapshot());
+    let result = state.handle_input_bytes(b"\x01e");
+    assert!(result.requests.is_empty());
+    assert!(matches!(&result.actions[..],
+        [ClientShellAction::Endpoint { request, .. }]
+            if matches!(&request.action, crate::actions::Action::PaneEditScrollback(p)
+                if p.pane_id == "pane_1")));
 }
 
 #[test]
@@ -266,16 +153,14 @@ fn dispatcher_cancels_requests_when_the_endpoint_worker_fails() {
         probe.fail(std::io::ErrorKind::BrokenPipe.into());
         let mut endpoints = EndpointConnection::new(handle);
         let mut commands = EndpointCommands::default();
-        let (replay, repaint) = crate::client::shell_runtime::dispatch_client_shell_actions(
+        let repaint = crate::client::shell_runtime::dispatch_client_shell_actions(
             actions,
             &mut commands,
             &mut endpoints,
             &mut state,
             &mut Vec::new(),
-        )
-        .unwrap();
+        );
         assert!(repaint);
-        assert!(replay.is_empty());
         assert!(state.pending_requests.is_empty());
         assert!(state
             .visible_endpoint_notice
@@ -351,46 +236,6 @@ fn failed_selection_copy_does_not_send_terminal_input() {
         assert!(actions.is_empty());
         assert!(state.pending_requests.is_empty());
     }
-}
-
-#[test]
-fn cancelled_link_activation_does_not_replay_mouse_input() {
-    let mut state = state_with_snapshot(snapshot());
-    state.set_pane_surface(surface());
-    state.compose(100, 28).unwrap();
-    let pane_id = state.hits.panes[0].pane_id.clone();
-    let inner_rect = state.hits.panes[0].inner_rect;
-    let mut outcome = ClientShellInput::default();
-    state.push_endpoint_method_with_kind(
-        crate::actions::Action::PaneLinkActivate(crate::actions::PaneLinkActivateParams {
-            pane_id: pane_id.clone(),
-            viewport_row: 0,
-            col: 0,
-            content_revision: None,
-            offset_from_bottom: None,
-        }),
-        PendingEndpointKind::PaneLinkActivate {
-            pane_id,
-            inner_rect,
-            fallback_events: vec![MouseEvent {
-                kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
-                column: inner_rect.x,
-                row: inner_rect.y,
-                modifiers: KeyModifiers::NONE,
-            }],
-        },
-        &mut outcome,
-    );
-    let (_, actions) = state.handle_endpoint_result(
-        "boot-1",
-        request_id(&outcome.actions),
-        Err(CoreActionError {
-            code: Some("endpoint_cancelled".into()),
-            message: "cancelled".into(),
-        }),
-    );
-    assert!(actions.is_empty());
-    assert!(state.url_click_consumes_until_up);
 }
 
 fn workspace_focus_actions(

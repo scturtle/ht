@@ -17,7 +17,6 @@ pub(crate) struct ClientShellConfig {
     pub(super) palette: Palette,
     pub(super) keybinds: LiveKeybindConfig,
     pub(super) mouse_scroll_lines: usize,
-    pub(super) right_click_passthrough_modifiers: Option<crossterm::event::KeyModifiers>,
     pub(super) redraw_on_focus_gained: bool,
     pub(super) startup_config_diagnostic: Option<String>,
 }
@@ -93,8 +92,7 @@ pub(super) struct PaneHit {
 pub(super) struct ClientPaneMouseGesture {
     pub(super) hit: PaneHit,
     pub(super) button: crossterm::event::MouseButton,
-    pub(super) stripped_modifiers: crossterm::event::KeyModifiers,
-    pub(super) last_event: crossterm::event::MouseEvent,
+    pub(super) last_modifiers: crossterm::event::KeyModifiers,
     pub(super) last_position: crate::protocol::ClientMousePosition,
 }
 
@@ -131,7 +129,6 @@ pub(crate) enum ClientShellAction {
     },
     ClipboardWrite(Vec<u8>),
     OpenSafeWebUrl(String),
-    ReplayMouse(Vec<crossterm::event::MouseEvent>),
     Keybind(keybindings::KeybindAction),
 }
 
@@ -229,7 +226,6 @@ pub(super) enum ClientContextMenuAction {
     NewTab,
     RenamePane,
     ClearPaneName,
-    ToggleRightClickPassthrough,
     ClosePane,
     RenameTab,
 }
@@ -243,19 +239,18 @@ pub(super) enum ClientContextMenuTarget {
     Tab {
         tab_id: String,
         workspace_id: String,
+        close_pane_id: Option<String>,
     },
     Pane {
         pane_id: String,
         workspace_id: String,
-        tab_group: Option<String>,
+        tab_id: String,
         has_manual_label: bool,
-        right_click_passthrough: bool,
     },
 }
 
 #[derive(Debug)]
 pub(super) struct ClientContextMenuOverlay {
-    pub(super) methods: Option<HashSet<String>>,
     pub(super) target: ClientContextMenuTarget,
     pub(super) x: u16,
     pub(super) y: u16,
@@ -301,14 +296,6 @@ pub(super) enum PendingEndpointKind {
         absolute_row: u32,
         generation: u64,
     },
-    PaneLinkResolve {
-        target: super::link_hover::LinkHoverTarget,
-    },
-    PaneLinkActivate {
-        pane_id: String,
-        inner_rect: Rect,
-        fallback_events: Vec<crossterm::event::MouseEvent>,
-    },
     CopyMotion {
         pane_id: String,
         origin: crate::actions::PaneTextPoint,
@@ -333,7 +320,6 @@ pub(super) struct PendingEndpointRequest {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum ClientEndpointNoticeKind {
-    Unsupported,
     Rejected,
     Timeout,
     Unavailable,
@@ -506,7 +492,6 @@ pub(crate) struct ClientShellState {
     /// The focused pane asks for every key as an escape code, so Herdr pushed
     /// report-all to the host; plain text input then reaches it as text.
     pub(super) host_reports_all_keys: bool,
-    pub(super) replaying_url_click: bool,
     pub(super) selection: Option<crate::selection::Selection<String>>,
     pub(super) last_pane_click: Option<ClientPaneClick>,
     pub(super) selection_autoscroll: Option<ClientSelectionAutoscroll>,
@@ -585,7 +570,6 @@ impl ClientShellState {
             host_reports_key_releases: false,
             host_erase_is_ctrl_h: false,
             host_reports_all_keys: false,
-            replaying_url_click: false,
             selection: None,
             last_pane_click: None,
             selection_autoscroll: None,
@@ -690,7 +674,6 @@ impl ClientShellState {
         self.pane_mouse_gesture = None;
         self.link_hover = None;
         self.url_click_consumes_until_up = false;
-        self.replaying_url_click = false;
         self.selection = None;
         self.last_pane_click = None;
         self.selection_autoscroll = None;

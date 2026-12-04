@@ -104,7 +104,7 @@ pub fn run_core_client() -> io::Result<()> {
 
     let shell_surface_size = loop_config.shell_config.initial_surface_size(cols, rows);
     info!(socket_override = ?core_options.socket, "connecting to Core");
-    let (initial, endpoint_methods) = core::prepare(
+    let initial = core::prepare(
         core_options,
         shell_surface_size,
         (cell_width_px, cell_height_px),
@@ -133,7 +133,6 @@ pub fn run_core_client() -> io::Result<()> {
     let mut stdin_reader = None;
     let result = rt.block_on(run_client_loop(
         initial,
-        endpoint_methods,
         cols,
         rows,
         cell_width_px,
@@ -172,7 +171,6 @@ pub fn run_core_client() -> io::Result<()> {
 /// - main loop: coordinates input, output, and server communication
 async fn run_client_loop(
     initial: Box<core::Session>,
-    endpoint_methods: Vec<String>,
     cols: u16,
     rows: u16,
     initial_cell_width_px: u32,
@@ -208,7 +206,6 @@ async fn run_client_loop(
         shell.set_host_reports_key_releases(config.host_escape_disambiguation_active);
         shell.set_host_erase_byte(crate::platform::terminal_erase_byte());
         shell.set_graphics_cell_size(initial_cell_width_px, initial_cell_height_px);
-        shell.set_endpoint_methods(Some(endpoint_methods));
     }
     let host_mouse_capture_active = Arc::new(AtomicBool::new(state.mouse_capture_active));
     // Cell size reported by the host terminal, packed as width<<32 | height.
@@ -454,44 +451,19 @@ async fn run_client_loop(
                             &completed.request_id,
                             completed.result,
                         );
-                        let (replay_mouse, dispatch_repaint) = dispatch_client_shell_actions(
+                        let dispatch_repaint = dispatch_client_shell_actions(
                             actions,
                             &mut endpoint_commands,
                             &mut connection,
                             &mut state.shell,
                             &mut state.detached_process_children,
-                        )?;
-                        let repaint = repaint || dispatch_repaint;
-                        if replay_mouse.is_empty() {
-                            if repaint {
-                                if let Some(frame) = state
-                                    .shell
-                                    .compose(state.reported_size.0, state.reported_size.1)
-                                {
-                                    state.present_frame(frame);
-                                }
-                            }
-                        } else {
-                            let (outcome, frame) = {
-                                let shell = &mut state.shell;
-                                let mut outcome = shell.replay_mouse_events(replay_mouse);
-                                outcome.repaint |= repaint;
-                                let frame = outcome
-                                    .repaint
-                                    .then(|| {
-                                        shell.compose(state.reported_size.0, state.reported_size.1)
-                                    })
-                                    .flatten();
-                                (outcome, frame)
-                            };
-                            if finish_client_shell_input(
-                                &mut state,
-                                outcome,
-                                frame,
-                                &mut connection,
-                                &mut endpoint_commands,
-                            )? {
-                                return Ok(());
+                        );
+                        if repaint || dispatch_repaint {
+                            if let Some(frame) = state
+                                .shell
+                                .compose(state.reported_size.0, state.reported_size.1)
+                            {
+                                state.present_frame(frame);
                             }
                         }
                     }
@@ -534,9 +506,6 @@ async fn run_client_loop(
                     CoreEvent::KeyboardReportAll { enabled } => {
                         state.pane_keyboard_report_all = enabled;
                         sync_client_shell_keyboard_report_all(&mut state)?;
-                    }
-                    CoreEvent::Methods { methods } => {
-                        install_client_shell_methods(&mut state, methods);
                     }
                 }
             }

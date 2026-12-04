@@ -40,6 +40,9 @@ pub(crate) fn write_private_state_file(path: &Path, contents: &[u8]) -> io::Resu
     result
 }
 
+mod scrollback_file;
+pub(crate) use scrollback_file::ScrollbackFile;
+
 #[cfg(test)]
 mod config_file_tests;
 

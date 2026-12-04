@@ -69,7 +69,6 @@ impl ClientShellConfig {
             palette: crate::ui::palette_from_config(config),
             keybinds,
             mouse_scroll_lines: config.ui.mouse_scroll_lines(),
-            right_click_passthrough_modifiers: config.ui.right_click_passthrough_modifiers(),
             redraw_on_focus_gained: config.ui.redraw_on_focus_gained,
             startup_config_diagnostic: None,
         }
@@ -115,7 +114,6 @@ impl ClientShellConfig {
             self.clipboard_toast_enabled = ui.toast.clipboard.enabled;
             self.clipboard_toast_position = ui.toast.clipboard.position;
             self.mouse_scroll_lines = ui.mouse_scroll_lines();
-            self.right_click_passthrough_modifiers = ui.right_click_passthrough_modifiers();
             self.redraw_on_focus_gained = ui.redraw_on_focus_gained;
         }
 

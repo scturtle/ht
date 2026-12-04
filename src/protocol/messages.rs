@@ -773,7 +773,6 @@ pub struct ClientShellPane {
     pub cwd: Option<String>,
     pub foreground_cwd: Option<String>,
     pub focused: bool,
-    pub right_click_passthrough: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -316,52 +316,19 @@ impl HerdrPath {
         framer
     }
 
-    /// Collect pane input from one client outcome, the way the client loop does:
-    /// side requests (pane focus) are ignored, link lookups get a no-link answer
-    /// and the held mouse events are replayed. Returns true when Herdr kept the
-    /// input for itself.
-    fn absorb(
-        &mut self,
-        outcome: ClientShellInput,
-        events: &mut Vec<ClientPaneInputEvent>,
-    ) -> bool {
-        let mut owned = outcome.detach;
+    /// Collect the pane input, ignoring side requests such as pane focus.
+    /// Returns true when Herdr kept the input for itself.
+    fn absorb(outcome: ClientShellInput, events: &mut Vec<ClientPaneInputEvent>) -> bool {
         for request in outcome.requests {
             if let CoreCommand::PaneInput { events: batch, .. } = request {
                 events.extend(batch);
             }
         }
-        let mut replay = Vec::new();
-        for action in outcome.actions {
-            match action {
-                ClientShellAction::Endpoint {
-                    boot_id, request, ..
-                } if matches!(request.action, crate::actions::Action::PaneLinkActivate(_)) => {
-                    let (_, actions) = self.state.handle_endpoint_result(
-                        &boot_id,
-                        &request.id,
-                        Ok(crate::actions::ActionResult::PaneLinkActivated {
-                            url: None,
-                            handled: false,
-                        }),
-                    );
-                    for action in actions {
-                        match action {
-                            ClientShellAction::ReplayMouse(mouse) => replay.extend(mouse),
-                            _ => owned = true,
-                        }
-                    }
-                }
-                ClientShellAction::Endpoint { .. } => {}
-                ClientShellAction::ReplayMouse(mouse) => replay.extend(mouse),
-                _ => owned = true,
-            }
-        }
-        if !replay.is_empty() {
-            let outcome = self.state.replay_mouse_events(replay);
-            owned |= self.absorb(outcome, events);
-        }
-        owned
+        outcome.detach
+            || outcome
+                .actions
+                .iter()
+                .any(|action| !matches!(action, ClientShellAction::Endpoint { .. }))
     }
 
     fn reset_client(&mut self) {
@@ -409,7 +376,7 @@ impl HerdrPath {
         let mut events = Vec::new();
         let mut herdr_owned = false;
         for outcome in outcomes {
-            herdr_owned |= self.absorb(outcome, &mut events);
+            herdr_owned |= Self::absorb(outcome, &mut events);
         }
         herdr_owned |= self.state.mode != ClientShellMode::Terminal || self.state.overlay.is_some();
         if herdr_owned {

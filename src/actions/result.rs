@@ -40,16 +40,5 @@ pub(crate) enum ActionResult {
         current: Option<u32>,
         current_global: Option<u64>,
     },
-    // The original UI consumes these results; Core does not advertise link actions.
-    #[allow(dead_code)]
-    PaneLinkResolved {
-        regions: Vec<super::panes::PaneLinkRegion>,
-    },
-    // Kept for the capability-gated original UI fallback, never advertised by Core.
-    #[allow(dead_code)]
-    PaneLinkActivated {
-        url: Option<String>,
-        handled: bool,
-    },
     Ok {},
 }

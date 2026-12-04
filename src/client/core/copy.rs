@@ -409,8 +409,5 @@ mod tests {
             .to_string(),
             "query_too_large"
         );
-        for method in ["pane.copy_motion", "pane.copy_search"] {
-            assert!(super::super::methods::METHODS.contains(&method));
-        }
     }
 }

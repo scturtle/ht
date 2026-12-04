@@ -225,39 +225,11 @@ fn prefix_core_action_uses_typed_request_with_stable_ids() {
 }
 
 #[test]
-fn unavailable_endpoint_method_is_disabled_without_disconnect() {
+fn an_unavailable_notice_is_deduplicated_and_can_be_dismissed() {
     let mut state = state_with_snapshot(snapshot());
     state.set_pane_surface(surface());
-    state.set_endpoint_methods(Some(vec!["pane.focus".into()]));
-    let mut outcome = ClientShellInput::default();
-
-    state.push_endpoint_method(
-        crate::actions::Action::WorkspaceFocus(crate::actions::WorkspaceTarget {
-            workspace_id: "missing".into(),
-        }),
-        &mut outcome,
-    );
-
-    assert!(outcome.actions.is_empty());
-    assert!(outcome.repaint);
-    let notice = state
-        .visible_endpoint_notice
-        .as_ref()
-        .expect("unsupported action notice");
-    assert_eq!(notice.key.kind, ClientEndpointNoticeKind::Unsupported);
-    assert_eq!(notice.key.code, "workspace.focus");
-    assert!(notice.body.contains("This server"));
-    assert!(state.endpoint_error.is_none());
-
-    let mut repeated = ClientShellInput::default();
-    state.push_endpoint_method(
-        crate::actions::Action::WorkspaceFocus(crate::actions::WorkspaceTarget {
-            workspace_id: "missing".into(),
-        }),
-        &mut repeated,
-    );
-    assert!(repeated.actions.is_empty());
-    assert!(!repeated.repaint);
+    assert!(state.receive_endpoint_unavailable("Core is unavailable".into()));
+    assert!(!state.receive_endpoint_unavailable("Core is unavailable".into()));
 
     state.compose(106, 20).expect("endpoint notice frame");
     assert!(!state.hits.notification_toast.is_empty());
@@ -386,23 +358,12 @@ fn endpoint_timeout_is_a_deduplicated_server_notice() {
 #[test]
 fn endpoint_notice_dedupe_resets_for_a_new_server_boot() {
     let mut state = state_with_snapshot(snapshot());
-    state.set_endpoint_methods(Some(Vec::new()));
-    let method = || {
-        crate::actions::Action::WorkspaceFocus(crate::actions::WorkspaceTarget {
-            workspace_id: "work".into(),
-        })
-    };
-    let mut first = ClientShellInput::default();
-    state.push_endpoint_method(method(), &mut first);
-    assert!(first.repaint);
+    assert!(state.receive_endpoint_unavailable("Core is unavailable".into()));
 
     let mut next_snapshot = snapshot();
     next_snapshot.boot_id = "boot-2".into();
     state.set_snapshot(Box::new(next_snapshot));
-    let mut second = ClientShellInput::default();
-    state.push_endpoint_method(method(), &mut second);
-
-    assert!(second.repaint);
+    assert!(state.receive_endpoint_unavailable("Core is unavailable".into()));
     assert_eq!(
         state
             .visible_endpoint_notice

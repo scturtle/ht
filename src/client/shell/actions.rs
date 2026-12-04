@@ -230,17 +230,6 @@ impl ClientShellState {
             return false;
         }
         let method_name = method.name().to_owned();
-        if !self.supports_endpoint_method(&method) {
-            outcome.repaint |= self.push_endpoint_notice(
-                ClientEndpointNoticeKind::Unsupported,
-                method_name.clone(),
-                "Action unavailable",
-                format!(
-                    "This server does not support {method_name} yet. Update and restart it to enable this action."
-                ),
-            );
-            return false;
-        }
         let Some(snapshot) = self.endpoint.snapshot.as_deref() else {
             return false;
         };
@@ -322,9 +311,6 @@ impl ClientShellState {
         {
             return (false, Vec::new());
         }
-        if let PendingEndpointKind::PaneLinkResolve { target } = pending.kind {
-            return self.complete_link_hover(target, result);
-        }
         if result.is_ok() {
             let timeout_key = ClientEndpointNoticeKey {
                 boot_id: boot_id.to_owned(),
@@ -377,7 +363,6 @@ impl ClientShellState {
         }
         match pending.kind {
             PendingEndpointKind::Generic => {}
-            PendingEndpointKind::PaneLinkResolve { .. } => unreachable!("handled above"),
             PendingEndpointKind::PaneScroll { pane_id, serial } => {
                 let mut outcome = ClientShellInput::default();
                 let repaint = self.complete_pane_scroll(pane_id, serial, result, &mut outcome);
@@ -407,71 +392,6 @@ impl ClientShellState {
                 generation,
             } => {
                 return self.complete_word_selection_row(pane_id, absolute_row, generation, result);
-            }
-            PendingEndpointKind::PaneLinkActivate {
-                pane_id,
-                inner_rect,
-                fallback_events,
-            } => {
-                let completed_before_release = !fallback_events.iter().any(|event| {
-                    event.kind
-                        == crossterm::event::MouseEventKind::Up(crossterm::event::MouseButton::Left)
-                });
-                let replay = (self.mode == ClientShellMode::Terminal
-                    && self.overlay.is_none()
-                    && self
-                        .hits
-                        .panes
-                        .iter()
-                        .any(|hit| hit.pane_id == pane_id && hit.inner_rect == inner_rect))
-                .then_some(fallback_events);
-                if replay.is_none() {
-                    self.url_click_consumes_until_up = completed_before_release;
-                }
-                let replay_action = |events: Option<Vec<crossterm::event::MouseEvent>>| {
-                    events
-                        .map(ClientShellAction::ReplayMouse)
-                        .into_iter()
-                        .collect()
-                };
-                return match result {
-                    Ok(crate::actions::ActionResult::PaneLinkActivated {
-                        handled: true, ..
-                    }) => {
-                        self.url_click_consumes_until_up = completed_before_release;
-                        (false, Vec::new())
-                    }
-                    Ok(crate::actions::ActionResult::PaneLinkActivated {
-                        url: Some(url),
-                        handled: false,
-                    }) if crate::client::shell::safe_web_url(&url).is_some()
-                        && replay.is_some() =>
-                    {
-                        self.url_click_consumes_until_up = completed_before_release;
-                        (false, vec![ClientShellAction::OpenSafeWebUrl(url)])
-                    }
-                    Ok(crate::actions::ActionResult::PaneLinkActivated { .. }) => {
-                        (false, replay_action(replay))
-                    }
-                    Ok(_) => {
-                        self.set_endpoint_error("endpoint returned an unexpected link result");
-                        (true, replay_action(replay))
-                    }
-                    Err(error) if error.code.as_deref() == Some("plugin_link_failed") => {
-                        self.url_click_consumes_until_up = completed_before_release;
-                        (true, Vec::new())
-                    }
-                    Err(error)
-                        if matches!(
-                            error.code.as_deref(),
-                            Some("stale_content" | "stale_target" | "endpoint_cancelled")
-                        ) =>
-                    {
-                        self.url_click_consumes_until_up = completed_before_release;
-                        (false, Vec::new())
-                    }
-                    Err(_) => (true, replay_action(replay)),
-                };
             }
             PendingEndpointKind::CopyMotion {
                 pane_id,
@@ -665,6 +585,9 @@ impl ClientShellState {
                     insert_index,
                 }))
             }
+            KeybindAction::EditScrollback => Some(Action::PaneEditScrollback(PaneTarget {
+                pane_id: focused_pane?,
+            })),
             KeybindAction::LastPane => {
                 let pane_id = self.previous_pane_id.as_ref()?;
                 if Some(pane_id.as_str()) == focused_pane.as_deref()
@@ -676,12 +599,6 @@ impl ClientShellState {
                     pane_id: pane_id.clone(),
                 }))
             }
-            KeybindAction::ClearPane => Some(Action::PaneClear(PaneTarget {
-                pane_id: focused_pane?,
-            })),
-            KeybindAction::EditScrollback => Some(Action::PaneEditScrollback(PaneTarget {
-                pane_id: focused_pane?,
-            })),
             _ => None,
         }
     }

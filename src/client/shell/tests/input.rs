@@ -157,58 +157,6 @@ fn client_shell_graphics_follow_final_shell_origin_and_local_overlay_visibility(
     assert!(!restored.contains("a=t,t=d"));
 }
 
-#[test]
-fn delayed_link_fallback_does_not_replay_against_changed_geometry() {
-    for url in [
-        None,
-        Some("https://example.test"),
-        Some("file:///C:/Code/note.md"),
-    ] {
-        for changed in 0..3 {
-            let mut state =
-                ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
-            state.set_snapshot(Box::new(snapshot()));
-            state.set_pane_surface(surface());
-            state.compose(106, 20).expect("pane frame");
-            let pane = state.hits.panes[0].clone();
-            let down = MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: pane.inner_rect.x + 2,
-                row: pane.inner_rect.y + 1,
-                modifiers: KeyModifiers::CONTROL,
-            };
-            let activate = state.handle_raw_events(vec![RawInputEvent::Mouse(down)]);
-            let [ClientShellAction::Endpoint { request, .. }] = &activate.actions[..] else {
-                panic!("expected link activation request");
-            };
-            match changed {
-                0 => state.hits.panes[0].inner_rect.x += 1,
-                1 => state.mode = ClientShellMode::Navigate,
-                _ => {
-                    state.overlay = Some(ClientShellOverlay::Help(ClientHelpOverlay {
-                        query: TextEditor::default(),
-                        search_focused: false,
-                        scroll: 0,
-                    }))
-                }
-            }
-            let (_, actions) = state.handle_endpoint_result(
-                "boot-1",
-                &request.id,
-                Ok(crate::actions::ActionResult::PaneLinkActivated {
-                    url: url.map(str::to_owned),
-                    handled: false,
-                }),
-            );
-            assert!(
-                actions.is_empty(),
-                "late replies must not replay or open links"
-            );
-            assert!(state.url_click_consumes_until_up);
-        }
-    }
-}
-
 fn pane_key_events(
     outcome: &ClientShellInput,
 ) -> Vec<(
@@ -739,8 +687,7 @@ fn help_overlay_uses_live_keymap_and_owns_filter_state() {
 fn rename_pane_empty_value_is_preserved_as_a_clear_request() {
     let mut snapshot = snapshot();
     snapshot.panes[0].label = Some("build".into());
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
-    state.set_snapshot(Box::new(snapshot));
+    let mut state = state_with_snapshot(snapshot);
     let mut open = ClientShellInput::default();
     state.record_binding(
         keybindings::KeybindMatch::Action(keybindings::KeybindAction::RenamePane),

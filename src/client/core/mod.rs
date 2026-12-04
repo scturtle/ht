@@ -152,11 +152,10 @@ pub(super) fn prepare(
     size: crate::protocol::ClientSurfaceSize,
     cells: (u32, u32),
     config: &crate::config::Config,
-) -> io::Result<(Box<Session>, Vec<String>)> {
+) -> io::Result<Box<Session>> {
     let mut session = Session::connect(options, size, cells, config)?;
     session.seed_private_layout()?;
-    let endpoint_methods = session.advertised_methods();
-    Ok((Box::new(session), endpoint_methods))
+    Ok(Box::new(session))
 }
 
 /// How long a lost Core connection is retried before the TUI gives up.
@@ -360,15 +359,6 @@ pub(super) fn start(
                             &stopped,
                             &wake,
                             lost,
-                        ) {
-                            break Err(failed);
-                        }
-                        // Re-gate the shell before publishing the replacement projection.
-                        if let Err(failed) = emit(
-                            &events,
-                            CoreEvent::Methods {
-                                methods: session.advertised_methods(),
-                            },
                         ) {
                             break Err(failed);
                         }

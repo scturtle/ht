@@ -1,27 +1,13 @@
 use super::*;
 use std::time::Instant;
 
-/// Adopt the method set of the connection that is serving this client now.
-///
-/// A recovery probe or replacement Core can advertise a different set, so the
-/// menus and confirmations are re-gated before the next
-/// projection arrives. Returns whether the visible chrome needs a repaint.
-pub(super) fn install_client_shell_methods(state: &mut ClientState, methods: Vec<String>) -> bool {
-    let changed = state.shell.set_endpoint_methods(Some(methods));
-    if changed {
-        state.request_repaint();
-    }
-    changed
-}
-
 pub(super) fn dispatch_client_shell_actions(
     actions: Vec<shell::ClientShellAction>,
     commands: &mut endpoint_commands::EndpointCommands,
     endpoints: &mut connection::EndpointConnection,
     shell: &mut shell::ClientShellState,
     children: &mut Vec<std::process::Child>,
-) -> Result<(Vec<crossterm::event::MouseEvent>, bool), ClientError> {
-    let mut replay = Vec::new();
+) -> bool {
     let mut repaint = false;
     for action in actions {
         match action {
@@ -46,7 +32,6 @@ pub(super) fn dispatch_client_shell_actions(
                     }
                 }
             }
-            shell::ClientShellAction::ReplayMouse(events) => replay.extend(events),
             shell::ClientShellAction::Keybind(action) => debug!(
                 ?action,
                 "client shell action awaits its presentation family"
@@ -56,7 +41,7 @@ pub(super) fn dispatch_client_shell_actions(
     for id in commands.send_next(endpoints) {
         repaint |= shell.cancel_endpoint_request(&id);
     }
-    Ok((replay, repaint))
+    repaint
 }
 
 pub(super) fn client_shell_resize_message(
@@ -144,16 +129,12 @@ pub(super) fn finish_client_shell_input(
         query_host_terminal_theme(&state.host_color_replies_expected);
     }
     sync_client_shell_keyboard_report_all(state)?;
-    let (replay, repaint) = dispatch_client_shell_actions(
+    let repaint = dispatch_client_shell_actions(
         outcome.actions,
         commands,
         endpoints,
         &mut state.shell,
         &mut state.detached_process_children,
-    )?;
-    debug_assert!(
-        replay.is_empty(),
-        "mouse replay only follows endpoint results"
     );
     let frame = if repaint {
         state
@@ -178,33 +159,6 @@ pub(super) fn finish_client_shell_input(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn recovered_core_methods_install_once_and_request_one_repaint() {
-        let mut state = ClientState::test_new();
-        assert!(install_client_shell_methods(
-            &mut state,
-            vec!["pane.focus".into(), "tab.rename".into()]
-        ));
-        assert!(state.repaint_pending);
-
-        state.repaint_pending = false;
-        assert!(!install_client_shell_methods(
-            &mut state,
-            vec!["tab.rename".into(), "pane.focus".into()]
-        ));
-        assert!(
-            !state.repaint_pending,
-            "an equal set in another order must not repaint"
-        );
-
-        // A replacement Core that implements less re-gates the same shell.
-        assert!(install_client_shell_methods(
-            &mut state,
-            vec!["pane.focus".into()]
-        ));
-        assert!(state.repaint_pending);
-    }
 
     #[test]
     fn failed_ui_send_leaves_failure_for_the_lifecycle_loop_without_retrying() {

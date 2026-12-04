@@ -89,9 +89,7 @@ fn dialog_frames_keep_the_existing_cells_styles_cursor_and_hit_geometry() {
 fn shared_dialog_button_hits_keep_rename_actions_local_and_targeted() {
     for (width, height) in [(106, 24), (38, 8)] {
         for button in 0..3 {
-            let mut state =
-                ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
-            state.set_snapshot(Box::new(snapshot()));
+            let mut state = state_with_snapshot(snapshot());
             state.set_pane_surface(surface());
             state.open_rename_pane_overlay();
             if let Some(ClientShellOverlay::Rename(rename)) = state.overlay.as_mut() {
@@ -210,14 +208,14 @@ fn help_frames_keep_existing_search_wrapping_scroll_cursor_and_hits() {
         }
     }
     // 144 frames including wrapping, clamped scroll, Unicode filter and rejection.
-    // Includes the current default shortcut labels; the shared layout is unchanged.
+    // Edit scrollback is available; the retired clear binding is omitted.
     assert_eq!(
         hashes,
         [
-            13477880346722743607,
-            4488933932616665151,
-            6280374500574959512,
-            18154478567130766990,
+            8396528455824447928,
+            4747563597225802315,
+            6787368783503764860,
+            17558392262511254152,
         ]
     );
 }

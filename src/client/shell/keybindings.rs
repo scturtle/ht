@@ -35,7 +35,6 @@ pub(in crate::client) enum KeybindAction {
     RenamePane,
     ClosePane,
     EditScrollback,
-    ClearPane,
     CopyMode,
     LastPane,
     Help,
@@ -82,7 +81,6 @@ pub(super) fn resolve_non_indexed_action(
         (&keybinds.move_tab_next, KeybindAction::MoveTabNext),
         (&keybinds.rename_pane, KeybindAction::RenamePane),
         (&keybinds.edit_scrollback, KeybindAction::EditScrollback),
-        (&keybinds.clear_pane, KeybindAction::ClearPane),
         (&keybinds.copy_mode, KeybindAction::CopyMode),
         (&keybinds.last_pane, KeybindAction::LastPane),
         (&keybinds.close_pane, KeybindAction::ClosePane),
@@ -196,14 +194,14 @@ mod tests {
     }
 
     #[test]
-    fn clear_pane_is_unbound_by_default_and_configurable() {
+    fn last_pane_is_unbound_by_default_and_configurable() {
         assert!(crate::config::Config::default()
             .keybinds()
-            .clear_pane
+            .last_pane
             .bindings
             .is_empty());
         let config: crate::config::Config =
-            toml::from_str("[keys]\nclear_pane = [\"super+k\", \"prefix+ctrl+k\"]").unwrap();
+            toml::from_str("[keys]\nlast_pane = [\"super+k\", \"prefix+ctrl+k\"]").unwrap();
         assert!(config.collect_diagnostics().is_empty());
         let keybinds = config.keybinds();
         assert!(matches!(
@@ -211,14 +209,14 @@ mod tests {
                 &keybinds,
                 &TerminalKey::new(KeyCode::Char('k'), KeyModifiers::SUPER)
             ),
-            Some(KeybindMatch::Action(KeybindAction::ClearPane))
+            Some(KeybindMatch::Action(KeybindAction::LastPane))
         ));
         assert!(matches!(
             resolve_prefix_binding(
                 &keybinds,
                 &TerminalKey::new(KeyCode::Char('k'), KeyModifiers::CONTROL)
             ),
-            Some(KeybindMatch::Action(KeybindAction::ClearPane))
+            Some(KeybindMatch::Action(KeybindAction::LastPane))
         ));
         assert!(resolve_prefix_binding(
             &keybinds,

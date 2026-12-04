@@ -40,9 +40,8 @@ macro_rules! key_fields {
                 switch_tab: BindingConfig = BindingConfig::one("prefix+1..9") => indexed;
                 /// Rename the focused pane.
                 rename_pane: BindingConfig = BindingConfig::one("prefix+shift+p") => action;
-                /// Open the focused pane scrollback in $EDITOR.
+                /// Open a snapshot of the focused pane scrollback in a new editor tab.
                 edit_scrollback: BindingConfig = BindingConfig::one("prefix+e") => action;
-                clear_pane: BindingConfig = BindingConfig::empty() => action;
                 /// Enter keyboard copy mode for the focused pane.
                 copy_mode: BindingConfig = BindingConfig::one("prefix+[") => action;
                 /// Focus the last focused pane across workspaces and tabs.

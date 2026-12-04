@@ -8,7 +8,6 @@ pub(crate) struct ClientShellEndpoint {
     pub(crate) status: ClientEndpointStatus,
     pub(crate) snapshot: Option<Box<ClientShellSnapshot>>,
     pub(super) agent_presentation: super::endpoint_agent_state::EndpointAgentPresentation,
-    pub(crate) methods: Option<HashSet<String>>,
 }
 impl ClientShellState {
     pub(crate) fn set_endpoint_status(&mut self, status: ClientEndpointStatus) {
@@ -27,20 +26,6 @@ impl ClientShellState {
         self.pane_scroll_in_flight.clear();
         self.pane_scroll_queued.clear();
     }
-    /// Adopt the advertised method set. Returns whether it actually changed.
-    ///
-    /// Open overlays keep the set they were built against, so a real change
-    /// re-gates them here. An equal set leaves the user's highlight
-    /// section and theme preview untouched.
-    pub(crate) fn set_endpoint_methods(&mut self, methods: Option<Vec<String>>) -> bool {
-        let methods: Option<HashSet<String>> = methods.map(|methods| methods.into_iter().collect());
-        if self.endpoint.methods == methods {
-            return false;
-        }
-        self.endpoint.methods = methods;
-        self.refresh_context_menu_methods();
-        true
-    }
     pub(crate) fn endpoint_status(&self) -> ClientEndpointStatus {
         self.endpoint.status
     }
@@ -51,19 +36,9 @@ impl ClientShellState {
     pub(crate) fn endpoint_label(&self) -> &str {
         &self.endpoint.label
     }
-    pub(super) fn supports_endpoint_method(&self, method: &crate::actions::Action) -> bool {
-        self.endpoint
-            .methods
-            .as_ref()
-            .is_none_or(|m| m.contains(method.name()))
-    }
-    /// Admit and project a snapshot once, before changing UI state. Stale updates
-    /// cannot alter completion history or the accepted allocation.
-    /// Returns whether the accepted scope changed and needs a full host redraw.
+    /// Admit and project a snapshot. Returns whether the accepted scope changed
+    /// and needs a full host redraw.
     pub(crate) fn set_snapshot(&mut self, mut snapshot: Box<ClientShellSnapshot>) -> bool {
-        if self.endpoint.status != ClientEndpointStatus::Online {
-            self.set_endpoint_status(ClientEndpointStatus::Online);
-        }
         if self
             .endpoint
             .snapshot
@@ -71,6 +46,9 @@ impl ClientShellState {
             .is_some_and(|s| s.boot_id == snapshot.boot_id && s.revision > snapshot.revision)
         {
             return false;
+        }
+        if self.endpoint.status != ClientEndpointStatus::Online {
+            self.set_endpoint_status(ClientEndpointStatus::Online);
         }
         let epoch_changed = self
             .endpoint
@@ -124,6 +102,5 @@ pub(super) fn local_endpoint() -> ClientShellEndpoint {
         status: ClientEndpointStatus::Connecting,
         snapshot: None,
         agent_presentation: Default::default(),
-        methods: None,
     }
 }

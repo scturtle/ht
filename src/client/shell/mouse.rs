@@ -478,31 +478,6 @@ impl ClientShellState {
                 _ => {}
             }
         }
-        if !self.replaying_url_click
-            && matches!(
-                mouse.kind,
-                MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left)
-            )
-        {
-            if let Some(fallback_events) =
-                self.pending_requests
-                    .values_mut()
-                    .find_map(|pending| match &mut pending.kind {
-                        PendingEndpointKind::PaneLinkActivate {
-                            fallback_events, ..
-                        } if !fallback_events
-                            .iter()
-                            .any(|event| event.kind == MouseEventKind::Up(MouseButton::Left)) =>
-                        {
-                            Some(fallback_events)
-                        }
-                        _ => None,
-                    })
-            {
-                fallback_events.push(mouse);
-                return;
-            }
-        }
         if let Some(gesture) = self.pane_mouse_gesture.as_ref() {
             let gesture_event = matches!(
                 mouse.kind,
@@ -511,7 +486,6 @@ impl ClientShellState {
             );
             if gesture_event {
                 let button = gesture.button;
-                let modifiers = mouse.modifiers.difference(gesture.stripped_modifiers);
                 let hit = self
                     .hits
                     .panes
@@ -521,10 +495,10 @@ impl ClientShellState {
                     .unwrap_or_else(|| gesture.hit.clone());
                 let position = self.pane_mouse_position(&hit, mouse);
                 if let Some(gesture) = self.pane_mouse_gesture.as_mut() {
-                    gesture.last_event = mouse;
+                    gesture.last_modifiers = mouse.modifiers;
                     gesture.last_position = position;
                 }
-                self.push_pane_mouse_event(&hit, mouse, modifiers, outcome);
+                self.push_pane_mouse_event(&hit, mouse, outcome);
                 if mouse.kind == MouseEventKind::Up(button) {
                     self.pane_mouse_gesture = None;
                 }
@@ -537,56 +511,13 @@ impl ClientShellState {
                 return;
             }
         }
-        if !self.replaying_url_click
-            && self.overlay.is_none()
-            && self.mode == ClientShellMode::Terminal
-            && mouse.kind == MouseEventKind::Down(MouseButton::Left)
+        if mouse.kind == MouseEventKind::Down(MouseButton::Left)
             && mouse
                 .modifiers
                 .contains(crossterm::event::KeyModifiers::CONTROL)
+            && self.open_surface_link(mouse, outcome)
         {
-            if let Some(hit) = self
-                .hits
-                .panes
-                .iter()
-                .find(|hit| super::contains(hit.inner_rect, point))
-                .cloned()
-            {
-                let viewport_row = mouse.row.saturating_sub(hit.inner_rect.y);
-                let col = mouse.column.saturating_sub(hit.inner_rect.x);
-                let content_revision = self
-                    .pane_surface
-                    .as_ref()
-                    .and_then(|surface| {
-                        surface
-                            .panes
-                            .iter()
-                            .find(|pane| pane.pane_id == hit.pane_id)
-                    })
-                    .map(|pane| pane.content_revision);
-                self.last_pane_click = None;
-                let pane_id = hit.pane_id.clone();
-                self.push_endpoint_method_with_kind(
-                    crate::actions::Action::PaneLinkActivate(
-                        crate::actions::PaneLinkActivateParams {
-                            pane_id: pane_id.clone(),
-                            viewport_row,
-                            col,
-                            content_revision,
-                            offset_from_bottom: hit
-                                .scroll
-                                .map(|metrics| metrics.offset_from_bottom as u64),
-                        },
-                    ),
-                    PendingEndpointKind::PaneLinkActivate {
-                        pane_id,
-                        inner_rect: hit.inner_rect,
-                        fallback_events: vec![mouse],
-                    },
-                    outcome,
-                );
-                return;
-            }
+            return;
         }
         if self.visible_endpoint_notice.is_some()
             && mouse.kind == MouseEventKind::Down(MouseButton::Left)
@@ -928,9 +859,7 @@ impl ClientShellState {
                         match target {
                             ClientNavigatorTarget::Workspace { workspace_id } => self
                                 .open_workspace_context_menu(workspace_id, mouse.column, mouse.row),
-                            ClientNavigatorTarget::Pane { pane_id } => {
-                                self.open_pane_context_menu(pane_id, mouse.column, mouse.row)
-                            }
+                            ClientNavigatorTarget::Pane { .. } => return,
                         }
                         outcome.repaint = true;
                     }
@@ -1012,55 +941,29 @@ impl ClientShellState {
 
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Right) => {
-                let pane_hit = self
+                if let Some(hit) = self
                     .hits
                     .panes
                     .iter()
                     .find(|hit| super::contains(hit.inner_rect, point))
-                    .cloned();
-                if let Some(hit) = pane_hit {
-                    let pane_owns_right_click = self
-                        .endpoint
-                        .snapshot
-                        .as_deref()
-                        .and_then(|snapshot| {
-                            snapshot
-                                .panes
-                                .iter()
-                                .find(|pane| pane.pane_id == hit.pane_id)
-                        })
-                        .is_some_and(|pane| pane.right_click_passthrough)
-                        && mouse.modifiers.is_empty();
-                    let configured_modifiers = self
-                        .config
-                        .right_click_passthrough_modifiers
-                        .filter(|modifiers| *modifiers == mouse.modifiers);
-                    if hit.mouse_reporting
-                        && (pane_owns_right_click || configured_modifiers.is_some())
-                    {
-                        let stripped_modifiers =
-                            configured_modifiers.unwrap_or(crossterm::event::KeyModifiers::empty());
-                        self.push_pane_mouse_event(
-                            &hit,
-                            mouse,
-                            mouse.modifiers.difference(stripped_modifiers),
-                            outcome,
-                        );
-                        self.push_endpoint_method(
-                            crate::actions::Action::PaneFocus(crate::actions::PaneTarget {
-                                pane_id: hit.pane_id.clone(),
-                            }),
-                            outcome,
-                        );
-                        self.pane_mouse_gesture = Some(ClientPaneMouseGesture {
-                            last_position: self.pane_mouse_position(&hit, mouse),
-                            hit,
-                            button: MouseButton::Right,
-                            stripped_modifiers,
-                            last_event: mouse,
-                        });
-                        return;
-                    }
+                    .cloned()
+                {
+                    // Right-click has no local pane action. The Core adapter
+                    // decides whether the current PTY mode reports buttons.
+                    self.push_pane_mouse_event(&hit, mouse, outcome);
+                    self.push_endpoint_method(
+                        crate::actions::Action::PaneFocus(crate::actions::PaneTarget {
+                            pane_id: hit.pane_id.clone(),
+                        }),
+                        outcome,
+                    );
+                    self.pane_mouse_gesture = Some(ClientPaneMouseGesture {
+                        last_position: self.pane_mouse_position(&hit, mouse),
+                        hit,
+                        button: MouseButton::Right,
+                        last_modifiers: mouse.modifiers,
+                    });
+                    return;
                 }
                 if let Some(pane_id) = self.tab_bar_pane_at(point).map(str::to_owned) {
                     self.open_tab_pane_context_menu(pane_id, mouse.column, mouse.row);
@@ -1075,17 +978,6 @@ impl ClientShellState {
                     .map(|(_, tab_id)| tab_id.clone());
                 if let Some(tab_id) = tab_id {
                     self.open_tab_context_menu(tab_id, mouse.column, mouse.row);
-                    outcome.repaint = true;
-                    return;
-                }
-                let pane_id = self
-                    .hits
-                    .panes
-                    .iter()
-                    .find(|hit| super::contains(hit.rect, point))
-                    .map(|hit| hit.pane_id.clone());
-                if let Some(pane_id) = pane_id {
-                    self.open_pane_context_menu(pane_id, mouse.column, mouse.row);
                     outcome.repaint = true;
                 }
             }
@@ -1222,13 +1114,12 @@ impl ClientShellState {
                     .cloned();
                 if let Some(hit) = pane_hit {
                     if hit.mouse_reporting && super::contains(hit.inner_rect, point) {
-                        self.push_pane_mouse_event(&hit, mouse, mouse.modifiers, outcome);
+                        self.push_pane_mouse_event(&hit, mouse, outcome);
                         self.pane_mouse_gesture = Some(ClientPaneMouseGesture {
                             last_position: self.pane_mouse_position(&hit, mouse),
                             hit: hit.clone(),
                             button: MouseButton::Left,
-                            stripped_modifiers: crossterm::event::KeyModifiers::empty(),
-                            last_event: mouse,
+                            last_modifiers: mouse.modifiers,
                         });
                     } else if super::contains(hit.inner_rect, point) {
                         let click = ClientPaneClick {
@@ -1276,13 +1167,12 @@ impl ClientShellState {
                     .find(|hit| super::contains(hit.inner_rect, point) && hit.mouse_reporting)
                     .cloned()
                 {
-                    self.push_pane_mouse_event(&hit, mouse, mouse.modifiers, outcome);
+                    self.push_pane_mouse_event(&hit, mouse, outcome);
                     self.pane_mouse_gesture = Some(ClientPaneMouseGesture {
                         last_position: self.pane_mouse_position(&hit, mouse),
                         hit,
                         button: MouseButton::Middle,
-                        stripped_modifiers: crossterm::event::KeyModifiers::empty(),
-                        last_event: mouse,
+                        last_modifiers: mouse.modifiers,
                     });
                 }
             }
@@ -1296,7 +1186,7 @@ impl ClientShellState {
                     .find(|hit| super::contains(hit.inner_rect, point) && hit.mouse_reporting)
                     .cloned()
                 {
-                    self.push_pane_mouse_event(&hit, mouse, mouse.modifiers, outcome);
+                    self.push_pane_mouse_event(&hit, mouse, outcome);
                 }
             }
             MouseEventKind::ScrollUp
@@ -1318,7 +1208,7 @@ impl ClientShellState {
                             outcome,
                         );
                     }
-                    self.push_pane_mouse_event(&hit, mouse, mouse.modifiers, outcome);
+                    self.push_pane_mouse_event(&hit, mouse, outcome);
                 }
             }
             _ => {}
@@ -1353,11 +1243,10 @@ impl ClientShellState {
         }
     }
 
-    pub(super) fn push_pane_mouse_event(
+    fn push_pane_mouse_event(
         &self,
         hit: &PaneHit,
         mouse: MouseEvent,
-        modifiers: crossterm::event::KeyModifiers,
         outcome: &mut ClientShellInput,
     ) {
         let Some(kind) = crate::protocol::ClientMouseKind::from_crossterm(mouse.kind) else {
@@ -1378,7 +1267,7 @@ impl ClientShellState {
                 kind,
                 position,
                 geometry,
-                modifiers: modifiers.bits(),
+                modifiers: mouse.modifiers.bits(),
                 lines: self.config.mouse_scroll_lines.min(u16::MAX as usize) as u16,
             },
             outcome,

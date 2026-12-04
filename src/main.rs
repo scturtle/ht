@@ -78,7 +78,6 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # rename_pane = "prefix+shift+p"
 # edit_scrollback = "prefix+e"
 # copy_mode = "prefix+["
-# clear_pane = ""                  # unbound; e.g. "prefix+ctrl+k"
 # last_pane = ""          # optional, unset by default; bind e.g. "prefix+tab" for global back-and-forth
 # close_pane = "prefix+x"
 
@@ -94,7 +93,6 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 
 # Optional modifier that forwards right-click hold/drag gestures to pane apps instead of opening Herdr's pane menu.
 # Empty/off disables this. Shift is intentionally unsupported because terminals commonly reserve Shift+mouse.
-# right_click_passthrough_modifier = ""
 
 # Force a full redraw when the outer terminal regains focus.
 # Set false to reduce visible flashing when switching back to Herdr.

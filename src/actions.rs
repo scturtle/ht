@@ -47,9 +47,7 @@ macro_rules! actions {
     };
 }
 
-// Some original UI affordances still name actions Core does not implement.
-// Constructing an action is not admission: the existing capability gate must
-// reject those actions, and only client/core/methods.rs advertises implementations.
+// Keep these variants exhaustive in the Core adapter's dispatch match.
 actions! {
     WorkspaceCreate(WorkspaceCreateParams) => "workspace.create";
     WorkspaceFocus(WorkspaceTarget) => "workspace.focus";
@@ -60,17 +58,13 @@ actions! {
     TabRename(TabRenameParams) => "tab.rename";
     TabMove(TabMoveParams) => "tab.move";
     PaneScroll(PaneScrollParams) => "pane.scroll";
-    PaneClear(PaneTarget) => "pane.clear";
-    PaneEditScrollback(PaneTarget) => "pane.edit_scrollback";
     PaneSelectionRead(PaneSelectionReadParams) => "pane.selection.read";
     PaneCopyMotion(PaneCopyMotionParams) => "pane.copy_motion";
     PaneCopySearch(PaneCopySearchParams) => "pane.copy_search";
     PaneFocus(PaneTarget) => "pane.focus";
-    PaneInputSet(PaneInputSetParams) => "pane.input.set";
-    PaneLinkActivate(PaneLinkActivateParams) => "pane.link.activate";
-    PaneLinkResolve(PaneLinkActivateParams) => "pane.link.resolve";
     PaneRename(PaneRenameParams) => "pane.rename";
     PaneClose(PaneTarget) => "pane.close";
+    PaneEditScrollback(PaneTarget) => "pane.edit_scrollback";
 }
 
 #[cfg(test)]

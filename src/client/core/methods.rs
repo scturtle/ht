@@ -1,4 +1,4 @@
-//! Advertise only real implementations. Replies retain the existing method shapes.
+//! Typed UI action support and dispatch for the Core adapter.
 use super::{
     input,
     model::{invalid, status, MAX_PANES},
@@ -14,47 +14,17 @@ use crate::{
 use serde_json::{json, Value};
 use std::io;
 
-pub(super) const METHODS: &[&str] = &[
-    "workspace.create",
-    "workspace.focus",
-    "workspace.rename",
-    "workspace.close",
-    "tab.create",
-    "tab.focus",
-    "tab.rename",
-    "tab.move",
-    "pane.focus",
-    "pane.close",
-    "pane.rename",
-    "pane.selection.read",
-    "pane.copy_motion",
-    "pane.copy_search",
-    "pane.scroll",
-];
-
-pub(super) fn advertised(hello: &Value) -> Vec<String> {
-    METHODS
-        .iter()
-        .filter(|method| **method != "pane.rename" || super::metadata::supports_rename(hello))
-        .map(|method| (*method).to_owned())
-        .collect()
-}
-
 impl Session {
-    pub(super) fn advertised_methods(&self) -> Vec<String> {
-        advertised(&self.core.hello)
-    }
-
     pub(super) fn cwd_for_workspace(&self, workspace: &str) -> Option<String> {
         let id = self.model.workspace_layout(workspace)?.focused();
         let record = self.model.records.get(&id)?;
         super::metadata::current_cwd(&record.facts).map(str::to_owned)
     }
-    pub(super) fn run_terminal_with_labels(
+    pub(super) fn run_tab_program(
         &mut self,
         cwd: Option<String>,
         mut env: std::collections::HashMap<String, String>,
-        labels: Value,
+        editor_argv: Option<&[String]>,
     ) -> io::Result<Value> {
         if self.model.records.len() >= MAX_PANES {
             return Err(invalid("Core TUI pane limit reached"));
@@ -62,12 +32,12 @@ impl Session {
         env.entry("TERM".into())
             .or_insert_with(|| crate::pane::PANE_TERM.into());
         env.insert("COLORTERM".into(), "truecolor".into());
-        // Core owns recovery for kept panes. It uses a program's OSC 7577
-        // resume command when available, falling back to a shell in place.
+        // Shell tabs get Core recovery. An editor is a one-shot program and
+        // must not restart as a shell with a missing scrollback file.
+        let argv = editor_argv.unwrap_or(&self.shell);
         self.core.request(
             "terminal.run",
-            json!({"argv":self.shell,"cwd":cwd,"env":env,"no_parent":true,"keep":true,
-            "labels":labels,
+            json!({"argv":argv,"cwd":cwd,"env":env,"no_parent":true,"keep":editor_argv.is_none(),
             "size":{"cols":self.size.cols.max(4),"rows":self.size.rows.max(2)},"display":{}}),
         )
     }
@@ -131,14 +101,15 @@ impl Session {
 
     fn execute(&mut self, method: actions::Action) -> io::Result<actions::ActionResult> {
         use actions::{Action as M, ActionResult as R};
-        let name = method.name();
-        if !METHODS.contains(&name) {
-            return Err(super::app_layout::unsupported());
-        }
-        if name.starts_with("workspace.") || name.starts_with("tab.") {
-            return self.organization_action(method);
-        }
         match method {
+            M::WorkspaceCreate(_)
+            | M::WorkspaceFocus(_)
+            | M::WorkspaceRename(_)
+            | M::WorkspaceClose(_)
+            | M::TabCreate(_)
+            | M::TabFocus(_)
+            | M::TabRename(_)
+            | M::TabMove(_) => self.organization_action(method),
             M::PaneFocus(p) => {
                 let id = self.target(Some(&p.pane_id))?;
                 self.model.focus(id)?;
@@ -147,6 +118,7 @@ impl Session {
                 })
             }
             M::PaneRename(p) => self.rename_pane(p),
+            M::PaneEditScrollback(p) => self.create_app_scrollback_tab(p),
             M::PaneClose(p) => {
                 let id = self.target(Some(&p.pane_id))?;
                 let address = self.model.records[&id].address.clone();
@@ -206,10 +178,6 @@ impl Session {
                     text,
                 })
             }
-            _ => Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "Action is not available with the Core backend",
-            )),
         }
     }
 
@@ -249,6 +217,7 @@ impl Session {
                 let focus_change = matches!(
                     &request.action,
                     actions::Action::PaneClose(_)
+                        | actions::Action::PaneEditScrollback(_)
                         | actions::Action::PaneFocus(_)
                         | actions::Action::WorkspaceCreate(_)
                         | actions::Action::WorkspaceClose(_)
@@ -259,15 +228,12 @@ impl Session {
                         | actions::Action::TabRename(_)
                         | actions::Action::TabMove(_)
                 );
-                let name = request.action.name();
-                let read_only = name.ends_with(".get")
-                    || name.ends_with(".list")
-                    || matches!(
-                        &request.action,
-                        actions::Action::PaneSelectionRead(_)
-                            | actions::Action::PaneCopyMotion(_)
-                            | actions::Action::PaneCopySearch(_)
-                    );
+                let read_only = matches!(
+                    &request.action,
+                    actions::Action::PaneSelectionRead(_)
+                        | actions::Action::PaneCopyMotion(_)
+                        | actions::Action::PaneCopySearch(_)
+                );
                 let metadata_only = matches!(&request.action, actions::Action::PaneRename(_));
                 let before = self.model.revision;
                 let mut result = if boot_id != self.model.boot {

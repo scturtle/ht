@@ -1,9 +1,17 @@
 use super::*;
 
+fn linked_surface() -> PaneSurfaceFrame {
+    let mut next = surface();
+    next.frame.hyperlinks.push("https://example.com/".into());
+    for cell in &mut next.frame.cells[1..7] {
+        cell.hyperlink = Some(0);
+    }
+    next
+}
+
 fn hover_state() -> ClientShellState {
     let mut state = state_with_snapshot(snapshot());
-    state.set_endpoint_methods(Some(vec!["pane.link.resolve".into()]));
-    state.set_pane_surface(surface());
+    state.set_pane_surface(linked_surface());
     state.compose(106, 20).unwrap();
     state
 }
@@ -18,49 +26,12 @@ fn hover_mouse(state: &ClientShellState, col: u16, row: u16) -> MouseEvent {
     }
 }
 
-fn hover_request(outcome: &ClientShellInput) -> String {
-    let [ClientShellAction::Endpoint { request, .. }] = &outcome.actions[..] else {
-        panic!("expected one side-effect-free link resolution");
-    };
-    assert!(matches!(
-        request.action,
-        crate::actions::Action::PaneLinkResolve(_)
-    ));
-    request.id.clone()
-}
-
-fn resolve_hover(state: &mut ClientShellState, id: &str) -> bool {
-    let (repaint, actions) = state.handle_endpoint_result(
-        "boot-1",
-        id,
-        Ok(crate::actions::ActionResult::PaneLinkResolved {
-            regions: vec![
-                crate::actions::PaneLinkRegion {
-                    row: 0,
-                    start_col: 1,
-                    end_col: 3,
-                },
-                crate::actions::PaneLinkRegion {
-                    row: 1,
-                    start_col: 0,
-                    end_col: 2,
-                },
-            ],
-        }),
-    );
-    assert!(
-        actions.is_empty(),
-        "hover must never open a URL or activate a plugin"
-    );
-    repaint
-}
-
 #[test]
 fn ctrl_hover_underlines_wrapped_segments_and_caches_the_link() {
     let mut state = hover_state();
     let mouse = hover_mouse(&state, 1, 0);
-    let id = hover_request(&state.handle_raw_events(vec![RawInputEvent::Mouse(mouse)]));
-    assert!(resolve_hover(&mut state, &id));
+    let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(mouse)]);
+    assert!(outcome.repaint && outcome.actions.is_empty());
     let frame = state.compose(106, 20).unwrap();
     let pane = &state.hits.panes[0];
     let underlined = |col, row| {
@@ -84,42 +55,12 @@ fn ctrl_hover_underlines_wrapped_segments_and_caches_the_link() {
 }
 
 #[test]
-fn ctrl_hover_coalesces_motion_and_ignores_old_replies() {
-    let mut state = hover_state();
-    let first = hover_mouse(&state, 1, 0);
-    let id = hover_request(&state.handle_raw_events(vec![RawInputEvent::Mouse(first)]));
-    for col in [2, 3, 0] {
-        let mouse = hover_mouse(&state, col, 1);
-        assert!(state
-            .handle_raw_events(vec![RawInputEvent::Mouse(mouse)])
-            .actions
-            .is_empty());
-    }
-    let (repaint, actions) = state.handle_endpoint_result(
-        "boot-1",
-        &id,
-        Ok(crate::actions::ActionResult::PaneLinkResolved { regions: vec![] }),
-    );
-    assert!(!repaint);
-    assert!(
-        matches!(
-            &actions[..],
-            [ClientShellAction::Endpoint { request, .. }]
-                if matches!(&request.action, crate::actions::Action::PaneLinkResolve(params)
-                    if params.viewport_row == 1 && params.col == 0)
-        ),
-        "only the latest pointer position should be queried"
-    );
-    assert!(state.link_hover.as_ref().unwrap().regions.is_empty());
-}
-
-#[test]
 fn ctrl_hover_clears_on_release_content_change_and_focus_loss() {
     for clear in 0..4 {
         let mut state = hover_state();
         let mouse = hover_mouse(&state, 1, 0);
-        let id = hover_request(&state.handle_raw_events(vec![RawInputEvent::Mouse(mouse)]));
-        assert!(resolve_hover(&mut state, &id));
+        let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(mouse)]);
+        assert!(outcome.repaint && outcome.actions.is_empty());
         match clear {
             0 => {
                 state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
@@ -154,8 +95,8 @@ fn ctrl_hover_clears_on_release_content_change_and_focus_loss() {
 fn ctrl_hover_content_patch_removes_all_old_underlines() {
     let mut state = hover_state();
     let mouse = hover_mouse(&state, 1, 0);
-    let id = hover_request(&state.handle_raw_events(vec![RawInputEvent::Mouse(mouse)]));
-    assert!(resolve_hover(&mut state, &id));
+    let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(mouse)]);
+    assert!(outcome.repaint && outcome.actions.is_empty());
     state.compose(106, 20).unwrap();
     let mut pane = surface().panes.remove(0);
     pane.content_revision = 2;
@@ -191,7 +132,7 @@ fn ctrl_hover_content_patch_removes_all_old_underlines() {
 #[test]
 fn ctrl_hover_preserves_fast_patches_for_other_panes() {
     let mut state = hover_state();
-    let mut next = surface();
+    let mut next = linked_surface();
     next.surface_revision = 2;
     next.frame.height = 4;
     next.frame.cells.extend(next.frame.cells.clone());
@@ -203,8 +144,8 @@ fn ctrl_hover_preserves_fast_patches_for_other_panes() {
     state.set_pane_surface(next);
     state.compose(106, 20).unwrap();
     let mouse = hover_mouse(&state, 1, 0);
-    let id = hover_request(&state.handle_raw_events(vec![RawInputEvent::Mouse(mouse)]));
-    assert!(resolve_hover(&mut state, &id));
+    let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(mouse)]);
+    assert!(outcome.repaint && outcome.actions.is_empty());
     state.compose(106, 20).unwrap();
     other.content_revision = 2;
     let patch = crate::protocol::PaneSurfacePatch {
@@ -231,47 +172,53 @@ fn ctrl_hover_preserves_fast_patches_for_other_panes() {
 }
 
 #[test]
-fn ctrl_hover_ignores_late_reply_after_pointer_leaves() {
+fn ctrl_hover_clears_on_unlinked_cells_without_making_requests() {
     let mut state = hover_state();
-    let mouse = hover_mouse(&state, 1, 0);
-    let id = hover_request(&state.handle_raw_events(vec![RawInputEvent::Mouse(mouse)]));
-    state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
-        column: 0,
-        row: state.hits.new_tab.y,
-        ..mouse
-    })]);
-    assert!(!resolve_hover(&mut state, &id));
+    let link = hover_mouse(&state, 1, 0);
+    assert!(
+        state
+            .handle_raw_events(vec![RawInputEvent::Mouse(link)])
+            .repaint
+    );
+    let plain_text = hover_mouse(&state, 0, 0);
+    assert!(
+        state
+            .handle_raw_events(vec![RawInputEvent::Mouse(plain_text)])
+            .repaint
+    );
     assert!(state.link_hover.is_none());
+    let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(plain_text)]);
+    assert!(outcome.actions.is_empty() && !outcome.repaint);
+    assert!(state.visible_endpoint_notice.is_none());
 }
 
 #[test]
-fn ctrl_hover_is_silent_when_unsupported_or_rejected() {
+fn ctrl_click_cannot_open_a_link_from_a_replaced_projection() {
     let mut state = hover_state();
-    state.set_endpoint_methods(Some(vec![]));
     let mouse = hover_mouse(&state, 1, 0);
-    assert!(state
-        .handle_raw_events(vec![RawInputEvent::Mouse(mouse)])
-        .actions
-        .is_empty());
-    assert!(state.visible_endpoint_notice.is_none());
-    state.set_endpoint_methods(Some(vec!["pane.link.resolve".into()]));
-    state.clear_link_hover();
-    let id = hover_request(&state.handle_raw_events(vec![RawInputEvent::Mouse(mouse)]));
-    state.handle_endpoint_result(
-        "boot-1",
-        &id,
-        Err(CoreActionError {
-            code: Some("endpoint_timeout".into()),
-            message: "timeout".into(),
-        }),
+    assert!(
+        state
+            .handle_raw_events(vec![RawInputEvent::Mouse(mouse)])
+            .repaint
     );
-    assert!(state.visible_endpoint_notice.is_none());
+
+    let mut next = snapshot();
+    next.revision += 1;
+    state.set_snapshot(Box::new(next));
+    let click = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        ..mouse
+    })]);
+    assert!(click
+        .actions
+        .iter()
+        .all(|action| !matches!(action, ClientShellAction::OpenSafeWebUrl(_))));
+    assert!(!state.url_click_consumes_until_up);
 }
 
 #[test]
 fn ctrl_hover_explicit_wide_label_includes_the_spacer_cell() {
     let mut state = hover_state();
-    state.set_endpoint_methods(Some(vec![]));
     let mut next = surface();
     next.surface_revision += 1;
     next.frame.hyperlinks.push("https://example.com/".into());
@@ -286,6 +233,13 @@ fn ctrl_hover_explicit_wide_label_includes_the_spacer_cell() {
     let regions = &state.link_hover.as_ref().unwrap().regions;
     assert_eq!(regions.len(), 1);
     assert_eq!((regions[0].start_col, regions[0].end_col), (1, 2));
+    let click = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        ..mouse
+    })]);
+    assert!(
+        matches!(&click.actions[..], [ClientShellAction::OpenSafeWebUrl(url)] if url == "https://example.com/")
+    );
 }
 
 #[test]
@@ -311,6 +265,9 @@ fn ctrl_hover_render_scale_profile() {
             pane.rect = pane.inner_rect;
             next.panes.push(pane);
         }
+        let rect = next.panes.last().unwrap().inner_rect;
+        next.frame.hyperlinks.push("https://example.com/".into());
+        next.frame.cells[usize::from(rect.y) * 120 + usize::from(rect.x) + 1].hyperlink = Some(0);
         state.set_pane_surface(next);
         state.compose(146, 32).unwrap();
         for active in [false, true] {
@@ -322,8 +279,8 @@ fn ctrl_hover_render_scale_profile() {
                     row: pane.inner_rect.y,
                     modifiers: KeyModifiers::CONTROL,
                 };
-                let id = hover_request(&state.handle_raw_events(vec![RawInputEvent::Mouse(mouse)]));
-                assert!(resolve_hover(&mut state, &id));
+                let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(mouse)]);
+                assert!(outcome.repaint && outcome.actions.is_empty());
             }
             let mut samples = Vec::new();
             for _ in 0..200 {
@@ -347,14 +304,6 @@ fn ctrl_hover_render_scale_profile() {
 #[test]
 fn ctrl_hover_groups_contiguous_same_destination_cells_without_server_query() {
     let mut state = hover_state();
-    state.set_endpoint_methods(Some(vec![]));
-    let mut next = surface();
-    next.surface_revision += 1;
-    next.frame.hyperlinks.push("https://example.com/".into());
-    for cell in &mut next.frame.cells[1..7] {
-        cell.hyperlink = Some(0);
-    }
-    state.set_pane_surface(next);
     let mouse = hover_mouse(&state, 1, 0);
     let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(mouse)]);
     assert!(outcome.actions.is_empty());

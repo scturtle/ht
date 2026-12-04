@@ -14,6 +14,7 @@ pub const CREDIT: u8 = 1;
 pub const CLOSE: u8 = 2;
 pub const RESIZE: u8 = 3;
 pub const MAX_PAYLOAD: usize = 16 << 20;
+pub(super) const TERMINAL_LABEL: &str = "terminal.label";
 
 #[derive(Debug)]
 pub struct Frame {
@@ -136,13 +137,15 @@ fn negotiate(input: &mut impl Write, output: &mut impl Read, existing: bool) -> 
         "terminal.kill",
         "terminal.get",
         "terminal.read",
+        TERMINAL_LABEL,
         "doc.get",
         "doc.set",
     ] {
         if !methods.iter().any(|value| value == method) {
-            return Err(io::Error::other(format!(
-                "Core lacks required method {method}"
-            )));
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!("Core lacks required method {method}"),
+            ));
         }
     }
     Ok(result)
@@ -482,6 +485,19 @@ pub(super) use tests::test_core;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn compatible_hello() -> Value {
+        json!({
+            "generation": 1,
+            "framed": true,
+            "features": ["attach", "events", "status", "resize_notifications",
+                         "automatic_input", "ordered_attach", "keyboard_stacks_v1"],
+            "methods": ["events.subscribe", "terminal.run", "terminal.attach_ordered",
+                        "terminal.kill", "terminal.get", "terminal.read", "terminal.label",
+                        "doc.get", "doc.set"],
+        })
+    }
+
     fn check_with(result: Value, existing: bool) -> io::Result<Value> {
         let mut bytes =
             serde_json::to_vec(&json!({"jsonrpc":"2.0","id":0,"result":result})).unwrap();
@@ -494,7 +510,7 @@ mod tests {
 
     #[test]
     fn a_recovery_probe_requires_existing_connect_and_launches_do_not() {
-        let result = json!({"generation":1,"framed":true,"features":["attach","events","status","resize_notifications","automatic_input","ordered_attach","keyboard_stacks_v1"],"methods":["events.subscribe","terminal.run","terminal.attach_ordered","terminal.kill","terminal.get","terminal.read","doc.get","doc.set"]});
+        let result = compatible_hello();
         assert!(check_with(result.clone(), false).is_ok());
         let error = check_with(result.clone(), true).expect_err("probe must be refused");
         assert_eq!(error.kind(), io::ErrorKind::Unsupported);
@@ -510,7 +526,7 @@ mod tests {
 
     #[test]
     fn hello_rejects_missing_features_and_required_methods() {
-        let result = json!({"generation":1,"framed":true,"features":["attach","events","status","resize_notifications","automatic_input","ordered_attach","keyboard_stacks_v1"],"methods":["events.subscribe","terminal.run","terminal.attach_ordered","terminal.kill","terminal.get","terminal.read","doc.get","doc.set"]});
+        let result = compatible_hello();
         let check = |result: Value| check_with(result, false);
         assert!(check(result.clone()).is_ok());
         for field in ["features", "methods"] {
@@ -527,6 +543,27 @@ mod tests {
         let mut future = result;
         future["generation"] = json!(2);
         assert!(check(future).is_err());
+    }
+
+    #[test]
+    fn missing_terminal_label_rejects_initial_attach_and_recovery() {
+        let mut result = compatible_hello();
+        result["features"]
+            .as_array_mut()
+            .unwrap()
+            .push("existing_connect".into());
+        assert!(check_with(result.clone(), false).is_ok());
+        assert!(check_with(result.clone(), true).is_ok());
+
+        result["methods"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|method| method != "terminal.label");
+        for existing in [false, true] {
+            let err = check_with(result.clone(), existing).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+            assert_eq!(err.to_string(), "Core lacks required method terminal.label");
+        }
     }
 
     #[test]

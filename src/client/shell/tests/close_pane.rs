@@ -3,11 +3,18 @@ use crate::actions::Action;
 
 fn request_close(state: &mut ClientShellState, menu: bool) -> ClientShellInput {
     if menu {
-        let pane = state.hits.panes[0].rect;
+        state.compose(106, 24).unwrap();
+        let entry = state
+            .hits
+            .tab_panes
+            .first()
+            .or_else(|| state.hits.tabs.first())
+            .unwrap()
+            .0;
         state.handle_raw_events(vec![crate::raw_input::RawInputEvent::Mouse(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Right),
-            column: pane.x + 1,
-            row: pane.y,
+            column: entry.x,
+            row: entry.y,
             modifiers: KeyModifiers::empty(),
         })]);
         state.compose(106, 24).unwrap();
@@ -17,7 +24,7 @@ fn request_close(state: &mut ClientShellState, menu: bool) -> ClientShellInput {
                 .iter()
                 .position(|item| item.action == ClientContextMenuAction::ClosePane)
                 .unwrap(),
-            _ => panic!("pane menu"),
+            _ => panic!("tab bar menu"),
         };
         let close_row = state.hits.context_menu_rows[index].0;
         click_close_menu_row(state, close_row)

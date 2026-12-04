@@ -277,7 +277,6 @@ pub struct Keybinds {
     pub switch_tab: Vec<IndexedKeybind>,
     pub rename_pane: ActionKeybinds,
     pub edit_scrollback: ActionKeybinds,
-    pub clear_pane: ActionKeybinds,
     pub copy_mode: ActionKeybinds,
     pub last_pane: ActionKeybinds,
     pub close_pane: ActionKeybinds,
@@ -418,7 +417,6 @@ impl Config {
             switch_tab: Vec::new(),
             rename_pane: empty_action!(),
             edit_scrollback: empty_action!(),
-            clear_pane: empty_action!(),
             copy_mode: empty_action!(),
             last_pane: empty_action!(),
             close_pane: empty_action!(),
@@ -1465,7 +1463,7 @@ prefix = []
         let config: Config = toml::from_str(
             r#"
 [keys]
-clear_pane = "ctrl+w"
+rename_pane = "ctrl+w"
 "#,
         )
         .unwrap();
@@ -1473,9 +1471,9 @@ clear_pane = "ctrl+w"
 
         // Russian layout: "\u{0446}" on the physical `w` key, Ctrl held.
         let key = crate::input::parse_terminal_key_sequence("\x1b[1094::119;5u").unwrap();
-        assert!(keybinds.clear_pane.matches_direct_key(&key));
+        assert!(keybinds.rename_pane.matches_direct_key(&key));
         let without_base = crate::input::parse_terminal_key_sequence("\x1b[1094;5u").unwrap();
-        assert!(!keybinds.clear_pane.matches_direct_key(&without_base));
+        assert!(!keybinds.rename_pane.matches_direct_key(&without_base));
     }
 
     #[test]
@@ -1483,7 +1481,7 @@ clear_pane = "ctrl+w"
         let config: Config = toml::from_str(
             r#"
 [keys]
-clear_pane = "ctrl+\u00f6"
+rename_pane = "ctrl+\u00f6"
 "#,
         )
         .unwrap();
@@ -1491,7 +1489,7 @@ clear_pane = "ctrl+\u00f6"
 
         // German layout: "\u{f6}" on the physical `;` key.
         let key = crate::input::parse_terminal_key_sequence("\x1b[246::59;5u").unwrap();
-        assert!(keybinds.clear_pane.matches_direct_key(&key));
+        assert!(keybinds.rename_pane.matches_direct_key(&key));
     }
 
     #[test]
@@ -1586,7 +1584,7 @@ new_workspace = "prefix+n"
         let config: Config = toml::from_str(
             r#"
 [keys]
-clear_pane = "prefix+shift+w"
+rename_pane = "prefix+shift+w"
 "#,
         )
         .unwrap();
@@ -1596,7 +1594,7 @@ clear_pane = "prefix+shift+w"
 
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         assert_eq!(
-            binding_triggers(&kb.clear_pane),
+            binding_triggers(&kb.rename_pane),
             vec![BindingTrigger::Prefix((
                 KeyCode::Char('w'),
                 KeyModifiers::SHIFT

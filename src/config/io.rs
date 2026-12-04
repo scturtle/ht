@@ -795,6 +795,7 @@ delivery = "herdr"
                     "pane_outer_borders",
                     "pane_scrollbars",
                     "pane_gaps",
+                    "right_click_passthrough_modifier",
                     "show_agent_labels_on_pane_borders",
                     "hide_tab_bar_when_single_tab",
                     "window_title",
@@ -826,7 +827,7 @@ delivery = "herdr"
     }
 
     #[test]
-    fn retired_navigation_bindings_are_ignored_without_claiming_keys() {
+    fn retired_navigation_and_pane_bindings_are_ignored_without_claiming_keys() {
         let loaded = load_live_config_from_str(
             r#"
 [keys]
@@ -838,6 +839,7 @@ focus_agent = "f3"
 switch_workspace = "f3"
 cycle_pane_next = "f3"
 cycle_pane_previous = "f3"
+clear_pane = "f3"
 last_pane = "prefix+tab"
 new_tab = "f3"
 
@@ -853,7 +855,7 @@ agents = "alt"
         assert_eq!(keys.new_tab.labels(), ["f3"]);
         assert_eq!(keys.last_pane.labels(), ["prefix+tab"]);
         assert_eq!(keys.switch_tab.len(), 9);
-        assert_eq!(loaded.diagnostics.len(), 9);
+        assert_eq!(loaded.diagnostics.len(), 10);
         for key in [
             "previous_workspace",
             "next_workspace",
@@ -863,6 +865,7 @@ agents = "alt"
             "switch_workspace",
             "cycle_pane_next",
             "cycle_pane_previous",
+            "clear_pane",
             "indexed",
         ] {
             assert!(loaded

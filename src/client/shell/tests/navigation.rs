@@ -226,10 +226,9 @@ fn disconnected_navigator_keeps_cached_rows_without_focus_requests() {
 }
 
 #[test]
-fn unsupported_navigator_focus_preserves_its_existing_dismissal_policy() {
+fn online_navigator_enqueues_focus_and_closes() {
     for workspace in [false, true] {
         let mut state = state_with_snapshot(snapshot());
-        state.set_endpoint_methods(Some(Vec::new()));
         state.open_navigator_overlay();
         let Some(ClientShellOverlay::Navigator(navigator)) = state.overlay.as_mut() else {
             panic!("navigator");
@@ -245,10 +244,20 @@ fn unsupported_navigator_focus_preserves_its_existing_dismissal_policy() {
         });
         let mut outcome = ClientShellInput::default();
         state.accept_navigator_selection(&mut outcome);
-        assert!(outcome.actions.is_empty());
-        assert!(state.pending_requests.is_empty());
+        let [ClientShellAction::Endpoint { request, .. }] = &outcome.actions[..] else {
+            panic!("navigator focus request");
+        };
+        assert_eq!(
+            request.action.name(),
+            if workspace {
+                "workspace.focus"
+            } else {
+                "pane.focus"
+            }
+        );
+        assert!(state.pending_requests.contains_key(&request.id));
         assert!(state.overlay.is_none());
-        assert!(state.visible_endpoint_notice.is_some());
+        assert!(state.visible_endpoint_notice.is_none());
     }
 }
 
@@ -260,7 +269,6 @@ fn mobile_focus_uses_common_admission_for_workspace_and_tab() {
                 ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
             state.set_snapshot(Box::new(agents()));
             state.set_pane_surface(surface());
-            state.set_endpoint_methods(Some(Vec::new()));
             if disconnected {
                 state.mark_endpoint_disconnected();
             }
@@ -289,8 +297,24 @@ fn mobile_focus_uses_common_admission_for_workspace_and_tab() {
                 row: rect.y,
                 modifiers: KeyModifiers::empty(),
             })]);
-            assert!(outcome.actions.is_empty() && outcome.requests.is_empty());
-            assert!(state.pending_requests.is_empty());
+            assert!(outcome.requests.is_empty());
+            if disconnected {
+                assert!(outcome.actions.is_empty());
+                assert!(state.pending_requests.is_empty());
+            } else {
+                let [ClientShellAction::Endpoint { request, .. }] = &outcome.actions[..] else {
+                    panic!("mobile focus request");
+                };
+                assert_eq!(
+                    request.action.name(),
+                    if workspace {
+                        "workspace.focus"
+                    } else {
+                        "tab.focus"
+                    }
+                );
+                assert!(state.pending_requests.contains_key(&request.id));
+            }
             assert_eq!(
                 state.mode,
                 if disconnected {
@@ -300,7 +324,7 @@ fn mobile_focus_uses_common_admission_for_workspace_and_tab() {
                 }
             );
             assert_eq!(state.navigate_workspace_id.is_some(), disconnected);
-            assert!(state.visible_endpoint_notice.is_some());
+            assert_eq!(state.visible_endpoint_notice.is_some(), disconnected);
         }
     }
 }
