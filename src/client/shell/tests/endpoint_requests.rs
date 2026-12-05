@@ -141,7 +141,7 @@ fn local_selection_does_not_need_an_endpoint_activation_event() {
 }
 
 #[test]
-fn dispatcher_cancels_requests_when_the_endpoint_worker_fails() {
+fn dispatcher_cancels_requests_when_the_endpoint_queue_closes() {
     use crate::client::connection::EndpointConnection;
     use crate::client::endpoint_commands::EndpointCommands;
 
@@ -150,7 +150,7 @@ fn dispatcher_cancels_requests_when_the_endpoint_worker_fails() {
         state.set_pane_surface(surface());
         let actions = workspace_focus_actions(&mut state, "ws_1");
         let (handle, probe) = crate::client::core::test_support::endpoint();
-        probe.fail(std::io::ErrorKind::BrokenPipe.into());
+        drop(probe);
         let mut endpoints = EndpointConnection::new(handle);
         let mut commands = EndpointCommands::default();
         let repaint = crate::client::shell_runtime::dispatch_client_shell_actions(

@@ -72,8 +72,7 @@ pub(super) enum ClientLoopEvent {
     Resize(u16, u16, u32, u32, bool),
     TerminalUnavailable(io::Error),
     Core(Box<CoreEvent>),
-    CoreDetached,
-    CoreFailed,
+    CoreStopped(io::Result<()>),
     Timer,
 }
 

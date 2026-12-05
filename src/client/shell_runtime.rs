@@ -161,9 +161,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn failed_ui_send_leaves_failure_for_the_lifecycle_loop_without_retrying() {
+    fn failed_ui_send_produces_one_stop_event_without_retrying() {
         let (handle, probe) = super::super::core::test_support::endpoint();
-        probe.fail(io::Error::new(io::ErrorKind::BrokenPipe, "queue closed"));
+        drop(probe);
         let mut connection = connection::EndpointConnection::new(handle);
         let mut state = ClientState::test_new();
         let outcome = state.shell.handle_raw_events(vec![
@@ -191,14 +191,11 @@ mod tests {
             "a send failure must follow the normal lifecycle transition"
         );
         assert!(!connection.is_connected());
-        assert!(
-            probe.drain().is_empty(),
-            "failed input must not be queued or replayed"
-        );
-        let failure = connection.take_failure().unwrap();
-        assert_eq!(failure.kind(), io::ErrorKind::BrokenPipe);
-        assert_eq!(failure.to_string(), "queue closed");
-        assert!(connection.take_failure().is_none());
+        let Some(ClientLoopEvent::CoreStopped(Err(error))) = connection.take_send_failure() else {
+            panic!("expected a send failure");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::ConnectionAborted);
+        assert!(connection.take_send_failure().is_none());
     }
 
     #[test]

@@ -1,7 +1,6 @@
 //! Core-only client: the UI loop owns host-terminal I/O and presentation, while
 //! one adapter worker projects the selected Core into the original shell UI.
-//! Sending to the worker and consuming connection failures share one fenced
-//! connection; dropping it disconnects the relay, never Core or its PTYs.
+//! Dropping the connection disconnects the relay, never Core or its PTYs.
 
 mod clipboard_forwarding;
 pub(crate) mod connection;
@@ -280,19 +279,22 @@ async fn run_client_loop(
             let cleanup = shell.take_pending_graphics_cleanup();
             state.present_graphics(&cleanup);
         }
-        // Idle sessions wake once a second to reap detached children and
-        // service endpoint health and expiring UI state.
-        const HOUSEKEEPING_TICK: Duration = Duration::from_secs(1);
-        let timer_delay = state
-            .shell
-            .timer_delay(std::time::Instant::now())
-            .unwrap_or(HOUSEKEEPING_TICK);
-        let timer_deadline = client_timer.deadline(std::time::Instant::now(), timer_delay);
-        let event = tokio::select! {
-            biased;
-            _ = termination.recv() => break,
-            _ = tokio::time::sleep_until(timer_deadline.into()) => ClientLoopEvent::Timer,
-            ev = event_rx.recv() => ev.unwrap_or(ClientLoopEvent::Timer),
+        let event = if let Some(event) = connection.take_send_failure() {
+            event
+        } else {
+            // Idle sessions wake to reap detached children and expire UI state.
+            const HOUSEKEEPING_TICK: Duration = Duration::from_secs(1);
+            let timer_delay = state
+                .shell
+                .timer_delay(std::time::Instant::now())
+                .unwrap_or(HOUSEKEEPING_TICK);
+            let timer_deadline = client_timer.deadline(std::time::Instant::now(), timer_delay);
+            tokio::select! {
+                biased;
+                _ = termination.recv() => break,
+                _ = tokio::time::sleep_until(timer_deadline.into()) => ClientLoopEvent::Timer,
+                ev = event_rx.recv() => ev.unwrap_or(ClientLoopEvent::Timer),
+            }
         };
         let now = std::time::Instant::now();
 
@@ -509,16 +511,11 @@ async fn run_client_loop(
                     }
                 }
             }
-            ClientLoopEvent::CoreDetached => {
-                if connection.accept_detach() {
-                    return Ok(());
-                }
-            }
-            ClientLoopEvent::CoreFailed => {
-                connection.fail(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "connection was lost",
-                ));
+            ClientLoopEvent::CoreStopped(result) => {
+                return result.map_err(|error| {
+                    warn!(%error, "Core endpoint transport failed");
+                    ClientError::ConnectionLost(error)
+                });
             }
             ClientLoopEvent::Timer => {
                 client_timer.fired();
@@ -526,10 +523,6 @@ async fn run_client_loop(
                 state
                     .detached_process_children
                     .retain_mut(|child| child.try_wait().ok().flatten().is_none());
-                if let Some(error) = connection.take_failure() {
-                    warn!(endpoint = "local", %error, "endpoint transport failed");
-                    return Err(ClientError::ConnectionLost(error));
-                }
                 {
                     let expired_endpoint = endpoint_commands.expire(now);
                     let (effects, outcome, frame) = {

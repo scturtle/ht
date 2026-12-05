@@ -341,7 +341,6 @@ pub(super) fn start(
     let wake = endpoint.wake.clone();
     let queued = endpoint.queued.clone();
     let stopped = endpoint.stopped.clone();
-    let error = endpoint.error.clone();
     let events = events.clone();
     std::thread::Builder::new()
         .name("core-endpoint".into())
@@ -365,20 +364,7 @@ pub(super) fn start(
                     }
                 }
             };
-            let event = match result {
-                Ok(()) => ClientLoopEvent::CoreDetached,
-                Err(failed) => {
-                    tracing::warn!(error = %failed, "Core endpoint failed");
-                    if let Ok(mut slot) = error.lock() {
-                        *slot = Some(failed);
-                    }
-                    ClientLoopEvent::CoreFailed
-                }
-            };
-            // Close input before publishing the outcome: late input must not enter a
-            // stopped worker, and a clean detach must not look like a transport failure.
-            stopped.store(true, Ordering::Release);
-            let _ = events.blocking_send(event);
+            endpoint::finish_worker(&stopped, &events, result);
             // Dropping only the relay leaves Core's holders and programs alive.
         })?;
     Ok(endpoint)

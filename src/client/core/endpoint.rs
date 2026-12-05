@@ -1,6 +1,7 @@
 //! Typed, bounded input queue between the UI and the Core adapter worker.
 use super::wake;
 use super::CoreCommand;
+use crate::client::events::ClientLoopEvent;
 use std::{
     io,
     sync::{
@@ -26,7 +27,6 @@ pub(in crate::client) struct EndpointHandle {
     pending: Option<Arc<Mutex<InputBatch>>>,
     pub(super) queued: Arc<AtomicUsize>,
     pub(super) stopped: Arc<AtomicBool>,
-    pub(super) error: Arc<Mutex<Option<io::Error>>>,
 }
 impl EndpointHandle {
     pub(super) fn channel(wake: Arc<wake::Wake>) -> (Self, mpsc::Receiver<WorkerCommand>) {
@@ -38,24 +38,30 @@ impl EndpointHandle {
                 pending: None,
                 queued: Arc::new(AtomicUsize::new(0)),
                 stopped: Arc::new(AtomicBool::new(false)),
-                error: Arc::new(Mutex::new(None)),
             },
             receiver,
         )
     }
 
-    /// `false` means a cleanly stopped worker no longer accepts input. The UI
-    /// learns about the detach separately; late input is not a transport failure.
+    /// Once the worker stops, its exit event carries the outcome. Late input
+    /// is ignored, even if it raced with the worker closing the input queue.
     pub(in crate::client) fn send(&mut self, message: CoreCommand) -> io::Result<bool> {
         if self.stopped.load(Ordering::Acquire) {
-            if self.error.lock().is_ok_and(|error| error.is_none()) {
-                return Ok(false);
-            }
-            return Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "Core endpoint stopped",
-            ));
+            return Ok(false);
         }
+        match self.enqueue(message) {
+            Ok(()) => Ok(true),
+            Err(error) => {
+                if self.stop() {
+                    Err(error)
+                } else {
+                    Ok(false)
+                }
+            }
+        }
+    }
+
+    fn enqueue(&mut self, message: CoreCommand) -> io::Result<()> {
         let bytes = message.queue_cost();
         if bytes > 1024 * 1024 {
             return Err(io::Error::other("Core input exceeds 1 MiB"));
@@ -74,7 +80,7 @@ impl EndpointHandle {
                 batch.bytes += bytes;
                 drop(batch);
                 self.wake.notify();
-                return Ok(true);
+                return Ok(());
             }
         }
         let batch = Arc::new(Mutex::new(InputBatch {
@@ -94,11 +100,15 @@ impl EndpointHandle {
         }
         self.pending = Some(batch);
         self.wake.notify();
-        Ok(true)
+        Ok(())
     }
-    pub(in crate::client) fn disconnect(&mut self) {
-        self.stopped.store(true, Ordering::Release);
+
+    fn stop(&self) -> bool {
+        if self.stopped.swap(true, Ordering::AcqRel) {
+            return false;
+        }
         self.wake.notify();
+        true
     }
     /// Give the worker a bounded chance to save presentation preferences after
     /// consuming prior input. The handle's drop disconnects only the relay.
@@ -113,17 +123,26 @@ impl EndpointHandle {
             let _ = wait.recv_timeout(deadline.saturating_duration_since(Instant::now()));
         }
     }
-    pub(in crate::client) fn take_error(&mut self) -> Option<io::Error> {
-        self.error.lock().ok()?.take()
-    }
 }
 impl Drop for EndpointHandle {
     fn drop(&mut self) {
-        self.disconnect();
+        self.stop();
     }
 }
 
-/// Tests use the real queue and shared failure state, not a second endpoint implementation.
+/// Publish the worker outcome after its final output and before dropping the
+/// input receiver. If a UI send already failed, that failure owns the exit.
+pub(super) fn finish_worker(
+    stopped: &AtomicBool,
+    events: &tokio::sync::mpsc::Sender<ClientLoopEvent>,
+    result: io::Result<()>,
+) {
+    if !stopped.swap(true, Ordering::AcqRel) {
+        let _ = events.blocking_send(ClientLoopEvent::CoreStopped(result));
+    }
+}
+
+/// Tests use the real input queue and worker exit path.
 #[cfg(test)]
 pub(in crate::client) mod test_support {
     use super::*;
@@ -132,7 +151,6 @@ pub(in crate::client) mod test_support {
         receiver: mpsc::Receiver<WorkerCommand>,
         queued: Arc<AtomicUsize>,
         stopped: Arc<AtomicBool>,
-        error: Arc<Mutex<Option<io::Error>>>,
     }
 
     pub(in crate::client) fn endpoint() -> (EndpointHandle, EndpointProbe) {
@@ -141,7 +159,6 @@ pub(in crate::client) mod test_support {
             receiver,
             queued: endpoint.queued.clone(),
             stopped: endpoint.stopped.clone(),
-            error: endpoint.error.clone(),
         };
         (endpoint, probe)
     }
@@ -162,9 +179,12 @@ pub(in crate::client) mod test_support {
             messages
         }
 
-        pub(in crate::client) fn fail(&self, error: io::Error) {
-            *self.error.lock().unwrap() = Some(error);
-            self.stopped.store(true, Ordering::Release);
+        pub(in crate::client) fn finish(
+            &self,
+            events: &tokio::sync::mpsc::Sender<ClientLoopEvent>,
+            result: io::Result<()>,
+        ) {
+            finish_worker(&self.stopped, events, result);
         }
 
         pub(in crate::client) fn is_stopped(&self) -> bool {
