@@ -86,17 +86,9 @@ bench-render-scale:
 bench-render-stages:
     cargo test --release --locked --target {{musl_target}} --bin ht render_stage_profile -- --ignored --nocapture --test-threads=1
 
-# Profile terminal target name resolution at increasing pane counts.
-bench-terminal-targets:
-    cargo test --release --locked --target {{musl_target}} --bin ht terminal_target_lookup_profile -- --ignored --nocapture --test-threads=1
-
 # Profile full and retained text, static-image, and unchanged-image updates.
 bench-retained-graphics:
     cargo test --release --locked --target {{musl_target}} --bin ht render_scale_profile_retained_graphics -- --ignored --nocapture --test-threads=1
-
-# Profile first-batch latency and aggregate drain cost for external API bursts.
-bench-api-fairness:
-    cargo test --release --locked --target {{musl_target}} --bin ht external_api_burst_profile -- --ignored --nocapture --test-threads=1
 
 # Print default config
 default-config:

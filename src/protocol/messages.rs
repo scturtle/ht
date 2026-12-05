@@ -3,8 +3,6 @@
 
 use std::collections::HashMap;
 
-use serde::{Deserialize, Serialize};
-
 // ---------------------------------------------------------------------------
 // Protocol constants
 // ---------------------------------------------------------------------------
@@ -20,20 +18,20 @@ pub const MAX_GRAPHICS_FRAME_SIZE: usize = 32 * 1024 * 1024;
 // ---------------------------------------------------------------------------
 
 /// Size of the pane surface requested by a client-owned shell.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClientSurfaceSize {
     pub cols: u16,
     pub rows: u16,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClientKeyKind {
     Press,
     Repeat,
     Release,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ClientKeyCode {
     Backspace,
     Enter,
@@ -55,14 +53,14 @@ pub enum ClientKeyCode {
     Null,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ClientMouseButton {
     Left,
     Right,
     Middle,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClientMouseKind {
     Down(ClientMouseButton),
     Up(ClientMouseButton),
@@ -74,7 +72,7 @@ pub enum ClientMouseKind {
     ScrollRight,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClientMousePosition {
     Cell {
         column: u16,
@@ -88,7 +86,7 @@ pub enum ClientMousePosition {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClientMouseGeometry {
     pub cols: u16,
     pub rows: u16,
@@ -100,7 +98,7 @@ pub struct ClientMouseGeometry {
 ///
 /// Keys are semantic rather than outer-terminal VT bytes so the target pane can
 /// encode them for the child application's negotiated keyboard protocol.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientPaneInputEvent {
     Key {
         code: ClientKeyCode,
@@ -249,7 +247,7 @@ impl ClientPaneInputEvent {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClientHostColor {
     pub r: u8,
     pub g: u8,
@@ -276,13 +274,13 @@ impl From<ClientHostColor> for crate::terminal::RgbColor {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClientHostDefaultColorKind {
     Foreground,
     Background,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientHostThemeUpdate {
     DefaultColor {
         kind: ClientHostDefaultColorKind,
@@ -295,9 +293,8 @@ pub enum ClientHostThemeUpdate {
 // Server → Client messages
 // ---------------------------------------------------------------------------
 
-/// A single cell in a rendered frame, serialized independently from ratatui's
-/// `Cell` type to keep the wire protocol stable.
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// A single rendered cell in the client's frame representation.
+#[derive(Debug, PartialEq, Eq)]
 pub struct CellData {
     /// Grapheme cluster displayed in this cell (usually 1–2 chars).
     pub symbol: String,
@@ -349,7 +346,7 @@ impl CellData {
 pub type CursorShapeParam = u8;
 
 /// Cursor position within a rendered frame.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CursorState {
     /// Column offset (0-based) of the cursor.
     pub x: u16,
@@ -358,12 +355,11 @@ pub struct CursorState {
     /// Whether the cursor is visible.
     pub visible: bool,
     /// Cursor shape as a DECSCUSR parameter.
-    #[serde(default)]
     pub shape: CursorShapeParam,
 }
 
 /// A rendered frame to be displayed by the client.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrameData {
     /// Cells in row-major order. Length must equal `width * height`.
     pub cells: Vec<CellData>,
@@ -382,9 +378,7 @@ pub struct FrameData {
 impl FrameData {
     /// Creates a `FrameData` from a ratatui `Buffer` and optional cursor.
     ///
-    /// This converts ratatui's internal cell representation into the
-    /// wire-protocol cell format. The conversion is lossless for all
-    /// commonly used cell attributes.
+    /// The conversion preserves commonly used cell attributes.
     #[cfg(test)]
     pub fn from_ratatui_buffer(
         buffer: &ratatui::buffer::Buffer,
@@ -557,7 +551,7 @@ pub struct ClientShellAgent {
 }
 
 /// Origin-relative geometry for one pane in a rendered pane surface.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaneSurfacePane {
     pub pane_id: String,
     pub content_revision: u64,
@@ -573,15 +567,15 @@ pub struct PaneSurfacePane {
     pub pixel_height: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PaneSurfaceScrollMetrics {
     pub offset_from_bottom: u64,
     pub max_offset_from_bottom: u64,
     pub viewport_rows: u64,
 }
 
-/// Wire-safe rectangle relative to a pane surface.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Rectangle relative to a pane surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SurfaceRect {
     pub x: u16,
     pub y: u16,
@@ -600,20 +594,20 @@ impl From<ratatui::layout::Rect> for SurfaceRect {
     }
 }
 
-#[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Hash, PartialEq, Eq)]
 pub struct SurfaceGraphicsSource {
     pub pane_id: String,
     pub image_id: u32,
 }
 
-#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub enum SurfaceGraphicsFormat {
     Rgb,
     Rgba,
     Png,
 }
 
-#[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Hash, PartialEq, Eq)]
 pub struct SurfaceGraphicsAssetKey {
     pub source: SurfaceGraphicsSource,
     pub image_width: u32,
@@ -624,14 +618,14 @@ pub struct SurfaceGraphicsAssetKey {
 }
 
 /// Image bytes newly needed by this connection's complete desired scene.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SurfaceGraphicsAsset {
     pub key: SurfaceGraphicsAssetKey,
     pub data: Vec<u8>,
 }
 
 /// One already-clipped desired placement relative to its target surface.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SurfaceGraphicsPlacement {
     pub asset: SurfaceGraphicsAssetKey,
     pub logical_placement_id: u32,
@@ -651,7 +645,7 @@ pub struct SurfaceGraphicsPlacement {
 
 /// Complete desired placements plus only the image bytes not already sent for
 /// the current live scene on this connection.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SurfaceGraphicsScene {
     pub assets: Vec<SurfaceGraphicsAsset>,
     pub placements: Vec<SurfaceGraphicsPlacement>,
@@ -661,7 +655,7 @@ pub struct SurfaceGraphicsScene {
 }
 
 /// One server-rendered active-tab surface without sidebar, tab bar, or overlays.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaneSurfaceFrame {
     /// Endpoint process identity that produced this surface.
     pub boot_id: String,
@@ -678,7 +672,7 @@ pub struct PaneSurfaceFrame {
 // Color / Modifier conversion helpers
 // ---------------------------------------------------------------------------
 
-/// Converts a ratatui `Color` to a packed u32 for wire transport.
+/// Converts a ratatui `Color` to the frame's packed color representation.
 ///
 /// Encoding:
 /// - Named colors (Reset, Black, …, White) → `0x00_00_00_XX` where XX is 0..=16
@@ -747,7 +741,7 @@ fn u32_to_color(val: u32) -> ratatui::style::Color {
 const UNDERLINE_STYLE_SHIFT: u16 = 12;
 const UNDERLINE_STYLE_MASK: u16 = 0xF000;
 
-/// Converts a ratatui `Modifier` bitmask to a u16 for wire transport.
+/// Converts a ratatui `Modifier` bitmask to the frame representation.
 pub(crate) fn modifier_to_u16(modifier: ratatui::style::Modifier) -> u16 {
     modifier.bits()
 }
