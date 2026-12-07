@@ -314,19 +314,10 @@ async fn run_client_loop(
                         false,
                     );
                 }
-                let (outcome, frame) = {
-                    let shell = &mut state.shell;
-                    let outcome = shell.handle_raw_events(events);
-                    let frame = outcome
-                        .repaint
-                        .then(|| shell.compose(state.reported_size.0, state.reported_size.1))
-                        .flatten();
-                    (outcome, frame)
-                };
+                let outcome = state.shell.handle_raw_events(events);
                 if finish_client_shell_input(
                     &mut state,
                     outcome,
-                    frame,
                     &mut connection,
                     &mut endpoint_commands,
                 )? {
@@ -334,19 +325,10 @@ async fn run_client_loop(
                 }
             }
             ClientLoopEvent::PixelMouse(data, geometry) => {
-                let (outcome, frame) = {
-                    let shell = &mut state.shell;
-                    let outcome = shell.handle_pixel_mouse(&data, geometry);
-                    let frame = outcome
-                        .repaint
-                        .then(|| shell.compose(state.reported_size.0, state.reported_size.1))
-                        .flatten();
-                    (outcome, frame)
-                };
+                let outcome = state.shell.handle_pixel_mouse(&data, geometry);
                 if finish_client_shell_input(
                     &mut state,
                     outcome,
-                    frame,
                     &mut connection,
                     &mut endpoint_commands,
                 )? {
@@ -519,39 +501,29 @@ async fn run_client_loop(
                 state
                     .detached_process_children
                     .retain_mut(|child| child.try_wait().ok().flatten().is_none());
-                {
-                    let expired_endpoint = endpoint_commands.expire(now);
-                    let (outcome, frame) = {
-                        let shell = &mut state.shell;
-                        let mut outcome = shell.tick_selection_autoscroll(now);
-                        if let Some(expired) = expired_endpoint {
-                            let (repaint, actions) = shell.handle_endpoint_result(
-                                &expired.boot_id,
-                                &expired.request_id,
-                                expired.result,
-                            );
-                            outcome.repaint |= repaint;
-                            outcome.actions.extend(actions);
-                        }
-                        outcome.repaint |= shell.tick_endpoint_notice(now)
-                            | shell.tick_copy_feedback(now)
-                            | shell.tick_workspace_highlight(now)
-                            | shell.tick_endpoint_error(now);
-                        let frame = outcome
-                            .repaint
-                            .then(|| shell.compose(state.reported_size.0, state.reported_size.1))
-                            .flatten();
-                        (outcome, frame)
-                    };
-                    if finish_client_shell_input(
-                        &mut state,
-                        outcome,
-                        frame,
-                        &mut connection,
-                        &mut endpoint_commands,
-                    )? {
-                        return Ok(());
-                    }
+                let expired_endpoint = endpoint_commands.expire(now);
+                let shell = &mut state.shell;
+                let mut outcome = shell.tick_selection_autoscroll(now);
+                if let Some(expired) = expired_endpoint {
+                    let (repaint, actions) = shell.handle_endpoint_result(
+                        &expired.boot_id,
+                        &expired.request_id,
+                        expired.result,
+                    );
+                    outcome.repaint |= repaint;
+                    outcome.actions.extend(actions);
+                }
+                outcome.repaint |= shell.tick_endpoint_notice(now)
+                    | shell.tick_copy_feedback(now)
+                    | shell.tick_workspace_highlight(now)
+                    | shell.tick_endpoint_error(now);
+                if finish_client_shell_input(
+                    &mut state,
+                    outcome,
+                    &mut connection,
+                    &mut endpoint_commands,
+                )? {
+                    return Ok(());
                 }
             }
         }

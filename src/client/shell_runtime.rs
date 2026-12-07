@@ -89,7 +89,6 @@ pub(super) fn install_client_shell_snapshot(
 pub(super) fn finish_client_shell_input(
     state: &mut ClientState,
     outcome: shell::ClientShellInput,
-    frame: Option<super::frame_output::ComposedFrame>,
     endpoints: &mut connection::EndpointConnection,
     commands: &mut endpoint_commands::EndpointCommands,
 ) -> Result<bool, ClientError> {
@@ -110,20 +109,13 @@ pub(super) fn finish_client_shell_input(
         query_host_terminal_theme(&state.host_color_replies_expected);
     }
     sync_client_shell_keyboard_report_all(state)?;
-    let repaint = dispatch_client_shell_actions(
+    let dispatch_repaint = dispatch_client_shell_actions(
         outcome.actions,
         commands,
         endpoints,
         &mut state.shell,
         &mut state.detached_process_children,
     );
-    let frame = if repaint {
-        state
-            .shell
-            .compose(state.reported_size.0, state.reported_size.1)
-    } else {
-        frame
-    };
     let ready = state.shell.has_snapshot();
     for request in outcome.requests {
         // Host observations are meaningful before the first snapshot or paint.
@@ -131,8 +123,13 @@ pub(super) fn finish_client_shell_input(
             endpoints.send(request);
         }
     }
-    if let Some(frame) = frame {
-        state.present_frame(frame);
+    if outcome.repaint || dispatch_repaint {
+        if let Some(frame) = state
+            .shell
+            .compose(state.reported_size.0, state.reported_size.1)
+        {
+            state.present_frame(frame);
+        }
     }
     Ok(false)
 }
@@ -140,6 +137,32 @@ pub(super) fn finish_client_shell_input(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn input_repaint_is_presented_only_when_requested_and_still_attached() {
+        let (handle, _probe) = super::super::core::test_support::endpoint();
+        let mut connection = connection::EndpointConnection::new(handle);
+        let mut commands = endpoint_commands::EndpointCommands::default();
+        let mut state = ClientState::test_new();
+        for (detach, repaint, should_present) in [
+            (false, false, false),
+            (false, true, true),
+            (true, true, false),
+        ] {
+            state.request_repaint(); // Cleared only when a frame is presented successfully.
+            let outcome = shell::ClientShellInput {
+                detach,
+                repaint,
+                ..Default::default()
+            };
+            assert_eq!(
+                finish_client_shell_input(&mut state, outcome, &mut connection, &mut commands)
+                    .unwrap(),
+                detach
+            );
+            assert_eq!(!state.repaint_pending, should_present);
+        }
+    }
 
     #[test]
     fn failed_ui_send_produces_one_stop_event_without_retrying() {
@@ -163,7 +186,6 @@ mod tests {
                 finish_client_shell_input(
                     &mut state,
                     outcome,
-                    None,
                     &mut connection,
                     &mut endpoint_commands::EndpointCommands::default(),
                 ),
@@ -196,14 +218,8 @@ mod tests {
             },
         ]);
         let mut endpoint_commands = endpoint_commands::EndpointCommands::default();
-        finish_client_shell_input(
-            &mut state,
-            outcome,
-            None,
-            &mut endpoints,
-            &mut endpoint_commands,
-        )
-        .unwrap();
+        finish_client_shell_input(&mut state, outcome, &mut endpoints, &mut endpoint_commands)
+            .unwrap();
 
         assert_eq!(
             probe.drain(),
@@ -225,14 +241,8 @@ mod tests {
                 color: crate::terminal::RgbColor { r: 4, g: 5, b: 6 },
             },
         ]);
-        finish_client_shell_input(
-            &mut state,
-            outcome,
-            None,
-            &mut endpoints,
-            &mut endpoint_commands,
-        )
-        .unwrap();
+        finish_client_shell_input(&mut state, outcome, &mut endpoints, &mut endpoint_commands)
+            .unwrap();
         assert_eq!(
             probe.drain().len(),
             1,
