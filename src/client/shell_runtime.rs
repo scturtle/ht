@@ -73,37 +73,18 @@ pub(super) fn sync_client_shell_keyboard_report_all(
 pub(super) fn install_client_shell_snapshot(
     state: &mut ClientState,
     snapshot: Box<crate::protocol::ClientShellSnapshot>,
-    endpoints: &mut connection::EndpointConnection,
-) -> Result<(), ClientError> {
-    if !endpoints.is_connected() {
-        return Ok(());
-    }
+) {
     let shell = &mut state.shell;
-    let previous = shell.surface_size(state.reported_size.0, state.reported_size.1);
     let epoch_changed = shell.set_snapshot(snapshot);
     let cleanup = shell.take_pending_graphics_cleanup();
-    let next = shell.surface_size(state.reported_size.0, state.reported_size.1);
-    let resize = (previous != next).then(|| {
-        client_shell_resize_message(
-            shell,
-            state.reported_size.0,
-            state.reported_size.1,
-            state.reported_cell_size.0,
-            state.reported_cell_size.1,
-        )
-    });
     let frame = shell.compose(state.reported_size.0, state.reported_size.1);
     if epoch_changed {
         state.request_repaint();
     }
     state.present_graphics(&cleanup);
-    if let Some(resize) = resize {
-        endpoints.send(resize);
-    }
     if let Some(frame) = frame {
         state.present_frame(frame);
     }
-    Ok(())
 }
 pub(super) fn finish_client_shell_input(
     state: &mut ClientState,
@@ -143,10 +124,10 @@ pub(super) fn finish_client_shell_input(
     } else {
         frame
     };
-    let online = state.shell.endpoint_is_online();
+    let ready = state.shell.has_snapshot();
     for request in outcome.requests {
         // Host observations are meaningful before the first snapshot or paint.
-        if matches!(&request, CoreCommand::HostTheme { .. }) || online {
+        if matches!(&request, CoreCommand::HostTheme { .. }) || ready {
             endpoints.send(request);
         }
     }
@@ -203,7 +184,7 @@ mod tests {
         let (handle, probe) = super::super::core::test_support::endpoint();
         let mut endpoints = connection::EndpointConnection::new(handle);
         let mut state = ClientState::test_new();
-        assert!(!state.shell.endpoint_is_online());
+        assert!(!state.shell.has_snapshot());
         let outcome = state.shell.handle_raw_events(vec![
             crate::raw_input::RawInputEvent::HostDefaultColor {
                 kind: crate::terminal::DefaultColorKind::Background,

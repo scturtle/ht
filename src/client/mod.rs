@@ -2,7 +2,6 @@
 //! one adapter worker projects the selected Core into the original shell UI.
 //! Dropping the connection disconnects the relay, never Core or its PTYs.
 
-mod clipboard_forwarding;
 pub(crate) mod connection;
 mod core;
 mod endpoint_commands;
@@ -22,7 +21,6 @@ mod shell_runtime;
 mod state;
 mod timer;
 
-use clipboard_forwarding::forward_clipboard;
 use events::{ClientLoopEvent, CoreCommand, CoreEvent};
 use loop_config::ClientLoopConfig;
 use shell_runtime::*;
@@ -416,7 +414,7 @@ async fn run_client_loop(
                         for id in endpoint_commands.observe_snapshot(&snapshot.boot_id) {
                             state.shell.cancel_endpoint_request(&id);
                         }
-                        install_client_shell_snapshot(&mut state, snapshot, &mut connection)?;
+                        install_client_shell_snapshot(&mut state, snapshot);
                     }
                     CoreEvent::PaneSurface(surface) => {
                         let composed = {
@@ -469,8 +467,8 @@ async fn run_client_loop(
                             }
                         }
                     }
-                    CoreEvent::Clipboard { data } => {
-                        if forward_clipboard(&data) {
+                    CoreEvent::Clipboard { bytes } => {
+                        if crate::selection::write_osc52_bytes(&bytes) {
                             let (width, height) = state.reported_size;
                             let frame = state
                                 .shell

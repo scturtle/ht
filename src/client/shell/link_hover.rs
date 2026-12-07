@@ -57,7 +57,6 @@ impl ClientShellState {
             || self.outer_focused == Some(false)
             || self.chrome_drag.is_some()
             || self.pane_mouse_gesture.is_some()
-            || !self.endpoint_is_online()
         {
             return None;
         }

@@ -443,7 +443,7 @@ fn double_click_drag_invalidates_cached_boundaries_outside_selected_cells() {
 }
 
 #[test]
-fn reconnect_word_selection_tracks_content_changes() {
+fn same_boot_word_selection_tracks_content_changes() {
     for content_changed in [false, true] {
         let mut state = word_drag_state();
         let initial = start_word_drag(&mut state);
@@ -454,7 +454,6 @@ fn reconnect_word_selection_tracks_content_changes() {
             next_surface.frame.cells[14].symbol = " ".into();
         }
         let snapshot = state.endpoint.snapshot.as_ref().unwrap().clone();
-        state.mark_endpoint_disconnected();
         state.set_snapshot(snapshot);
         state.set_pane_surface(next_surface);
 

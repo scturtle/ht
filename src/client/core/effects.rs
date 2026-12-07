@@ -1,18 +1,12 @@
 //! Live terminal effects, separate from presentation invalidation and human input.
 use super::CoreEvent;
-use crate::pane::ProcessBytesResult;
-use base64::Engine as _;
 
-pub(super) fn append(result: &ProcessBytesResult, messages: &mut Vec<CoreEvent>) {
-    if result.terminal_bells > 0 {
-        messages.push(CoreEvent::TerminalBell {
-            count: result.terminal_bells,
-        });
+pub(super) fn append(bells: u16, clipboard_writes: Vec<Vec<u8>>, messages: &mut Vec<CoreEvent>) {
+    if bells > 0 {
+        messages.push(CoreEvent::TerminalBell { count: bells });
     }
-    for bytes in &result.clipboard_writes {
-        messages.push(CoreEvent::Clipboard {
-            data: base64::engine::general_purpose::STANDARD.encode(bytes),
-        });
+    for bytes in clipboard_writes {
+        messages.push(CoreEvent::Clipboard { bytes });
     }
 }
 #[cfg(test)]
@@ -32,9 +26,13 @@ mod tests {
         assert_eq!(result.clipboard_writes, vec![b"clipboard".to_vec()]);
         assert!(!result.terminal_responses.is_empty());
         let mut messages = vec![];
-        append(&result, &mut messages);
+        append(
+            result.terminal_bells,
+            result.clipboard_writes,
+            &mut messages,
+        );
         assert!(matches!(messages[0], CoreEvent::TerminalBell { count: 1 }));
-        assert!(matches!(&messages[1],CoreEvent::Clipboard{data} if data=="Y2xpcGJvYXJk"));
+        assert!(matches!(&messages[1],CoreEvent::Clipboard { bytes } if bytes == b"clipboard"));
         view.visible = true;
         let done = view.process_output(PaneId::from_raw(1), b"\x1b[?2026l");
         assert!(done.request_render);

@@ -225,15 +225,11 @@ impl ClientShellState {
         if changes_focus {
             outcome.repaint |= self.pending_workspace_highlight.take().is_some();
         }
-        if !self.endpoint_is_online() {
-            let label = self.endpoint_label().to_owned();
-            outcome.repaint |= self.receive_endpoint_unavailable(format!("{label} is not ready"));
-            return false;
-        }
-        let method_name = method.name().to_owned();
         let Some(snapshot) = self.endpoint.snapshot.as_deref() else {
+            outcome.repaint |= self.receive_endpoint_unavailable("Local is not ready".into());
             return false;
         };
+        let method_name = method.name().to_owned();
         let request_id = self.next_request_id;
         self.next_request_id = self.next_request_id.saturating_add(1);
         let request_id = format!("client-shell:{request_id}");

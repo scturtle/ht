@@ -37,7 +37,6 @@ fn snapshot_install_preserves_the_incoming_allocation_for_presentation() {
         std::ptr::eq(state.endpoint.snapshot.as_deref().unwrap(), allocation),
         "receiving a snapshot must move, not clone, its UI data"
     );
-    assert!(state.endpoint_is_online());
     assert!(
         state.compose(100, 28).is_some(),
         "startup chrome remains available before a surface"

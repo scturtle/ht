@@ -59,9 +59,8 @@ impl ClientShellState {
         let Some(notification) = self.visible_notification.as_ref() else {
             return;
         };
-        if notification.event.pane_id.is_some() && !self.endpoint_is_online() {
-            let label = self.endpoint_label().to_owned();
-            self.receive_endpoint_unavailable(format!("{label} is unavailable"));
+        if notification.event.pane_id.is_some() && self.endpoint.snapshot.is_none() {
+            self.receive_endpoint_unavailable("Local is unavailable".into());
             outcome.repaint = true;
             return;
         }

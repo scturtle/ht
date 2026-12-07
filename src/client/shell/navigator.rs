@@ -5,7 +5,6 @@ use super::*;
 pub(super) fn navigator_rows(endpoint: &ClientShellEndpoint) -> Vec<ClientNavigatorRow> {
     let mut rows = Vec::new();
 
-    let stale = endpoint.status != ClientEndpointStatus::Online;
     if let Some(snapshot) = endpoint.snapshot.as_deref() {
         let agents = snapshot
             .agents
@@ -35,7 +34,6 @@ pub(super) fn navigator_rows(endpoint: &ClientShellEndpoint) -> Vec<ClientNaviga
                 detail: workspace.new_workspace_cwd.clone(),
                 agent: None,
                 status: None,
-                stale,
                 current: false,
                 active_tab: false,
                 target: ClientNavigatorTarget::Workspace {
@@ -88,7 +86,6 @@ pub(super) fn navigator_rows(endpoint: &ClientShellEndpoint) -> Vec<ClientNaviga
                         detail: format!("{} / {} / {}", workspace.label, tab.label, pane.pane_id),
                         agent: agent_kind.map(str::to_owned),
                         status: agent.map(|agent| agent.agent_status),
-                        stale,
                         current: snapshot.focused_pane_id.as_deref() == Some(&pane.pane_id),
                         active_tab: tab.focused,
                         target: ClientNavigatorTarget::Pane {

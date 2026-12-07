@@ -181,41 +181,6 @@ fn navigator_ignores_retired_search_filter_and_text_input_without_pty_delivery()
 }
 
 #[test]
-fn disconnected_navigator_keeps_cached_rows_without_focus_requests() {
-    for workspace in [false, true] {
-        let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
-        state.set_snapshot(Box::new(agents()));
-        state.mark_endpoint_disconnected();
-        state.open_navigator_overlay();
-        let Some(ClientShellOverlay::Navigator(navigator)) = state.overlay.as_mut() else {
-            panic!("navigator");
-        };
-        let rows = super::super::navigator::navigator_rows(&state.endpoint);
-        assert_eq!(rows.len(), 4);
-        assert!(rows.iter().all(|row| row.stale));
-        navigator.selected = Some(if workspace {
-            ClientNavigatorTarget::Workspace {
-                workspace_id: "ws_1".into(),
-            }
-        } else {
-            ClientNavigatorTarget::Pane {
-                pane_id: "pane_2".into(),
-            }
-        });
-        let mut outcome = ClientShellInput::default();
-        state.accept_navigator_selection(&mut outcome);
-        assert!(outcome.actions.is_empty() && outcome.requests.is_empty());
-        assert!(outcome.repaint);
-        assert!(matches!(
-            state.overlay,
-            Some(ClientShellOverlay::Navigator(_))
-        ));
-        assert!(state.visible_endpoint_notice.is_some());
-        assert_eq!(state.focused_pane_id().as_deref(), Some("pane_1"));
-    }
-}
-
-#[test]
 fn online_navigator_enqueues_focus_and_closes() {
     for workspace in [false, true] {
         let mut state = state_with_snapshot(snapshot());
@@ -253,68 +218,47 @@ fn online_navigator_enqueues_focus_and_closes() {
 
 #[test]
 fn mobile_focus_uses_common_admission_for_workspace_and_tab() {
-    for disconnected in [false, true] {
-        for workspace in [true, false] {
-            let mut state =
-                ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
-            state.set_snapshot(Box::new(agents()));
-            state.set_pane_surface(surface());
-            if disconnected {
-                state.mark_endpoint_disconnected();
-            }
-            state.mode = ClientShellMode::Navigate;
-            state.navigate_workspace_id = state.focused_navigation_target();
-            let frame = state.compose(44, 20).unwrap();
-            if disconnected {
-                assert!(frame_rows(&frame)[1].contains("reconnecting"));
-            }
-            let rect = state
-                .hits
-                .mobile_targets
-                .iter()
-                .find_map(|(rect, target)| {
-                    matches!(
-                        (workspace, target),
-                        (true, ClientMobileTarget::Workspace { .. })
-                            | (false, ClientMobileTarget::Tab { .. })
-                    )
-                    .then_some(*rect)
-                })
-                .unwrap();
-            let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: rect.x,
-                row: rect.y,
-                modifiers: KeyModifiers::empty(),
-            })]);
-            assert!(outcome.requests.is_empty());
-            if disconnected {
-                assert!(outcome.actions.is_empty());
-                assert!(state.pending_requests.is_empty());
+    for workspace in [true, false] {
+        let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+        state.set_snapshot(Box::new(agents()));
+        state.set_pane_surface(surface());
+        state.mode = ClientShellMode::Navigate;
+        state.navigate_workspace_id = state.focused_navigation_target();
+        state.compose(44, 20).unwrap();
+        let rect = state
+            .hits
+            .mobile_targets
+            .iter()
+            .find_map(|(rect, target)| {
+                matches!(
+                    (workspace, target),
+                    (true, ClientMobileTarget::Workspace { .. })
+                        | (false, ClientMobileTarget::Tab { .. })
+                )
+                .then_some(*rect)
+            })
+            .unwrap();
+        let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: rect.x,
+            row: rect.y,
+            modifiers: KeyModifiers::empty(),
+        })]);
+        assert!(outcome.requests.is_empty());
+        let [ClientShellAction::Endpoint { request, .. }] = &outcome.actions[..] else {
+            panic!("mobile focus request");
+        };
+        assert_eq!(
+            request.action.name(),
+            if workspace {
+                "workspace.focus"
             } else {
-                let [ClientShellAction::Endpoint { request, .. }] = &outcome.actions[..] else {
-                    panic!("mobile focus request");
-                };
-                assert_eq!(
-                    request.action.name(),
-                    if workspace {
-                        "workspace.focus"
-                    } else {
-                        "tab.focus"
-                    }
-                );
-                assert!(state.pending_requests.contains_key(&request.id));
+                "tab.focus"
             }
-            assert_eq!(
-                state.mode,
-                if disconnected {
-                    ClientShellMode::Navigate
-                } else {
-                    ClientShellMode::Terminal
-                }
-            );
-            assert_eq!(state.navigate_workspace_id.is_some(), disconnected);
-            assert_eq!(state.visible_endpoint_notice.is_some(), disconnected);
-        }
+        );
+        assert!(state.pending_requests.contains_key(&request.id));
+        assert_eq!(state.mode, ClientShellMode::Terminal);
+        assert!(state.navigate_workspace_id.is_none());
+        assert!(state.visible_endpoint_notice.is_none());
     }
 }

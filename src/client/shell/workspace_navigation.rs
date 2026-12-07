@@ -72,13 +72,12 @@ impl ClientShellState {
     }
 
     pub(super) fn navigation_target_valid(&self, target: &WorkspaceNavigationTarget) -> bool {
-        self.endpoint.status == ClientEndpointStatus::Online
-            && self.endpoint.snapshot.as_deref().is_some_and(|s| {
-                s.boot_id == target.boot_id
-                    && s.workspaces
-                        .iter()
-                        .any(|w| w.workspace_id == target.workspace_id)
-            })
+        self.endpoint.snapshot.as_deref().is_some_and(|s| {
+            s.boot_id == target.boot_id
+                && s.workspaces
+                    .iter()
+                    .any(|w| w.workspace_id == target.workspace_id)
+        })
     }
 
     pub(super) fn workspace_preview_action_blocked(&self) -> bool {
@@ -89,12 +88,7 @@ impl ClientShellState {
 
     pub(super) fn move_navigate_workspace(&mut self, delta: isize) {
         let mobile = self.mobile_layout_active();
-        let Some(snapshot) = self
-            .endpoint
-            .snapshot
-            .as_deref()
-            .filter(|_| self.endpoint.status == ClientEndpointStatus::Online)
-        else {
+        let Some(snapshot) = self.endpoint.snapshot.as_deref() else {
             return;
         };
         let workspaces = &snapshot.workspaces;

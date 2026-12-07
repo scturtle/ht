@@ -278,20 +278,15 @@ fn render_navigator_overlay(
         row_hits.push((rect, r.target.clone()));
         let is_pane = matches!(r.target, ClientNavigatorTarget::Pane { .. });
         let is_selected = ix == selected;
-        let accent_selection = is_selected && !r.stale;
-        let bg = if accent_selection {
+        let bg = if is_selected {
             p.accent
-        } else if is_selected {
-            p.surface0
         } else if r.active_tab {
             p.active_row_bg
         } else {
             p.panel_bg
         };
         let st = Style::default().bg(bg);
-        let st = if r.stale {
-            st.fg(p.overlay0).add_modifier(Modifier::DIM)
-        } else if accent_selection {
+        let st = if is_selected {
             st.fg(panel_contrast_fg(p))
         } else {
             st.fg(p.text)
@@ -346,15 +341,11 @@ fn render_navigator_overlay(
                 rect.y,
                 rect.right().saturating_sub(connector_x).min(2),
                 connector,
-                if r.stale || is_selected {
-                    st
-                } else {
-                    st.fg(p.overlay0)
-                },
+                if is_selected { st } else { st.fg(p.overlay0) },
             );
         }
         if let Some(status) = status {
-            let status_style = if r.stale || accent_selection {
+            let status_style = if is_selected {
                 st
             } else {
                 st.fg(status_color(status, p))
@@ -372,11 +363,7 @@ fn render_navigator_overlay(
             );
         }
         if is_pane {
-            let meta_style = if r.stale || is_selected {
-                st
-            } else {
-                st.fg(p.overlay0)
-            };
+            let meta_style = if is_selected { st } else { st.fg(p.overlay0) };
             if columns > 0 {
                 put_text(
                     b,

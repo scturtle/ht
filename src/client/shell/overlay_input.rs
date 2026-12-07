@@ -81,9 +81,6 @@ impl ClientShellState {
         let Some(target) = target else {
             return;
         };
-        // Offline connections keep the chooser open. Capability refusals keep
-        // the existing dismissal policy, but admission never enqueues them.
-        let online = self.endpoint_is_online();
         let method = match target {
             ClientNavigatorTarget::Workspace { workspace_id } => {
                 crate::actions::Action::WorkspaceFocus(crate::actions::WorkspaceTarget {
@@ -95,9 +92,7 @@ impl ClientShellState {
             }
         };
         self.push_endpoint_method(method, outcome);
-        if online {
-            self.overlay = None;
-        }
+        self.overlay = None;
         outcome.repaint = true;
     }
 

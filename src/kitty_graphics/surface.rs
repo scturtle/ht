@@ -514,6 +514,7 @@ impl ClientState {
         host_image_id(&self.scope, key)
     }
 
+    #[cfg(test)]
     pub(crate) fn scope(&self) -> &str {
         &self.scope
     }

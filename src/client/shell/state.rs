@@ -195,7 +195,6 @@ pub(super) struct ClientNavigatorRow {
     pub(super) detail: String,
     pub(super) agent: Option<String>,
     pub(super) status: Option<crate::actions::AgentStatus>,
-    pub(super) stale: bool,
     pub(super) current: bool,
     pub(super) active_tab: bool,
     pub(super) target: ClientNavigatorTarget,
@@ -544,7 +543,7 @@ impl ClientShellState {
             last_composed_at: None,
             selection_repaint_deadline: None,
             hits: ShellHitMap::default(),
-            endpoint: local_endpoint(),
+            endpoint: ClientShellEndpoint::default(),
             mode: ClientShellMode::Terminal,
             navigate_workspace_id: None,
             pending_workspace_highlight: None,
@@ -650,7 +649,10 @@ impl ClientShellState {
         self.visible_endpoint_notice = None;
         self.endpoint_error = None;
         self.endpoint_error_deadline = None;
-        self.navigate_workspace_id = None;
+        // Keep an open preview bound to its original boot, never to a reused workspace ID.
+        if self.mode != ClientShellMode::Navigate {
+            self.navigate_workspace_id = None;
+        }
         self.pending_workspace_highlight = None;
         self.overlay = None;
         self.pane_mouse_gesture = None;
@@ -673,31 +675,12 @@ impl ClientShellState {
     }
 
     pub(super) fn apply_snapshot(&mut self, snapshot: Box<ClientShellSnapshot>) {
-        let graphics_scope = snapshot.boot_id.clone();
-        let endpoint_boot_changed =
-            self.endpoint.snapshot.is_some() && self.graphics.scope() != graphics_scope;
-        self.graphics.set_scope(&graphics_scope);
-        let boot_changed = endpoint_boot_changed
-            || self
-                .endpoint
-                .snapshot
-                .as_ref()
-                .is_some_and(|current| current.boot_id != snapshot.boot_id);
-        if boot_changed
-            || self
-                .pane_surface
-                .as_ref()
-                .is_none_or(|surface| surface.projection_revision != snapshot.revision)
+        if self
+            .pane_surface
+            .as_ref()
+            .is_none_or(|surface| surface.projection_revision != snapshot.revision)
         {
             self.hits = ShellHitMap::default();
-        }
-        if boot_changed {
-            // A reboot must not turn Enter on a stale preview into focus on a reused ID.
-            let preview = (self.mode == ClientShellMode::Navigate)
-                .then(|| self.navigate_workspace_id.take())
-                .flatten();
-            self.reset_endpoint_projection();
-            self.navigate_workspace_id = preview;
         }
         let tab_layout_changed = self.endpoint.snapshot.as_deref().is_none_or(|current| {
             current.tabs.len() != snapshot.tabs.len()

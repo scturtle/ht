@@ -8,15 +8,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ClientEndpointStatus {
-    /// No projection has arrived yet.
-    Connecting,
-    Online,
-    #[cfg(test)]
-    Reconnecting,
-}
-
 /// Owns the UI endpoint and revokes it on a send failure.
 pub(crate) struct EndpointConnection {
     endpoint: Option<EndpointHandle>,

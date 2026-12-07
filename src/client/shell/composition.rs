@@ -101,17 +101,20 @@ impl ClientShellState {
                         },
                     )
                 });
-        let message = self.endpoint_error.clone().unwrap_or_else(|| {
-            let status = self.endpoint_status();
-            let (_, label, _) = endpoint_status_presentation(status, &self.config.palette);
-            format!("{}: {label}. Waiting for Core.", self.endpoint_label())
-        });
+        let message =
+            self.endpoint_error
+                .as_deref()
+                .unwrap_or(if self.endpoint.snapshot.is_some() {
+                    "Local: online. Waiting for Core."
+                } else {
+                    "Local: connecting. Waiting for Core."
+                });
         render::put_text(
             &mut buffer,
             layout.pane_surface.x,
             layout.pane_surface.y,
             layout.pane_surface.width,
-            &message,
+            message,
             Style::default().fg(self.config.palette.overlay0),
         );
         let full_area = buffer.area;
@@ -371,10 +374,7 @@ impl ClientShellState {
         restore_mode_bar(&mut frame, mode_bar, mode_bar_cells.as_deref());
         self.hits.notification_toast = Rect::default();
         let has_config_diagnostic = self.config_diagnostic.is_some();
-        let active_lifecycle = (self.endpoint.status != ClientEndpointStatus::Online)
-            .then(|| (self.endpoint.label.clone(), self.endpoint.status));
         if has_config_diagnostic
-            || active_lifecycle.is_some()
             || self.visible_endpoint_notice.is_some()
             || self.visible_notification.is_some()
         {
@@ -394,24 +394,13 @@ impl ClientShellState {
                     |rect| occlusion.cover(rect),
                 );
             }
-            let lifecycle_offset = active_lifecycle.as_ref().map_or(0, |(label, status)| {
-                occlusion.cover(endpoint_notices::render_lifecycle_banner(
-                    &mut composed,
-                    Rect::new(0, 0, cols, rows),
-                    label,
-                    *status,
-                    u16::from(has_config_diagnostic) + layout.mobile_header.height,
-                    &self.config.palette,
-                ));
-                1
-            });
             if let Some(notice) = self.visible_endpoint_notice.as_ref() {
                 self.hits.notification_toast = if layout.mobile_header.is_empty() {
                     endpoint_notices::render_notice(
                         &mut composed,
                         Rect::new(0, 0, cols, rows),
                         notice,
-                        u16::from(has_config_diagnostic) + lifecycle_offset,
+                        u16::from(has_config_diagnostic),
                         &self.config.palette,
                     )
                 } else {
@@ -419,7 +408,7 @@ impl ClientShellState {
                         &mut composed,
                         Rect::new(0, 0, cols, rows),
                         notice,
-                        has_config_diagnostic || lifecycle_offset > 0,
+                        has_config_diagnostic,
                         &self.config.palette,
                     )
                 };
@@ -430,7 +419,7 @@ impl ClientShellState {
                         Rect::new(0, 0, cols, rows),
                         notification,
                         self.config.toast_position,
-                        u16::from(has_config_diagnostic) + lifecycle_offset,
+                        u16::from(has_config_diagnostic),
                         &self.config.palette,
                     )
                 } else {
@@ -438,7 +427,7 @@ impl ClientShellState {
                         &mut composed,
                         Rect::new(0, 0, cols, rows),
                         notification,
-                        has_config_diagnostic || lifecycle_offset > 0,
+                        has_config_diagnostic,
                         &self.config.palette,
                     )
                 };
@@ -487,22 +476,12 @@ impl ClientShellState {
                 &mut self.reveal_mobile_workspace,
                 &mut self.hits,
             );
-            if let Some((label, status)) = active_lifecycle.as_ref().filter(|_| rows > 1) {
-                let _ = endpoint_notices::render_lifecycle_banner(
-                    &mut composed,
-                    Rect::new(0, 0, cols, rows),
-                    label,
-                    *status,
-                    1,
-                    &self.config.palette,
-                );
-            }
             if let Some(notice) = self.visible_endpoint_notice.as_ref() {
                 self.hits.notification_toast = endpoint_notices::render_mobile_banner(
                     &mut composed,
                     Rect::new(0, 0, cols, rows),
                     notice,
-                    active_lifecycle.is_some(),
+                    false,
                     &self.config.palette,
                 );
             }
@@ -558,10 +537,6 @@ impl ClientShellState {
         }
         if let Some(ClientShellOverlay::Help(help)) = self.overlay.as_mut() {
             help.scroll = help.scroll.min(self.hits.help_max_scroll);
-        }
-        if self.endpoint_status() != ClientEndpointStatus::Online {
-            frame.cursor = None;
-            self.hits.panes.clear();
         }
         let graphics = self.compose_graphics(layout, &occlusion);
         Some(crate::client::frame_output::ComposedFrame { frame, graphics })

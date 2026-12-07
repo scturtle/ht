@@ -44,10 +44,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use unicode_width::UnicodeWidthStr;
 
-use super::{
-    connection::ClientEndpointStatus,
-    events::{CoreActionError, CoreCommand},
-};
+use super::events::{CoreActionError, CoreCommand};
 use crate::config::{Config, LiveKeybindConfig, TabBarPositionConfig};
 use crate::protocol::{
     ClientMousePosition, ClientPaneInputEvent, ClientShellSnapshot, ClientShellTab,

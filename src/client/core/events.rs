@@ -118,7 +118,11 @@ impl Session {
                 let outcome = view::apply_frame(view, id, frame.kind, &frame.payload, cells)?;
                 match outcome {
                     Some(view::FrameOutcome::Output(result)) => {
-                        super::super::effects::append(&result, &mut messages);
+                        super::super::effects::append(
+                            result.terminal_bells,
+                            result.clipboard_writes,
+                            &mut messages,
+                        );
                         for response in result.terminal_responses {
                             self.core.send(view.channel, 6, &response)?;
                         }

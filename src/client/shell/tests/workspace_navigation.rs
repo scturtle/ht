@@ -265,7 +265,7 @@ fn failed_local_navigation_releases_only_its_own_highlight() {
 
 #[test]
 fn pending_navigation_highlight_does_not_survive_identity_changes() {
-    for change in ["disconnect", "boot", "deleted"] {
+    for change in ["boot", "deleted"] {
         let mut state = local_navigation_state(false);
         let request_id = request_local_navigation(&mut state, 2);
         state.handle_endpoint_result(
@@ -276,11 +276,6 @@ fn pending_navigation_highlight_does_not_survive_identity_changes() {
         assert_local_highlight(&mut state, "ws_3");
         let mut snapshot = workspaces(3);
         match change {
-            "disconnect" => {
-                state.mark_endpoint_disconnected();
-                state.set_endpoint_status(ClientEndpointStatus::Online);
-                state.set_snapshot(Box::new(snapshot));
-            }
             "boot" => {
                 snapshot.boot_id = "replacement-boot".into();
                 state.set_snapshot(Box::new(snapshot));
@@ -301,19 +296,8 @@ fn pending_navigation_highlight_does_not_survive_identity_changes() {
 }
 
 #[test]
-fn navigation_highlight_requires_enqueued_focus_and_yields_to_new_intent() {
+fn navigation_highlight_yields_to_new_intent() {
     let mut state = local_navigation_state(false);
-    enter_navigation(&mut state);
-    preview_key(&mut state, b"\x1b[B");
-    state.mark_endpoint_disconnected();
-    let refused = state.handle_input_bytes(b"\r");
-    assert!(refused.actions.is_empty());
-    assert_eq!(state.mode, ClientShellMode::Navigate);
-    assert!(state.pending_workspace_highlight.is_none());
-    assert!(state.visible_endpoint_notice.take().is_some());
-    state.set_endpoint_status(ClientEndpointStatus::Online);
-    preview_key(&mut state, b"\x1b");
-    assert_local_highlight(&mut state, "ws_1");
 
     request_local_navigation(&mut state, 2);
     enter_navigation(&mut state);

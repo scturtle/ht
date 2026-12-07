@@ -263,7 +263,6 @@ fn mobile_items(
     let Some(snapshot) = endpoint.snapshot.as_deref() else {
         return items;
     };
-    let stale = endpoint.status != ClientEndpointStatus::Online;
     items.push(MobileItem::section("spaces", palette));
     items.push(MobileItem::action(
         "  + new workspace",
@@ -288,33 +287,13 @@ fn mobile_items(
         } else {
             palette.panel_bg
         };
-        let dim = if stale {
-            Modifier::DIM
-        } else {
-            Modifier::empty()
-        };
-        let foreground = if stale {
-            palette.overlay0
-        } else {
-            palette.text
-        };
-        let status = if stale {
-            palette.overlay0
-        } else {
-            status_color(workspace.agent_status, palette)
-        };
+        let status = status_color(workspace.agent_status, palette);
         items.push(MobileItem {
             line: Line::from(vec![
-                Span::styled(
-                    "  ",
-                    Style::default()
-                        .fg(palette.overlay0)
-                        .bg(background)
-                        .add_modifier(dim),
-                ),
+                Span::styled("  ", Style::default().fg(palette.overlay0).bg(background)),
                 Span::styled(
                     status_icon(workspace.agent_status, config.status_indicators),
-                    Style::default().fg(status).bg(background).add_modifier(dim),
+                    Style::default().fg(status).bg(background),
                 ),
                 Span::styled(" ", Style::default().bg(background)),
                 Span::styled(
@@ -323,9 +302,9 @@ fn mobile_items(
                         usize::from(content_width.saturating_sub(5)),
                     ),
                     Style::default()
-                        .fg(foreground)
+                        .fg(palette.text)
                         .bg(background)
-                        .add_modifier(Modifier::BOLD | dim),
+                        .add_modifier(Modifier::BOLD),
                 ),
             ]),
             background,
@@ -479,14 +458,9 @@ impl ClientShellState {
             None => None,
         };
         if let Some(method) = method {
-            // As with the navigator overlay, only offline status keeps the
-            // chooser open; capability refusals never create a request.
-            let online = self.endpoint_is_online();
             self.push_endpoint_method(method, outcome);
-            if online {
-                self.mode = ClientShellMode::Terminal;
-                self.navigate_workspace_id = None;
-            }
+            self.mode = ClientShellMode::Terminal;
+            self.navigate_workspace_id = None;
         }
         outcome.repaint = true;
         true

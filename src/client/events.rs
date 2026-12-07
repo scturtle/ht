@@ -81,24 +81,12 @@ pub(super) enum ClientLoopEvent {
 pub(super) enum CoreEvent {
     Snapshot(Box<ClientShellSnapshot>),
     PaneSurface(PaneSurfaceFrame),
-    Error {
-        message: String,
-    },
+    Error { message: String },
     Response(Box<CoreActionResponse>),
-    KeyboardReportAll {
-        enabled: bool,
-    },
-    MouseCapture {
-        enabled: bool,
-        sgr_pixels: bool,
-    },
-    TerminalBell {
-        count: u16,
-    },
-    Clipboard {
-        /// Base64-encoded OSC 52 clipboard data forwarded from a pane.
-        data: String,
-    },
+    KeyboardReportAll { enabled: bool },
+    MouseCapture { enabled: bool, sgr_pixels: bool },
+    TerminalBell { count: u16 },
+    Clipboard { bytes: Vec<u8> },
 }
 
 #[derive(Debug)]
