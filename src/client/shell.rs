@@ -22,8 +22,6 @@ pub(super) use link_hover::safe_web_url;
 mod local_scroll;
 mod mobile;
 mod mouse;
-mod notification_policy;
-mod notifications;
 mod overlay_input;
 mod render;
 mod state;
@@ -48,7 +46,7 @@ use super::events::{CoreActionError, CoreCommand};
 use crate::config::{Config, LiveKeybindConfig, TabBarPositionConfig};
 use crate::protocol::{
     ClientMousePosition, ClientPaneInputEvent, ClientShellSnapshot, ClientShellTab,
-    ClientSurfaceSize, FrameData, PaneSurfaceFrame, SemanticNotification, SemanticNotificationKind,
+    ClientSurfaceSize, FrameData, PaneSurfaceFrame,
 };
 #[cfg(test)]
 use crate::raw_input::RawInputEvent;

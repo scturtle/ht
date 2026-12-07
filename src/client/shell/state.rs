@@ -9,9 +9,6 @@ pub(crate) struct ClientShellConfig {
     pub(super) mobile_width_threshold: u16,
     pub(super) tab_bar_position: TabBarPositionConfig,
     pub(super) status_indicators: crate::config::StatusIndicatorStyle,
-    pub(super) toast_delivery: crate::config::ToastDelivery,
-    pub(super) toast_delay_seconds: u64,
-    pub(super) toast_position: crate::config::ToastHerdrPosition,
     pub(super) clipboard_toast_enabled: bool,
     pub(super) clipboard_toast_position: crate::config::ToastClipboardPosition,
     pub(super) palette: Palette,
@@ -337,23 +334,6 @@ pub(super) struct ClientVisibleEndpointNotice {
     pub(super) deadline: std::time::Instant,
 }
 
-pub(crate) enum ClientShellNotificationEffect {
-    Terminal { title: String, body: Option<String> },
-    System { title: String, body: Option<String> },
-}
-
-pub(super) struct ClientPendingNotification {
-    pub(super) event: SemanticNotification,
-    pub(super) deadline: std::time::Instant,
-    pub(super) expires_at: std::time::Instant,
-    pub(super) validate_state: bool,
-}
-
-pub(super) struct ClientVisibleNotification {
-    pub(super) event: SemanticNotification,
-    pub(super) deadline: std::time::Instant,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ClientInputContext {
     pub(super) mode: ClientShellMode,
@@ -508,9 +488,6 @@ pub(crate) struct ClientShellState {
     pub(super) input_leases: ClientInputLeases,
     pub(super) next_request_id: u64,
     pub(super) pending_requests: HashMap<String, PendingEndpointRequest>,
-    pub(super) pending_notifications: Vec<ClientPendingNotification>,
-    pub(super) visible_notification: Option<ClientVisibleNotification>,
-    pub(super) queued_notifications: VecDeque<ClientVisibleNotification>,
     pub(super) endpoint_notice_seen: HashSet<ClientEndpointNoticeKey>,
     pub(super) visible_endpoint_notice: Option<ClientVisibleEndpointNotice>,
     pub(super) outer_focused: Option<bool>,
@@ -576,9 +553,6 @@ impl ClientShellState {
             input_leases: ClientInputLeases::default(),
             next_request_id: 1,
             pending_requests: HashMap::new(),
-            pending_notifications: Vec::new(),
-            visible_notification: None,
-            queued_notifications: VecDeque::new(),
             endpoint_notice_seen: HashSet::new(),
             visible_endpoint_notice: None,
             outer_focused: None,

@@ -23,52 +23,16 @@ fn startup_config_diagnostics_are_client_rendered_and_survive_core_reconnect() {
 }
 
 #[test]
-fn config_diagnostic_offsets_only_the_pane_rows_it_overlaps() {
-    let mut config = ClientShellConfig::from_config(&Config::default());
-    config.toast_delay_seconds = 0;
-    let mut state = ClientShellState::new(config);
-    state.config_diagnostic = Some("one-line warning".into());
-    state.set_snapshot(Box::new(snapshot()));
+fn config_diagnostic_offsets_the_endpoint_notice() {
+    let mut state = state_with_snapshot(snapshot());
     state.set_pane_surface(surface());
-    state.visible_notification = Some(ClientVisibleNotification {
-        event: SemanticNotification {
-            kind: SemanticNotificationKind::Custom,
-            title: "notification".into(),
-            body: None,
-            agent: None,
-            workspace_id: None,
-            tab_id: None,
-            pane_id: None,
-            position: Some(crate::config::ToastHerdrPosition::TopRight),
-        },
-        deadline: std::time::Instant::now(),
-    });
+    assert!(state.receive_endpoint_error("Input rejected".into()));
 
-    state.compose(106, 20).expect("one-line frame");
-    let pane_area = state.layout(106, 20).pane_surface;
-    let first_uncovered_row = pane_area.y.max(1);
-    assert_eq!(state.hits.notification_toast.y, first_uncovered_row);
-    let targetless_hit = state.hits.notification_toast;
-    state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
-        kind: MouseEventKind::Down(MouseButton::Left),
-        column: targetless_hit.x,
-        row: targetless_hit.y,
-        modifiers: KeyModifiers::empty(),
-    })]);
-    assert!(state.visible_notification.is_some());
-
-    state.config_diagnostic = Some("first warning\nsecond warning".into());
-    state.compose(106, 20).expect("two-line frame");
-    assert_eq!(state.hits.notification_toast.y, first_uncovered_row);
-
-    state
-        .visible_notification
-        .as_mut()
-        .expect("visible notification")
-        .event
-        .position = Some(crate::config::ToastHerdrPosition::BottomRight);
-    state.compose(106, 20).expect("bottom notification frame");
-    assert_eq!(state.hits.notification_toast.bottom(), 19);
+    for diagnostic in ["one-line warning", "first warning\nsecond warning"] {
+        state.config_diagnostic = Some(diagnostic.into());
+        state.compose(106, 20).expect("diagnostic and notice");
+        assert_eq!(state.hits.notification_toast.y, 1);
+    }
 }
 
 #[test]

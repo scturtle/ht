@@ -208,14 +208,14 @@ fn help_frames_keep_existing_search_wrapping_scroll_cursor_and_hits() {
         }
     }
     // 144 frames including wrapping, clamped scroll, Unicode filter and rejection.
-    // Edit scrollback is available; the retired clear binding is omitted.
+    // Retired bindings, including the legacy notification target, are not advertised.
     assert_eq!(
         hashes,
         [
-            8396528455824447928,
-            4747563597225802315,
-            6787368783503764860,
-            17558392262511254152,
+            14778381905815929263,
+            4386618667649979033,
+            18300405015681574255,
+            13183498296572552242,
         ]
     );
 }

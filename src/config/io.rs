@@ -320,13 +320,7 @@ fn unknown_top_level_section_diagnostic(key: &str, value: &toml::Value) -> Optio
         return None;
     };
 
-    if key == "toast" {
-        Some(format!(
-            "unknown config section {header}; did you mean [ui.toast]? ignoring section"
-        ))
-    } else {
-        Some(format!("unknown config section {header}; ignoring section"))
-    }
+    Some(format!("unknown config section {header}; ignoring section"))
 }
 
 fn unknown_top_level_config_key_diagnostics(
@@ -666,8 +660,15 @@ mobile_width_threshold = 32
 redraw_on_focus_gained = false
 [ui.toast]
 enabled = true
+delivery = "terminal"
+delay_seconds = -1
+[ui.toast.herdr]
+position = "top-right"
+[ui.toast.clipboard]
+enabled = false
 [keys]
-detach = "f10"
+open_notification_target = "prefix+o"
+detach = "prefix+o"
 extra_prefixes = "ctrl+plus"
 [keys.indexed]
 tabs = "ctrl"
@@ -693,9 +694,13 @@ tabs = "ctrl"
                 "onboarding",
                 "keys.extra_prefixes",
                 "keys.indexed",
+                "keys.open_notification_target",
                 "terminal.shell_mode",
                 "terminal.new_cwd",
                 "ui.toast.enabled",
+                "ui.toast.delivery",
+                "ui.toast.delay_seconds",
+                "ui.toast.herdr",
             ]
             .map(|key| format!("unknown config key {key}; ignoring key")),
         );
@@ -709,13 +714,10 @@ tabs = "ctrl"
             assert_eq!(loaded.config.advanced.scrollback_limit_lines, 5000);
             assert_eq!(loaded.config.ui.mobile_width_threshold, 32);
             assert!(!loaded.config.ui.redraw_on_focus_gained);
-            assert_eq!(
-                loaded.config.ui.toast.delivery,
-                super::super::ToastDelivery::Off
-            );
+            assert!(!loaded.config.ui.toast.clipboard.enabled);
             assert_eq!(loaded.config.prefix_keys(), Config::default().prefix_keys());
             let bindings = loaded.config.keybinds();
-            assert_eq!(bindings.detach.labels(), ["f10"]);
+            assert_eq!(bindings.detach.labels(), ["prefix+o"]);
             assert_eq!(bindings.switch_tab.len(), 9);
             assert_eq!(bindings.switch_tab[0].label, "prefix+1");
         }
@@ -726,23 +728,20 @@ tabs = "ctrl"
         let loaded = load_live_config_from_str(
             r#"
 [toast]
-delivery = "system"
+enabled = false
 
-[ui.toast]
-delivery = "herdr"
+[ui.toast.clipboard]
+enabled = false
 "#,
         )
         .unwrap();
 
         assert_eq!(
             loaded.diagnostics,
-            vec!["unknown config section [toast]; did you mean [ui.toast]? ignoring section"]
+            vec!["unknown config section [toast]; ignoring section"]
         );
         assert!(loaded.invalid_sections.is_empty());
-        assert_eq!(
-            loaded.config.ui.toast.delivery,
-            super::super::ToastDelivery::Herdr
-        );
+        assert!(!loaded.config.ui.toast.clipboard.enabled);
     }
 
     #[test]
@@ -903,10 +902,9 @@ redraw_on_focus_gain = true
 "foo.bar" = true
 "foo.?.bar" = false
 
-[ui.toast]
-enabled = true
-delivery = "herdr"
-delivry = "system"
+[ui.toast.clipboard]
+enabled = false
+enabld = true
 
 [ui.sidebar.agents.rows_by_agent]
 claude = [["terminal_title"]]
@@ -930,16 +928,12 @@ claude = [["terminal_title"]]
                 "unknown config key ui.\"foo.bar\"; ignoring key",
                 "unknown config key ui.redraw_on_focus_gain; ignoring key",
                 "unknown config key ui.sidebar; ignoring key",
-                "unknown config key ui.toast.delivry; ignoring key",
-                "unknown config key ui.toast.enabled; ignoring key",
+                "unknown config key ui.toast.clipboard.enabld; ignoring key",
             ]
         );
         assert!(loaded.invalid_sections.is_empty());
         assert!(!loaded.config.ui.redraw_on_focus_gained);
-        assert_eq!(
-            loaded.config.ui.toast.delivery,
-            super::super::ToastDelivery::Herdr
-        );
+        assert!(!loaded.config.ui.toast.clipboard.enabled);
         assert_eq!(loaded.config.keybinds().new_tab.labels(), ["f3"]);
     }
 
@@ -1210,8 +1204,8 @@ redraw_on_focus_gain = true
 [[plugin]]
 id = "example"
 
-[ui.toast]
-delivery = "system"
+[ui.toast.clipboard]
+enabled = false
 "#,
         )
         .unwrap();
@@ -1223,10 +1217,7 @@ delivery = "system"
             loaded.diagnostics,
             vec!["unknown config section [[plugin]]; ignoring section"]
         );
-        assert_eq!(
-            loaded.config.ui.toast.delivery,
-            super::super::ToastDelivery::System
-        );
+        assert!(!loaded.config.ui.toast.clipboard.enabled);
 
         std::env::remove_var(CONFIG_PATH_ENV_VAR);
         let _ = std::fs::remove_file(path);

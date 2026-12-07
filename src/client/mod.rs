@@ -15,7 +15,6 @@ mod identity;
 mod image_files;
 mod input;
 mod loop_config;
-mod notifications;
 mod shell;
 mod shell_runtime;
 mod state;
@@ -58,7 +57,6 @@ use frame_output::write_encoded_frame_with_graphics;
 use frame_output::{
     clear_received_kitty_graphics, kitty_graphics_image_ids, record_received_kitty_graphics,
 };
-use notifications::handle_shell_notification_effects;
 
 use std::io::{self, Write as _};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -523,7 +521,7 @@ async fn run_client_loop(
                     .retain_mut(|child| child.try_wait().ok().flatten().is_none());
                 {
                     let expired_endpoint = endpoint_commands.expire(now);
-                    let (effects, outcome, frame) = {
+                    let (outcome, frame) = {
                         let shell = &mut state.shell;
                         let mut outcome = shell.tick_selection_autoscroll(now);
                         if let Some(expired) = expired_endpoint {
@@ -535,8 +533,7 @@ async fn run_client_loop(
                             outcome.repaint |= repaint;
                             outcome.actions.extend(actions);
                         }
-                        let (effects, notification_repaint) = shell.tick_notifications(now);
-                        outcome.repaint |= notification_repaint
+                        outcome.repaint |= shell.tick_endpoint_notice(now)
                             | shell.tick_copy_feedback(now)
                             | shell.tick_workspace_highlight(now)
                             | shell.tick_endpoint_error(now);
@@ -544,9 +541,8 @@ async fn run_client_loop(
                             .repaint
                             .then(|| shell.compose(state.reported_size.0, state.reported_size.1))
                             .flatten();
-                        (effects, outcome, frame)
+                        (outcome, frame)
                     };
-                    handle_shell_notification_effects(effects);
                     if finish_client_shell_input(
                         &mut state,
                         outcome,

@@ -39,7 +39,6 @@ pub(in crate::client) enum KeybindAction {
     LastPane,
     Help,
     ReloadConfig,
-    OpenNotificationTarget,
     Detach,
     OpenNavigator,
 }
@@ -85,10 +84,6 @@ pub(super) fn resolve_non_indexed_action(
         (&keybinds.last_pane, KeybindAction::LastPane),
         (&keybinds.close_pane, KeybindAction::ClosePane),
         (&keybinds.reload_config, KeybindAction::ReloadConfig),
-        (
-            &keybinds.open_notification_target,
-            KeybindAction::OpenNotificationTarget,
-        ),
         (&keybinds.detach, KeybindAction::Detach),
         (&keybinds.goto, KeybindAction::OpenNavigator),
     ] {

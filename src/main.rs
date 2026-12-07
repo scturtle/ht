@@ -28,7 +28,6 @@ mod selection;
 mod session;
 mod terminal;
 mod terminal_effects;
-mod terminal_notify;
 mod ui;
 
 const DEFAULT_CONFIG: &str = r##"# herdr configuration
@@ -62,7 +61,6 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # help = "prefix+?"
 # detach = "prefix+d"
 # reload_config = "prefix+shift+r"
-# open_notification_target = "prefix+o"
 # workspace_picker = "prefix+w" # mobile layout only
 # goto = "prefix+g" # workspace navigator
 # new_workspace = "prefix+shift+n"
@@ -108,18 +106,6 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # Agent status indicators: "dots" preserves the compact color marks; "symbols" uses
 # distinct static glyphs for blocked, working, done, idle, and unknown states.
 # status_indicators = "dots"
-
-# Background notification popup delivery
-[ui.toast]
-# off = disable pop-up notifications
-# herdr = show in-app toasts
-# terminal = ask the outer terminal to show a desktop notification
-# system = ask the OS notification service directly
-# delivery = "off"
-# delay_seconds = 1
-
-[ui.toast.herdr]
-# position = "bottom-right"
 
 [ui.toast.clipboard]
 # enabled = true
@@ -231,7 +217,7 @@ fn main() -> io::Result<()> {
             return Ok(());
         }
         [flag] if flag == "--default-config" => {
-            print!("# Core-only client: legacy server/detection/integration and semantic agent-notification settings are inert; clipboard toasts and terminal bells remain active.\n{DEFAULT_CONFIG}");
+            print!("{DEFAULT_CONFIG}");
             return Ok(());
         }
         [group, ..] if group == "config" => {
@@ -271,6 +257,8 @@ mod tests {
             "dark_name",
             "light_name",
             "ui.sound",
+            "ui.toast.herdr",
+            "open_notification_target",
             "# settings =",
             "theme.custom.light",
             "theme.custom.dark",

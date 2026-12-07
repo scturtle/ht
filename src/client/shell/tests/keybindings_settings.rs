@@ -244,6 +244,20 @@ fn an_unavailable_notice_is_deduplicated_and_can_be_dismissed() {
 }
 
 #[test]
+fn endpoint_notice_expires_at_its_deadline_without_clearing_copy_feedback() {
+    let mut state = state_with_snapshot(snapshot());
+    assert!(state.receive_endpoint_error("Input rejected".into()));
+    let deadline = state.visible_endpoint_notice.as_ref().unwrap().deadline;
+    let before = deadline - std::time::Duration::from_millis(1);
+    assert!(state.show_copy_feedback(before));
+    assert!(!state.tick_endpoint_notice(before));
+    assert!(state.tick_endpoint_notice(deadline));
+    assert!(state.visible_endpoint_notice.is_none());
+    assert!(state.copy_feedback.is_some());
+    assert!(!state.tick_endpoint_notice(deadline));
+}
+
+#[test]
 fn generic_endpoint_failures_and_control_errors_are_visible() {
     let mut state = state_with_snapshot(snapshot());
     let mut outcome = ClientShellInput::default();

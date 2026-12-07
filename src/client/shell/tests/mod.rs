@@ -194,7 +194,6 @@ fn copy_search_result(
     }
 }
 
-mod agents_worktrees_notifications;
 mod chrome_context;
 mod close_pane;
 mod copy;
@@ -211,6 +210,7 @@ mod menus;
 mod mobile;
 mod mouse_selection;
 mod navigation;
+mod navigation_actions;
 mod snapshots;
 mod startup_overlays;
 mod workspace_navigation;

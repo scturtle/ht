@@ -23,7 +23,6 @@ macro_rules! key_fields {
                 /// Reload config.toml in the running app/server.
                 reload_config: BindingConfig = BindingConfig::one("prefix+shift+r") => action;
                 /// Focus the currently visible notification target.
-                open_notification_target: BindingConfig = BindingConfig::one("prefix+o") => action;
                 /// Create a new tab in the active workspace.
                 new_tab: BindingConfig = BindingConfig::one("prefix+c") => action;
                 /// Rename the active tab.

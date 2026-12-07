@@ -81,42 +81,6 @@ pub fn open_url(url: &str) -> std::io::Result<Option<std::process::Child>> {
         .map(Some)
 }
 
-pub fn show_desktop_notification(title: &str, body: Option<&str>) -> std::io::Result<bool> {
-    show_desktop_notification_with_command(title, body, |program| Command::new(program))
-}
-
-fn show_desktop_notification_with_command(
-    title: &str,
-    body: Option<&str>,
-    mut command: impl FnMut(&str) -> Command,
-) -> std::io::Result<bool> {
-    if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
-        return Ok(false);
-    }
-
-    let mut cmd = command("notify-send");
-    cmd.arg("--app-name").arg("Herdr").arg("--").arg(title);
-    if let Some(body) = body.filter(|body| !body.is_empty()) {
-        cmd.arg(body);
-    }
-    run_notification_command(cmd)
-}
-
-fn run_notification_command(mut command: Command) -> std::io::Result<bool> {
-    let status = match command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-    {
-        Ok(status) => status,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(err) => return Err(err),
-    };
-
-    Ok(status.success())
-}
-
 #[cfg(test)]
 pub(crate) fn create_config_temporary(
     path: &std::path::Path,
@@ -234,11 +198,6 @@ fn copy_config_xattrs(source: RawFd, destination: RawFd) -> std::io::Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Mutex, OnceLock};
-    fn env_lock() -> &'static Mutex<()> {
-        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        LOCK.get_or_init(|| Mutex::new(()))
-    }
     #[test]
     fn private_state_save_replaces_a_stale_symlink_without_following_it() {
         use std::os::unix::fs::{symlink, PermissionsExt};
@@ -258,32 +217,5 @@ mod tests {
         assert!(!pending.exists());
         assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0);
         fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn desktop_notification_sets_app_name_and_separates_option_like_titles() {
-        let _guard = env_lock().lock().unwrap();
-        unsafe {
-            std::env::remove_var("WAYLAND_DISPLAY");
-            std::env::set_var("DISPLAY", ":0");
-        }
-
-        let path =
-            std::env::temp_dir().join(format!("herdr-notify-send-args-{}", std::process::id()));
-        let script = "printf '%s\\n' \"$@\" > \"$HERDR_NOTIFY_ARGS\"";
-        let shown = show_desktop_notification_with_command("-danger", Some("body"), |_| {
-            let mut cmd = Command::new("sh");
-            cmd.arg("-c")
-                .arg(script)
-                .arg("notify-send")
-                .env("HERDR_NOTIFY_ARGS", &path);
-            cmd
-        })
-        .expect("notification command should run");
-
-        assert!(shown);
-        let args = std::fs::read_to_string(&path).expect("args file");
-        let _ = std::fs::remove_file(&path);
-        assert_eq!(args, "--app-name\nHerdr\n--\n-danger\nbody\n");
     }
 }

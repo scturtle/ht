@@ -374,10 +374,7 @@ impl ClientShellState {
         restore_mode_bar(&mut frame, mode_bar, mode_bar_cells.as_deref());
         self.hits.notification_toast = Rect::default();
         let has_config_diagnostic = self.config_diagnostic.is_some();
-        if has_config_diagnostic
-            || self.visible_endpoint_notice.is_some()
-            || self.visible_notification.is_some()
-        {
+        if has_config_diagnostic || self.visible_endpoint_notice.is_some() {
             let cursor = frame.cursor.clone();
             let mut composed = frame.to_ratatui_buffer()?;
             if let Some(diagnostic) = self.config_diagnostic.as_deref() {
@@ -408,25 +405,6 @@ impl ClientShellState {
                         &mut composed,
                         Rect::new(0, 0, cols, rows),
                         notice,
-                        has_config_diagnostic,
-                        &self.config.palette,
-                    )
-                };
-            } else if let Some(notification) = self.visible_notification.as_ref() {
-                self.hits.notification_toast = if layout.mobile_header.is_empty() {
-                    notifications::render_visible_notification(
-                        &mut composed,
-                        Rect::new(0, 0, cols, rows),
-                        notification,
-                        self.config.toast_position,
-                        u16::from(has_config_diagnostic),
-                        &self.config.palette,
-                    )
-                } else {
-                    notifications::render_mobile_notification_banner(
-                        &mut composed,
-                        Rect::new(0, 0, cols, rows),
-                        notification,
                         has_config_diagnostic,
                         &self.config.palette,
                     )

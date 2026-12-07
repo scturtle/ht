@@ -17,7 +17,6 @@ pub use self::{
     },
     model::{
         AdvancedConfig, Config, StatusIndicatorStyle, TabBarPositionConfig, ToastClipboardPosition,
-        ToastDelivery, ToastHerdrPosition,
     },
     theme::{parse_color, CustomThemeColors, ThemeConfig},
 };

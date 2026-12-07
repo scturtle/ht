@@ -527,18 +527,6 @@ impl ClientShellState {
             outcome.repaint = true;
             return;
         }
-        if self.overlay.is_none()
-            && self.mode == ClientShellMode::Terminal
-            && self
-                .visible_notification
-                .as_ref()
-                .is_some_and(|notification| notification.event.pane_id.is_some())
-            && mouse.kind == MouseEventKind::Down(MouseButton::Left)
-            && super::contains(self.hits.notification_toast, point)
-        {
-            self.focus_visible_notification(outcome);
-            return;
-        }
         if self.handle_mobile_mouse(mouse, outcome) {
             return;
         }

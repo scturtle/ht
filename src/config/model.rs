@@ -1,6 +1,6 @@
 use std::{collections::BTreeSet, num::NonZeroUsize};
 
-use serde::{de, Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::key_fields::key_fields;
 use super::keybinds::{format_key_combo, DEFAULT_PREFIX};
@@ -8,28 +8,6 @@ use super::{
     BindingConfig, ThemeConfig, DEFAULT_MOBILE_WIDTH_THRESHOLD, DEFAULT_MOUSE_SCROLL_LINES,
     DEFAULT_SCROLLBACK_LIMIT_LINES,
 };
-
-pub const MAX_TOAST_DELAY_SECONDS: u64 = 3600;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum ToastDelivery {
-    #[default]
-    Off,
-    Herdr,
-    Terminal,
-    System,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
-#[serde(rename_all = "kebab-case")]
-pub enum ToastHerdrPosition {
-    TopLeft,
-    TopRight,
-    BottomLeft,
-    #[default]
-    BottomRight,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -60,20 +38,10 @@ impl StatusIndicatorStyle {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct ToastConfig {
-    pub delivery: ToastDelivery,
-    #[serde(deserialize_with = "deserialize_toast_delay")]
-    pub delay_seconds: u64,
-    pub herdr: HerdrToastConfig,
     pub clipboard: ClipboardToastConfig,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default)]
-pub struct HerdrToastConfig {
-    pub position: ToastHerdrPosition,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -213,7 +181,7 @@ pub struct UiConfig {
     pub tab_bar_position: TabBarPositionConfig,
     /// Agent status indicator style. Saved values are "dots" or "symbols". Default: "dots".
     pub status_indicators: StatusIndicatorStyle,
-    /// Optional visual toast notifications for background workspace events.
+    /// Local clipboard feedback settings.
     pub toast: ToastConfig,
 }
 
@@ -246,25 +214,6 @@ impl UiConfig {
     }
 }
 
-impl Default for ToastConfig {
-    fn default() -> Self {
-        Self {
-            delivery: ToastDelivery::Off,
-            delay_seconds: 1,
-            herdr: HerdrToastConfig::default(),
-            clipboard: ClipboardToastConfig::default(),
-        }
-    }
-}
-
-impl Default for HerdrToastConfig {
-    fn default() -> Self {
-        Self {
-            position: ToastHerdrPosition::BottomRight,
-        }
-    }
-}
-
 impl Default for ClipboardToastConfig {
     fn default() -> Self {
         Self {
@@ -272,19 +221,6 @@ impl Default for ClipboardToastConfig {
             position: ToastClipboardPosition::BottomCenter,
         }
     }
-}
-
-fn deserialize_toast_delay<'de, D>(deserializer: D) -> Result<u64, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let delay = u64::deserialize(deserializer)?;
-    if delay > MAX_TOAST_DELAY_SECONDS {
-        return Err(de::Error::custom(format!(
-            "ui.toast.delay_seconds must be between 0 and {MAX_TOAST_DELAY_SECONDS}"
-        )));
-    }
-    Ok(delay)
 }
 
 impl Default for AdvancedConfig {
@@ -306,21 +242,6 @@ mod tests {
 mouse_scroll_lines = 0
 "#;
         assert!(toml::from_str::<Config>(toml).is_err());
-    }
-
-    #[test]
-    fn toast_config_rejects_unbounded_delay() {
-        let toml = format!(
-            r#"
-[ui.toast]
-delay_seconds = {}
-"#,
-            MAX_TOAST_DELAY_SECONDS + 1
-        );
-
-        let error = toml::from_str::<Config>(&toml).unwrap_err().to_string();
-
-        assert!(error.contains("ui.toast.delay_seconds must be between 0 and 3600"));
     }
 
     #[test]

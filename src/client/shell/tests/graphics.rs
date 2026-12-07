@@ -141,36 +141,9 @@ fn assert_graphics_cover(state: &mut ClientShellState, covered: Rect, cols: u16,
 }
 
 #[test]
-fn notifications_and_clipboard_feedback_only_cover_their_drawn_corners() {
-    use crate::config::{ToastClipboardPosition as Clipboard, ToastHerdrPosition as Toast};
+fn clipboard_feedback_only_covers_its_drawn_corner() {
+    use crate::config::ToastClipboardPosition as Clipboard;
     for (cols, rows) in [(106, 40), (40, 24)] {
-        for position in [
-            Toast::TopLeft,
-            Toast::TopRight,
-            Toast::BottomLeft,
-            Toast::BottomRight,
-        ] {
-            let mut state =
-                ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
-            state.set_snapshot(Box::new(snapshot()));
-            state.set_pane_surface(surface());
-            state.visible_notification = Some(ClientVisibleNotification {
-                event: SemanticNotification {
-                    kind: SemanticNotificationKind::Custom,
-                    title: "notice".into(),
-                    body: Some("body".into()),
-                    agent: None,
-                    workspace_id: None,
-                    tab_id: None,
-                    pane_id: None,
-                    position: Some(position),
-                },
-                deadline: std::time::Instant::now(),
-            });
-            state.compose(cols, rows).unwrap();
-            let rect = state.hits.notification_toast;
-            assert_graphics_cover(&mut state, rect, cols, rows);
-        }
         for position in [
             Clipboard::TopLeft,
             Clipboard::TopCenter,

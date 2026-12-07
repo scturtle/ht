@@ -27,9 +27,6 @@ impl ClientShellConfig {
             mobile_width_threshold: config.ui.mobile_width_threshold,
             tab_bar_position: config.ui.tab_bar_position,
             status_indicators: config.ui.status_indicators,
-            toast_delivery: config.ui.toast.delivery,
-            toast_delay_seconds: config.ui.toast.delay_seconds,
-            toast_position: config.ui.toast.herdr.position,
             clipboard_toast_enabled: config.ui.toast.clipboard.enabled,
             clipboard_toast_position: config.ui.toast.clipboard.position,
             palette: crate::ui::palette_from_config(config),
@@ -74,9 +71,6 @@ impl ClientShellConfig {
             self.mobile_width_threshold = ui.mobile_width_threshold;
             self.tab_bar_position = ui.tab_bar_position;
             self.status_indicators = ui.status_indicators;
-            self.toast_delivery = ui.toast.delivery;
-            self.toast_delay_seconds = ui.toast.delay_seconds;
-            self.toast_position = ui.toast.herdr.position;
             self.clipboard_toast_enabled = ui.toast.clipboard.enabled;
             self.clipboard_toast_position = ui.toast.clipboard.position;
             self.mouse_scroll_lines = ui.mouse_scroll_lines();

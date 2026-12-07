@@ -18,7 +18,6 @@ impl ClientShellState {
         let new_scope = match self.endpoint.snapshot.as_deref() {
             None => true,
             Some(old) if old.boot_id != snapshot.boot_id => {
-                self.retire_endpoint_notifications();
                 self.reset_endpoint_projection();
                 true
             }

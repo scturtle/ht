@@ -39,10 +39,6 @@ impl ClientShellState {
                     outcome.repaint = true;
                     return;
                 }
-                if action == keybindings::KeybindAction::OpenNotificationTarget {
-                    self.focus_visible_notification(outcome);
-                    return;
-                }
                 if action == keybindings::KeybindAction::ReloadConfig {
                     self.reload_client_config();
                     outcome.refresh_host_colors = true;
