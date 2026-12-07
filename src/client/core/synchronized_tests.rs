@@ -195,6 +195,26 @@ fn text(frame: &PaneSurfaceFrame) -> String {
 }
 
 #[test]
+fn publish_orders_new_and_retained_surfaces_after_their_snapshot() {
+    let (mut session, _) = fixture(1);
+    let assert_snapshot_first = |events: &[CoreEvent], revision| {
+        let [CoreEvent::Snapshot(snapshot), CoreEvent::PaneSurface(surface), ..] = events else {
+            panic!("expected snapshot followed by pane surface");
+        };
+        assert_eq!(snapshot.revision, revision);
+        assert_eq!(surface.projection_revision, revision);
+        assert_eq!(surface.boot_id, snapshot.boot_id);
+    };
+    assert_snapshot_first(&session.publish().unwrap(), session.model.revision);
+
+    // Metadata-only publication reuses the previous paint.
+    assert!(!session.dirty);
+    session.model.revision += 1;
+    session.snapshot_dirty = true;
+    assert_snapshot_first(&session.publish().unwrap(), session.model.revision);
+}
+
+#[test]
 fn pending_dirty_cannot_publish_synchronized_intermediate_clear() {
     for pending in [false, true] {
         let (mut s, ids) = fixture(1);

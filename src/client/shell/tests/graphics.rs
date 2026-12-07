@@ -84,11 +84,14 @@ fn failed_direct_ack_composition_restores_graphics_for_inline_retry() {
     placement.asset = asset.key.clone();
     let key = asset.key.clone();
     pane.graphics.assets.push(asset);
-    pane.graphics.placements.push(placement);
+    pane.graphics.placements.push(placement.clone());
     state.set_pane_surface(pane);
 
-    // Model an ACK arriving while projection pairing makes composition unavailable.
-    state.pending_pane_surface = Some(surface());
+    // The ACK arrives between a snapshot and its matching surface.
+    let mut next = snapshot();
+    next.revision += 1;
+    let revision = next.revision;
+    state.set_snapshot(Box::new(next));
     let image_id = host_image_id(state.graphics_scope(), &key);
     let graphics_before = format!("{:?}", state.graphics);
     let checkpoint = state.direct_graphics_checkpoint();
@@ -98,7 +101,10 @@ fn failed_direct_ack_composition_restores_graphics_for_inline_retry() {
     assert_eq!(format!("{:?}", state.graphics), graphics_before);
 
     // Once pairing is available, fallback still owns the asset and uploads it normally.
-    state.pending_pane_surface = None;
+    let mut retained = surface();
+    retained.projection_revision = revision;
+    retained.graphics.placements.push(placement);
+    state.set_pane_surface(retained);
     let retry = state.compose(106, 20).expect("fallback frame");
     assert!(String::from_utf8_lossy(&retry.graphics.into_inline_bytes()).contains("a=t"));
 }

@@ -74,8 +74,6 @@ fn a_replacement_boot_cannot_acknowledge_an_old_matching_revision() {
     state.set_snapshot(Box::new(agent_snapshot(Working, 1, 1)));
     state.set_pane_surface(paint(1));
     assert!(state.compose(100, 28).is_some());
-    state.set_pane_surface(paint(2));
-    assert!(state.pending_pane_surface.is_some());
 
     // A new boot can reuse the same revisions. Neither retained nor delayed
     // pixels from the old boot may be used as presentation evidence.
@@ -83,7 +81,6 @@ fn a_replacement_boot_cannot_acknowledge_an_old_matching_revision() {
     replacement.boot_id = "replacement".into();
     assert!(state.set_snapshot(Box::new(replacement)));
     assert!(state.pane_surface.is_none());
-    assert!(state.pending_pane_surface.is_none());
 
     let mut completed = agent_snapshot(Done, 2, 2);
     completed.boot_id = "replacement".into();
@@ -113,25 +110,28 @@ fn a_replacement_boot_cannot_acknowledge_an_old_matching_revision() {
 }
 
 #[test]
-fn future_surfaces_only_acknowledge_their_exact_snapshot() {
+fn future_surfaces_are_dropped_without_disturbing_the_current_pair() {
     use crate::actions::AgentStatus::{Done, Idle, Working};
-    for future in [3, 4] {
+    for future in [2, 3] {
         let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
         state.set_snapshot(Box::new(agent_snapshot(Working, 1, 1)));
         state.set_pane_surface(paint(1));
-        state.set_snapshot(Box::new(agent_snapshot(Done, 2, 2)));
+        assert!(state.compose(100, 28).is_some());
         state.set_pane_surface(paint(future));
+        assert!(!state.hits.panes.is_empty());
+        assert!(state.compose(100, 28).is_some());
+
+        state.set_snapshot(Box::new(agent_snapshot(Done, 2, future)));
         assert_eq!(
             state.endpoint.snapshot.as_ref().unwrap().agents[0].agent_status,
             Done
         );
         assert!(state.compose(100, 28).is_none());
-        state.set_snapshot(Box::new(agent_snapshot(Idle, 2, future)));
+        state.set_pane_surface(paint(future));
         assert_eq!(
             state.endpoint.snapshot.as_ref().unwrap().agents[0].agent_status,
             Idle
         );
-        assert!(state.pending_pane_surface.is_none());
         assert!(state.compose(100, 28).is_some());
     }
 }

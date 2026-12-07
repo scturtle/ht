@@ -456,9 +456,6 @@ pub(super) struct ClientCopyModeState {
 pub(crate) struct ClientShellState {
     pub(super) config: ClientShellConfig,
     pub(super) pane_surface: Option<PaneSurfaceFrame>,
-    /// A future projection surface waits here until its matching snapshot arrives. The visible
-    /// pane surface always remains an exact snapshot pair.
-    pub(super) pending_pane_surface: Option<PaneSurfaceFrame>,
     pub(super) graphics: crate::kitty_graphics::surface::ClientState,
     pub(super) graphics_cell_size: crate::kitty_graphics::HostCellSize,
     pub(super) chrome_drag: Option<ClientChromeDrag>,
@@ -530,7 +527,6 @@ impl ClientShellState {
         Self {
             config,
             pane_surface: None,
-            pending_pane_surface: None,
             graphics: crate::kitty_graphics::surface::ClientState::new(),
             graphics_cell_size: crate::kitty_graphics::HostCellSize {
                 width_px: 1,
@@ -634,7 +630,6 @@ impl ClientShellState {
     pub(super) fn reset_endpoint_projection(&mut self) {
         self.hits = ShellHitMap::default();
         self.pane_surface = None;
-        self.pending_pane_surface = None;
         self.input_leases = ClientInputLeases::default();
         self.chrome_drag = None;
         self.tab_press = None;
@@ -832,72 +827,32 @@ impl ClientShellState {
             self.reveal_mobile_workspace = reveal_mobile_workspace;
         }
         self.reconcile_pending_workspace_highlight();
-        let pending_surface = self.pending_pane_surface.take();
-        if let Some(surface) = pending_surface {
-            let matching = self.endpoint.snapshot.as_ref().is_some_and(|snapshot| {
-                surface.boot_id == snapshot.boot_id
-                    && surface.projection_revision == snapshot.revision
-            });
-            if matching {
-                self.install_pane_surface(surface, false);
-            } else if self.endpoint.snapshot.as_ref().is_some_and(|snapshot| {
-                surface.boot_id == snapshot.boot_id
-                    && surface.projection_revision > snapshot.revision
-            }) {
-                self.pending_pane_surface = Some(surface);
-            }
-        }
         self.resume_mobile_switcher_if_ready();
     }
 
-    pub(crate) fn set_pane_surface(&mut self, surface: PaneSurfaceFrame) {
+    pub(crate) fn set_pane_surface(&mut self, mut surface: PaneSurfaceFrame) {
         let Some(snapshot) = self.endpoint.snapshot.as_ref() else {
+            tracing::warn!("dropping pane surface before first snapshot");
             return;
         };
-        if surface.boot_id != snapshot.boot_id || surface.projection_revision < snapshot.revision {
+        if surface.boot_id != snapshot.boot_id {
+            return;
+        }
+        if surface.projection_revision != snapshot.revision {
+            if surface.projection_revision > snapshot.revision {
+                tracing::warn!(
+                    projection_revision = surface.projection_revision,
+                    snapshot_revision = snapshot.revision,
+                    "dropping pane surface ahead of its snapshot"
+                );
+            }
             return;
         }
         if self.pane_surface.as_ref().is_some_and(|current| {
-            current.boot_id == surface.boot_id
-                && (surface.projection_revision < current.projection_revision
-                    || (surface.projection_revision == current.projection_revision
-                        && surface.surface_revision < current.surface_revision))
+            current.projection_revision == surface.projection_revision
+                && current.surface_revision > surface.surface_revision
         }) {
             return;
-        }
-        if surface.projection_revision == snapshot.revision.saturating_add(1) {
-            // The next expected surface waits separately for its exact snapshot. Keeping the
-            // current pair avoids treating this speculative successor as presentation evidence.
-            self.pending_pane_surface = Some(surface);
-            self.hits = ShellHitMap::default();
-            return;
-        }
-        // A surface that skips one or more revisions supersedes any retained pair, but is still
-        // not rendered until its matching snapshot arrives. Retain it monotonically so delayed
-        // intermediate surfaces cannot replace it.
-        self.install_pane_surface(surface, true);
-    }
-
-    fn install_pane_surface(&mut self, mut surface: PaneSurfaceFrame, retain_future: bool) {
-        let Some(snapshot) = self.endpoint.snapshot.as_ref() else {
-            return;
-        };
-        if surface.boot_id != snapshot.boot_id
-            || surface.projection_revision < snapshot.revision
-            || (!retain_future && surface.projection_revision != snapshot.revision)
-            || self.pane_surface.as_ref().is_some_and(|current| {
-                current.boot_id == surface.boot_id
-                    && (surface.projection_revision < current.projection_revision
-                        || (surface.projection_revision == current.projection_revision
-                            && surface.surface_revision < current.surface_revision))
-            })
-        {
-            return;
-        }
-        // A retained future surface is not presentable yet. Clear hit targets immediately; the
-        // exact-pair compose guard prevents it from replacing the visible frame.
-        if surface.projection_revision != snapshot.revision {
-            self.hits = ShellHitMap::default();
         }
         self.acknowledge_active_surface_agents(&surface);
         let selection_pane = match &self.word_selection_gesture {
@@ -1066,7 +1021,6 @@ impl ClientShellState {
 
     pub(crate) fn invalidate_pane_surface(&mut self) {
         self.pane_surface = None;
-        self.pending_pane_surface = None;
         self.hits = ShellHitMap::default();
         self.host_mouse_pixels = None;
     }

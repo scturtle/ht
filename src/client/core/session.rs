@@ -528,6 +528,8 @@ impl Session {
         self.update_synchronized_deadline();
     }
 
+    /// Publish a changed snapshot before its first surface (newly painted or retained).
+    /// The shell drops surfaces that do not match its accepted snapshot.
     pub fn publish(&mut self) -> io::Result<Vec<CoreEvent>> {
         if self.synchronized_deadline.is_some() {
             self.expire_synchronized(Instant::now());
