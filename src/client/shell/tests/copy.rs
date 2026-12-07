@@ -138,6 +138,7 @@ fn client_mouse_selection_highlights_and_copies_through_endpoint_extraction() {
     ));
     assert!(state
         .selection
+        .range
         .as_ref()
         .is_some_and(|selection| !selection.is_visible()));
 
@@ -147,9 +148,10 @@ fn client_mouse_selection_highlights_and_copies_through_endpoint_extraction() {
         row: pane.inner_rect.y,
         modifiers: KeyModifiers::empty(),
     })]);
-    assert!(drag.repaint || state.selection_repaint_deadline.is_some());
+    assert!(drag.repaint || state.selection.repaint_deadline.is_some());
     assert!(state
         .selection
+        .range
         .as_ref()
         .is_some_and(crate::selection::Selection::is_visible));
     let selected = state.compose(106, 20).expect("selected frame");
@@ -167,7 +169,7 @@ fn client_mouse_selection_highlights_and_copies_through_endpoint_extraction() {
             row: pane.inner_rect.y,
             modifiers: KeyModifiers::empty(),
         })]);
-    assert!(state.selection.is_none());
+    assert!(state.selection.range.is_none());
     let [ClientShellAction::Endpoint { request, .. }] = &release.actions[..] else {
         panic!("selection release should request endpoint extraction");
     };
@@ -259,7 +261,7 @@ fn selection_edge_drag_requests_scroll_and_timer_continues_it() {
         _ => unreachable!(),
     };
     let now = std::time::Instant::now();
-    state.selection_autoscroll_deadline = Some(now);
+    state.selection.autoscroll_deadline = Some(now);
     let tick = state.tick_selection_autoscroll(now);
     assert!(tick.actions.is_empty());
     let (_, next_scroll) =
@@ -359,6 +361,7 @@ fn keyboard_copy_mode_owns_cursor_selection_copy_and_scroll_to_bottom() {
     finish_copy_right(&mut state, &motion.actions, 1);
     assert!(state
         .selection
+        .range
         .as_ref()
         .is_some_and(crate::selection::Selection::is_visible));
 
@@ -368,7 +371,7 @@ fn keyboard_copy_mode_owns_cursor_selection_copy_and_scroll_to_bottom() {
     ))]);
     assert_eq!(state.mode, ClientShellMode::Terminal);
     assert!(state.copy_mode.is_none());
-    assert!(state.selection.is_none());
+    assert!(state.selection.range.is_none());
     assert_eq!(copy.actions.len(), 2);
     assert!(copy.actions.iter().any(|action| matches!(
         action,
@@ -528,6 +531,7 @@ fn copy_line_scroll_keeps_content_cursor_until_the_viewport_edge() {
     assert_copy_cursor(&state, 11, 1, 9);
     assert!(state
         .selection
+        .range
         .as_ref()
         .expect("extended selection")
         .is_visible());
@@ -650,6 +654,7 @@ fn keyboard_selections_survive_output_and_copy_live_ranges() {
         state.handle_input_bytes(b"k");
         let range = state
             .selection
+            .range
             .as_ref()
             .expect("selected range")
             .ordered_cells();
@@ -663,6 +668,7 @@ fn keyboard_selections_survive_output_and_copy_live_ranges() {
         assert_eq!(
             state
                 .selection
+                .range
                 .as_ref()
                 .expect("retained range")
                 .ordered_cells(),
@@ -679,7 +685,7 @@ fn keyboard_selections_survive_output_and_copy_live_ranges() {
                         && (params.cursor.row, params.cursor.col) == range.1)
         )));
         assert_eq!(state.mode, ClientShellMode::Terminal);
-        assert!(state.selection.is_none());
+        assert!(state.selection.range.is_none());
         assert!(state.copy_mode.is_none());
     }
 }
@@ -710,7 +716,7 @@ fn empty_keyboard_anchor_keeps_search_fallback_revision_guard() {
         Ok(copy_search_result(vec![found], Some(0))),
     );
     state.handle_input_bytes(b"v");
-    assert!(!state.selection.as_ref().unwrap().is_visible());
+    assert!(!state.selection.range.as_ref().unwrap().is_visible());
     let copy = state.handle_input_bytes(b"y");
     assert!(copy.actions.iter().any(|action| matches!(
         action,
@@ -736,7 +742,7 @@ fn keyboard_selection_does_not_return_after_resize_or_screen_switch() {
         state.compose(106, 20).expect("composed frame");
         state.handle_input_bytes(b"\x01[");
         state.handle_input_bytes(b"vk");
-        assert!(state.selection.is_some());
+        assert!(state.selection.range.is_some());
         pane_surface.surface_revision += 1;
         pane_surface.panes[0].content_revision += 2;
         if screen_switch {
@@ -745,14 +751,14 @@ fn keyboard_selection_does_not_return_after_resize_or_screen_switch() {
             pane_surface.panes[0].inner_rect.width -= 1;
         }
         state.set_pane_surface(pane_surface);
-        assert!(state.selection.is_none());
+        assert!(state.selection.range.is_none());
         assert!(state.copy_mode.as_ref().unwrap().selection.is_none());
         state.compose(106, 20).expect("changed frame");
         let col = state.copy_mode.as_ref().unwrap().cursor.col + 1;
         let motion = state.handle_input_bytes(b"l");
         finish_copy_right(&mut state, &motion.actions, col);
         assert!(
-            state.selection.is_none(),
+            state.selection.range.is_none(),
             "movement must not resurrect the old anchor"
         );
     }
@@ -985,6 +991,7 @@ fn copy_search_owns_prompt_repeat_highlights_selection_and_restore() {
     );
     assert!(state
         .selection
+        .range
         .as_ref()
         .is_some_and(crate::selection::Selection::is_visible));
 
@@ -1740,10 +1747,11 @@ fn copy_mode_survives_mouse_motion_and_parks_across_focus_changes() {
     let mut other_selection =
         crate::selection::Selection::absolute_range("pane_2".to_owned(), (0, 0), (0, 1));
     assert!(other_selection.finish());
-    state.selection = Some(other_selection);
+    state.selection.range = Some(other_selection);
     state.set_snapshot(Box::new(unfocused));
     assert!(state
         .selection
+        .range
         .as_ref()
         .is_some_and(|selection| selection.pane_id == "pane_2"));
 
@@ -1753,12 +1761,13 @@ fn copy_mode_survives_mouse_motion_and_parks_across_focus_changes() {
     other_surface.surface_revision += 1;
     other_surface.panes[0].content_revision = 1;
     state.set_pane_surface(other_surface);
-    assert!(state.selection.is_some());
+    assert!(state.selection.range.is_some());
     state.set_snapshot(Box::new(snapshot()));
     assert_eq!(state.mode, ClientShellMode::Copy);
     assert!(state.copy_mode.is_some());
     assert!(state
         .selection
+        .range
         .as_ref()
         .is_some_and(|selection| selection.pane_id == "pane_1"));
     state.handle_raw_events(vec![RawInputEvent::Text(crate::input::TextCommit::new(
@@ -1767,6 +1776,7 @@ fn copy_mode_survives_mouse_motion_and_parks_across_focus_changes() {
     state.handle_raw_events(vec![RawInputEvent::Paste("ignored".into())]);
     assert!(state
         .selection
+        .range
         .as_ref()
         .is_some_and(|selection| selection.pane_id == "pane_1"));
 
@@ -1778,6 +1788,7 @@ fn copy_mode_survives_mouse_motion_and_parks_across_focus_changes() {
     assert_eq!(state.mode, ClientShellMode::Copy);
     assert!(state
         .selection
+        .range
         .as_ref()
         .is_some_and(|selection| selection.pane_id == "pane_1"));
 }
@@ -2012,6 +2023,7 @@ fn word_selection_result_survives_focus_snapshot_lag() {
     assert!(repaint);
     assert!(state
         .selection
+        .range
         .as_ref()
         .is_some_and(crate::selection::Selection::is_visible));
 }
@@ -2049,6 +2061,7 @@ fn copy_mode_repeat_during_projection_gap_stays_active() {
             assert_eq!(
                 state
                     .selection
+                    .range
                     .as_ref()
                     .expect("linewise selection")
                     .ordered_cells(),
@@ -2075,6 +2088,7 @@ fn copy_mode_repeat_during_projection_gap_stays_active() {
             assert_eq!(
                 state
                     .selection
+                    .range
                     .as_ref()
                     .expect("linewise selection")
                     .ordered_cells(),

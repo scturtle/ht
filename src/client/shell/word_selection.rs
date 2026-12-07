@@ -26,8 +26,8 @@ impl ClientShellState {
         outcome: &mut ClientShellInput,
     ) {
         let row = crate::selection::absolute_row_for_viewport(viewport_row, hit.scroll);
-        self.word_selection_generation = self.word_selection_generation.saturating_add(1);
-        self.word_selection_gesture = Some(ClientWordSelection {
+        self.selection.word_generation = self.selection.word_generation.saturating_add(1);
+        self.selection.word_gesture = Some(ClientWordSelection {
             pane_id: hit.pane_id.clone(),
             focus_confirmed: self
                 .endpoint
@@ -55,13 +55,13 @@ impl ClientShellState {
     }
 
     fn cancel_word_selection(&mut self) {
-        self.word_selection_gesture = None;
-        self.selection = None;
-        self.stop_selection_autoscroll();
+        self.selection.word_gesture = None;
+        self.selection.range = None;
+        self.selection.stop_autoscroll();
     }
 
     fn request_word_selection_row(&mut self, row: u32, outcome: &mut ClientShellInput) {
-        let Some(gesture) = self.word_selection_gesture.as_mut() else {
+        let Some(gesture) = self.selection.word_gesture.as_mut() else {
             return;
         };
         if gesture.pending_row.is_some() {
@@ -83,7 +83,7 @@ impl ClientShellState {
             PendingEndpointKind::WordSelection {
                 pane_id,
                 absolute_row: row,
-                generation: self.word_selection_generation,
+                generation: self.selection.word_generation,
             },
             outcome,
         ) {
@@ -96,7 +96,7 @@ impl ClientShellState {
         cursor: (u32, u16),
         outcome: &mut ClientShellInput,
     ) {
-        let Some(gesture) = self.word_selection_gesture.as_mut() else {
+        let Some(gesture) = self.selection.word_gesture.as_mut() else {
             return;
         };
         if gesture.released || gesture.cursor == cursor {
@@ -108,8 +108,8 @@ impl ClientShellState {
     }
 
     pub(super) fn finish_word_selection(&mut self, outcome: &mut ClientShellInput) {
-        self.stop_selection_autoscroll();
-        if let Some(gesture) = self.word_selection_gesture.as_mut() {
+        self.selection.stop_autoscroll();
+        if let Some(gesture) = self.selection.word_gesture.as_mut() {
             gesture.released = true;
         }
         // A pending row reply will finish the selection if its bounds are not ready yet.
@@ -117,7 +117,7 @@ impl ClientShellState {
     }
 
     fn update_word_selection(&mut self, outcome: &mut ClientShellInput) {
-        let Some(gesture) = self.word_selection_gesture.as_ref() else {
+        let Some(gesture) = self.selection.word_gesture.as_ref() else {
             return;
         };
         let Some((anchor_start, anchor_end)) = gesture.anchor_bounds else {
@@ -135,22 +135,22 @@ impl ClientShellState {
             .unwrap_or((gesture.cursor.1, gesture.cursor.1));
         let start = (gesture.anchor.0, anchor_start).min((gesture.cursor.0, start_col));
         let end = (gesture.anchor.0, anchor_end).max((gesture.cursor.0, end_col));
-        self.selection = Some(crate::selection::Selection::absolute_range(
+        self.selection.range = Some(crate::selection::Selection::absolute_range(
             gesture.pane_id.clone(),
             start,
             end,
         ));
         if gesture.released {
             let dragged = gesture.dragged;
-            if let Some(selection) = self.selection.as_mut() {
+            if let Some(selection) = self.selection.range.as_mut() {
                 selection.finish();
             }
-            self.word_selection_gesture = None;
+            self.selection.word_gesture = None;
             self.request_selection_copy(outcome, false);
             if dragged {
-                self.selection = None;
+                self.selection.range = None;
             } else {
-                self.selection_highlight_clear_deadline =
+                self.selection.highlight_clear_deadline =
                     Some(std::time::Instant::now() + std::time::Duration::from_millis(500));
             }
         }
@@ -164,8 +164,8 @@ impl ClientShellState {
         generation: u64,
         result: Result<crate::actions::ActionResult, CoreActionError>,
     ) -> (bool, Vec<ClientShellAction>) {
-        if self.word_selection_generation != generation
-            || self.word_selection_gesture.as_ref().is_none_or(|gesture| {
+        if self.selection.word_generation != generation
+            || self.selection.word_gesture.as_ref().is_none_or(|gesture| {
                 gesture.pane_id != pane_id || gesture.pending_row != Some(absolute_row)
             })
         {
@@ -196,7 +196,7 @@ impl ClientShellState {
                 return (true, Vec::new());
             }
         };
-        let Some(gesture) = self.word_selection_gesture.as_mut() else {
+        let Some(gesture) = self.selection.word_gesture.as_mut() else {
             return (false, Vec::new());
         };
         gesture.pending_row = None;

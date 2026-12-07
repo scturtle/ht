@@ -714,7 +714,7 @@ fn styled_client_composition_preserves_pane_hyperlinks() {
         let mut selection =
             crate::selection::Selection::absolute_range("pane_1".to_owned(), (0, 0), (0, 1));
         assert!(selection.finish());
-        state.selection = Some(selection);
+        state.selection.range = Some(selection);
         let frame = state.compose(106, 20).expect("composed frame");
         let hit = &state.hits.panes[0];
         let index = usize::from(hit.inner_rect.y) * usize::from(frame.width)

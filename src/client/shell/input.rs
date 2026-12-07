@@ -163,13 +163,8 @@ impl ClientShellState {
             outcome.repaint = true;
             return;
         }
-        self.word_selection_gesture = None;
-        if self.copy_or_terminal_mode() != ClientShellMode::Copy && self.selection.take().is_some()
-        {
-            self.stop_selection_autoscroll();
-            self.selection_highlight_clear_deadline = None;
-            outcome.repaint = true;
-        }
+        let keep_range = self.copy_or_terminal_mode() == ClientShellMode::Copy;
+        outcome.repaint |= self.selection.interrupt_for_input(keep_range);
         if self.insert_overlay_text(&text) {
             outcome.repaint = true;
         } else if self.overlay.is_none() && self.mode == ClientShellMode::Terminal {
@@ -401,15 +396,9 @@ impl ClientShellState {
         if matches!(key.code, KeyCode::Modifier(_)) {
             return None;
         }
-        self.word_selection_gesture = None;
-        if self.mode != ClientShellMode::Copy
-            && self.copy_or_terminal_mode() != ClientShellMode::Copy
-            && self.selection.take().is_some()
-        {
-            self.stop_selection_autoscroll();
-            self.selection_highlight_clear_deadline = None;
-            outcome.repaint = true;
-        }
+        let keep_range = self.mode == ClientShellMode::Copy
+            || self.copy_or_terminal_mode() == ClientShellMode::Copy;
+        outcome.repaint |= self.selection.interrupt_for_input(keep_range);
 
         match self.mode {
             ClientShellMode::Terminal => {
@@ -645,6 +634,7 @@ impl ClientShellState {
             overlay: self.overlay.as_ref().map(ClientShellOverlay::kind),
             retained_selection: self
                 .selection
+                .range
                 .as_ref()
                 .is_some_and(crate::selection::Selection::is_visible),
         }

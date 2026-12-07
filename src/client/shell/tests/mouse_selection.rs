@@ -8,12 +8,12 @@ fn selection_repaint_cadence_keeps_one_deadline_and_flushes_when_input_stops() {
     state.last_composed_at = Some(now);
     for elapsed in [1, 4, 8, 12, 15] {
         assert!(!state.request_selection_drag_repaint(now + ms(elapsed)));
-        assert_eq!(state.selection_repaint_deadline, Some(now + ms(16)));
+        assert_eq!(state.selection.repaint_deadline, Some(now + ms(16)));
     }
     assert_eq!(state.timer_delay(now + ms(8)), Some(ms(8)));
     assert!(!state.tick_selection_autoscroll(now + ms(15)).repaint);
     assert!(state.tick_selection_autoscroll(now + ms(16)).repaint);
-    assert!(state.selection_repaint_deadline.is_none());
+    assert!(state.selection.repaint_deadline.is_none());
     assert!(!state.tick_selection_autoscroll(now + ms(17)).repaint);
 }
 
@@ -34,16 +34,16 @@ fn selection_repaint_cadence_allows_immediate_paint_when_due() {
     assert!(state.request_selection_drag_repaint(now));
     state.last_composed_at = Some(now);
     assert!(state.request_selection_drag_repaint(now + std::time::Duration::from_millis(16)));
-    assert!(state.selection_repaint_deadline.is_none());
+    assert!(state.selection.repaint_deadline.is_none());
 }
 
 #[test]
 fn selection_repaint_cadence_does_not_leave_work_after_another_composition() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     let now = std::time::Instant::now();
-    state.selection_repaint_deadline = Some(now);
+    state.selection.repaint_deadline = Some(now);
     state.compose(106, 20).expect("frame");
-    assert!(state.selection_repaint_deadline.is_none());
+    assert!(state.selection.repaint_deadline.is_none());
     assert!(!state.tick_selection_autoscroll(now).repaint);
 }
 
@@ -63,7 +63,7 @@ fn selection_release_copies_latest_position_before_deferred_paint() {
     mouse.kind = MouseEventKind::Drag(MouseButton::Left);
     mouse.column += 2;
     state.handle_raw_events(vec![RawInputEvent::Mouse(mouse)]);
-    state.selection_repaint_deadline = Some(std::time::Instant::now());
+    state.selection.repaint_deadline = Some(std::time::Instant::now());
     mouse.kind = MouseEventKind::Up(MouseButton::Left);
     let release = state.handle_raw_events(vec![RawInputEvent::Mouse(mouse)]);
     assert!(release.repaint);
@@ -75,7 +75,7 @@ fn selection_release_copies_latest_position_before_deferred_paint() {
                     if params.cursor == crate::actions::PaneTextPoint { row: 0, col: 2 })
     ));
     state.compose(106, 20).expect("release frame");
-    assert!(state.selection_repaint_deadline.is_none());
+    assert!(state.selection.repaint_deadline.is_none());
 }
 
 #[test]
@@ -173,7 +173,7 @@ fn ctrl_click_without_a_web_link_keeps_normal_pane_mouse_routing() {
             ));
         } else {
             assert!(outcome.requests.is_empty());
-            assert!(state.selection.is_some());
+            assert!(state.selection.range.is_some());
         }
     }
 }
@@ -192,15 +192,15 @@ fn client_double_click_selects_word_and_copies_only_after_release() {
         let mut actions = word_row_reply(&mut state, &initial, "alpha bravo charlie");
         if !release_before_response {
             assert!(actions.is_empty(), "holding the second press must not copy");
-            assert!(state.selection.as_ref().unwrap().is_in_progress());
+            assert!(state.selection.range.as_ref().unwrap().is_in_progress());
             state.tick_copy_feedback(std::time::Instant::now() + std::time::Duration::from_secs(1));
-            assert!(state.selection.as_ref().unwrap().is_visible());
+            assert!(state.selection.range.as_ref().unwrap().is_visible());
             assert!(state.copy_feedback.is_none());
             actions = word_drag_mouse(&mut state, release, 0, 8).actions;
         }
-        assert!(state.selection.as_ref().unwrap().is_finalized());
+        assert!(state.selection.range.as_ref().unwrap().is_finalized());
         assert_eq!(
-            state.selection.as_ref().unwrap().ordered_cells(),
+            state.selection.range.as_ref().unwrap().ordered_cells(),
             ((0, 6), (0, 10))
         );
         assert!(
@@ -218,8 +218,8 @@ fn client_double_click_selects_word_and_copies_only_after_release() {
         assert!(
             matches!(&copied[..], [ClientShellAction::ClipboardWrite(bytes)] if bytes == b"bravo")
         );
-        assert!(state.tick_copy_feedback(state.selection_highlight_clear_deadline.unwrap()));
-        assert!(state.selection.is_none());
+        assert!(state.tick_copy_feedback(state.selection.highlight_clear_deadline.unwrap()));
+        assert!(state.selection.range.is_none());
     }
 }
 
@@ -287,7 +287,10 @@ fn word_row_reply(state: &mut ClientShellState, id: &str, text: &str) -> Vec<Cli
 fn start_word_drag(state: &mut ClientShellState) -> String {
     word_drag_mouse(state, MouseEventKind::Down(MouseButton::Left), 0, 8);
     word_drag_mouse(state, MouseEventKind::Up(MouseButton::Left), 0, 8);
-    assert!(state.selection.is_none(), "plain clicks must not select");
+    assert!(
+        state.selection.range.is_none(),
+        "plain clicks must not select"
+    );
     let second = word_drag_mouse(state, MouseEventKind::Down(MouseButton::Left), 0, 8);
     assert!(second.actions.iter().any(|action| matches!(action, ClientShellAction::Endpoint { request, .. }
         if matches!(&request.action, crate::actions::Action::PaneSelectionRead(params)
@@ -312,14 +315,17 @@ fn double_click_drag_selects_whole_words_in_both_directions() {
             motion.actions.is_empty(),
             "reuse the row while dragging within it"
         );
-        assert_eq!(state.selection.as_ref().unwrap().ordered_cells(), expected);
+        assert_eq!(
+            state.selection.range.as_ref().unwrap().ordered_cells(),
+            expected
+        );
     }
     let released = word_drag_mouse(&mut state, MouseEventKind::Up(MouseButton::Left), 0, 16);
     assert!(matches!(released.actions.as_slice(),
         [ClientShellAction::Endpoint { request, .. }]
         if matches!(&request.action, crate::actions::Action::PaneSelectionRead(params)
             if params.anchor.col == 6 && params.cursor.col == 18)));
-    assert!(state.selection.is_none());
+    assert!(state.selection.range.is_none());
 }
 
 #[test]
@@ -392,7 +398,7 @@ fn double_click_drag_ignores_row_reply_after_typing_or_new_click() {
             word_drag_mouse(&mut state, MouseEventKind::Up(MouseButton::Left), 0, 0);
         }
         assert!(word_row_reply(&mut state, &row_id, "delta echo foxtrot").is_empty());
-        assert!(state.selection.is_none());
+        assert!(state.selection.range.is_none());
     }
 }
 
@@ -405,10 +411,10 @@ fn double_click_drag_survives_focus_lag_after_anchor_reply() {
     lagging.focused_pane_id = None;
     lagging.panes[0].focused = false;
     state.set_snapshot(Box::new(lagging));
-    assert!(state.selection.is_some());
+    assert!(state.selection.range.is_some());
     word_drag_mouse(&mut state, MouseEventKind::Drag(MouseButton::Left), 0, 14);
     assert_eq!(
-        state.selection.as_ref().unwrap().ordered_cells(),
+        state.selection.range.as_ref().unwrap().ordered_cells(),
         ((0, 6), (0, 18))
     );
     let released = word_drag_mouse(&mut state, MouseEventKind::Up(MouseButton::Left), 0, 14);
@@ -426,7 +432,7 @@ fn double_click_drag_invalidates_cached_boundaries_outside_selected_cells() {
     changed.frame.cells[14].symbol = " ".into();
     state.set_pane_surface(changed);
     assert!(
-        state.selection.is_none(),
+        state.selection.range.is_none(),
         "unchanged selected cells do not validate cached boundaries outside the selection"
     );
     assert!(
@@ -439,7 +445,7 @@ fn double_click_drag_invalidates_cached_boundaries_outside_selected_cells() {
             .actions
             .is_empty()
     );
-    assert!(state.selection.is_none());
+    assert!(state.selection.range.is_none());
 }
 
 #[test]
@@ -457,8 +463,8 @@ fn same_boot_word_selection_tracks_content_changes() {
         state.set_snapshot(snapshot);
         state.set_pane_surface(next_surface);
 
-        assert_eq!(state.selection.is_some(), !content_changed);
-        assert_eq!(state.word_selection_gesture.is_some(), !content_changed);
+        assert_eq!(state.selection.range.is_some(), !content_changed);
+        assert_eq!(state.selection.word_gesture.is_some(), !content_changed);
     }
 }
 
@@ -491,7 +497,7 @@ fn double_click_release_ignores_reply_after_focus_or_content_changes() {
             word_row_reply(&mut state, &initial, "alpha bravo charlie").is_empty(),
             "a stale released gesture must not copy"
         );
-        assert!(state.selection.is_none());
+        assert!(state.selection.range.is_none());
     }
 }
 
@@ -515,10 +521,10 @@ fn double_click_drag_resize_cancels_pending_word_lookup() {
         state.set_pane_surface(resized);
         assert!(word_row_reply(&mut state, &pending, "alpha bravo charlie extra").is_empty());
         assert!(
-            state.selection.is_none(),
+            state.selection.range.is_none(),
             "a late reply must not restore a resized selection"
         );
-        assert!(state.selection_autoscroll.is_none());
+        assert!(state.selection.autoscroll.is_none());
     }
 }
 
@@ -533,14 +539,14 @@ fn double_click_drag_autoscroll_keeps_absolute_word_anchor() {
     let initial = start_word_drag(&mut state);
     word_row_reply(&mut state, &initial, "alpha bravo charlie");
     word_drag_mouse(&mut state, MouseEventKind::Drag(MouseButton::Left), 0, 14);
-    let tick = state.tick_selection_autoscroll(state.selection_autoscroll_deadline.unwrap());
+    let tick = state.tick_selection_autoscroll(state.selection.autoscroll_deadline.unwrap());
     word_row_reply(
         &mut state,
         &word_read_id(&tick.actions),
         "delta echo foxtrot",
     );
     assert_eq!(
-        state.selection.as_ref().unwrap().ordered_cells(),
+        state.selection.range.as_ref().unwrap().ordered_cells(),
         ((4, 11), (5, 10))
     );
     let released = word_drag_mouse(&mut state, MouseEventKind::Up(MouseButton::Left), 0, 14);
@@ -548,8 +554,8 @@ fn double_click_drag_autoscroll_keeps_absolute_word_anchor() {
         [ClientShellAction::Endpoint { request, .. }]
         if matches!(&request.action, crate::actions::Action::PaneSelectionRead(params)
             if params.anchor.row == 4 && params.cursor.row == 5)));
-    assert!(state.selection.is_none());
-    assert!(state.selection_autoscroll.is_none());
+    assert!(state.selection.range.is_none());
+    assert!(state.selection.autoscroll.is_none());
 }
 
 #[test]
@@ -595,8 +601,8 @@ fn pane_content_updates_preserve_live_ranges_until_geometry_or_screen_changes() 
         pane.inner_rect.y + 1,
     )]);
 
-    assert!(drag.repaint || state.selection_repaint_deadline.is_some());
-    let selection = state.selection.as_ref().expect("visible selection");
+    assert!(drag.repaint || state.selection.repaint_deadline.is_some());
+    let selection = state.selection.range.as_ref().expect("visible selection");
     assert!(selection.is_visible());
     assert_eq!(selection.ordered_cells(), ((12, 0), (12, 1)));
 
@@ -604,7 +610,7 @@ fn pane_content_updates_preserve_live_ranges_until_geometry_or_screen_changes() 
     replaced_surface.frame.cells[4].symbol = "X".into();
     state.set_pane_surface(replaced_surface);
     assert_eq!(
-        state.selection.as_ref().unwrap().ordered_cells(),
+        state.selection.range.as_ref().unwrap().ordered_cells(),
         ((12, 0), (12, 1))
     );
 
@@ -628,16 +634,16 @@ fn pane_content_updates_preserve_live_ranges_until_geometry_or_screen_changes() 
         }),
         super::super::surface_patch::ClientPaneSurfacePatchOutcome::Applied(_)
     ));
-    assert!(state.selection.as_ref().unwrap().is_in_progress());
+    assert!(state.selection.range.as_ref().unwrap().is_in_progress());
     assert_eq!(
-        state.selection.as_ref().unwrap().ordered_cells(),
+        state.selection.range.as_ref().unwrap().ordered_cells(),
         ((12, 0), (12, 1))
     );
 
     for (surface_revision, content_revision, width, alternate_screen_active) in
         [(5, 6, 4, false), (6, 8, 3, false)]
     {
-        state.selection = Some(crate::selection::Selection::absolute_anchor(
+        state.selection.range = Some(crate::selection::Selection::absolute_anchor(
             "pane_1".to_owned(),
             (12, 0),
         ));
@@ -646,7 +652,7 @@ fn pane_content_updates_preserve_live_ranges_until_geometry_or_screen_changes() 
         changed_surface.panes[0].inner_rect.width = width;
         changed_surface.panes[0].alternate_screen_active = alternate_screen_active;
         state.set_pane_surface(changed_surface);
-        assert!(state.selection.is_none());
+        assert!(state.selection.range.is_none());
     }
 }
 

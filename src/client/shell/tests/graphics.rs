@@ -327,7 +327,7 @@ fn selection_copy_cursor_and_search_hide_only_the_highlighted_images() {
     state.set_pane_surface(surface);
     state.compose(106, 20).unwrap();
     assert!(state.enter_copy_mode(&mut ClientShellInput::default()));
-    state.selection = Some(crate::selection::Selection::absolute_range(
+    state.selection.range = Some(crate::selection::Selection::absolute_range(
         "pane_1".into(),
         (0, 0),
         (0, 0),
@@ -354,7 +354,7 @@ fn selection_copy_cursor_and_search_hide_only_the_highlighted_images() {
     ));
     state.mode = ClientShellMode::Terminal;
     state.copy_mode = None;
-    state.selection = None;
+    state.selection.range = None;
     let frame = state.compose(106, 20).unwrap();
     for point in points {
         assert!(is_placed(

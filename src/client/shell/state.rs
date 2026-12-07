@@ -342,40 +342,6 @@ pub(super) struct ClientInputContext {
 
 type ClientInputLeases = crate::input::InputLeaseTable<u8, ClientInputContext, String>;
 
-#[derive(Clone, Debug)]
-pub(super) struct ClientPaneClick {
-    pub(super) pane_id: String,
-    pub(super) viewport_row: u16,
-    pub(super) col: u16,
-    pub(super) at: std::time::Instant,
-}
-
-impl ClientPaneClick {
-    pub(super) fn is_double_click_for(&self, next: &Self) -> bool {
-        self.pane_id == next.pane_id
-            && next.at.duration_since(self.at) <= std::time::Duration::from_millis(350)
-            && self.viewport_row.abs_diff(next.viewport_row) <= 1
-            && self.col.abs_diff(next.col) <= 1
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ClientSelectionAutoscrollDirection {
-    Up,
-    Down,
-}
-
-#[derive(Clone, Debug)]
-pub(super) struct ClientSelectionAutoscroll {
-    pub(super) pane_id: String,
-    pub(super) direction: ClientSelectionAutoscrollDirection,
-    pub(super) last_mouse_column: u16,
-    pub(super) last_mouse_row: u16,
-    pub(super) inner_rect: Rect,
-    pub(super) offset_from_bottom: usize,
-    pub(super) max_offset_from_bottom: usize,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ClientCopySelection {
     Character {
@@ -469,7 +435,6 @@ pub(crate) struct ClientShellState {
     pub(super) mobile_switcher_suspended: bool,
     pub(super) last_composed_size: Option<(u16, u16)>,
     pub(super) last_composed_at: Option<std::time::Instant>,
-    pub(super) selection_repaint_deadline: Option<std::time::Instant>,
     pub(super) hits: ShellHitMap,
     pub(super) endpoint: ClientShellEndpoint,
     pub(super) mode: ClientShellMode,
@@ -488,13 +453,7 @@ pub(crate) struct ClientShellState {
     /// The focused pane asks for every key as an escape code, so Herdr pushed
     /// report-all to the host; plain text input then reaches it as text.
     pub(super) host_reports_all_keys: bool,
-    pub(super) selection: Option<crate::selection::Selection<String>>,
-    pub(super) last_pane_click: Option<ClientPaneClick>,
-    pub(super) selection_autoscroll: Option<ClientSelectionAutoscroll>,
-    pub(super) selection_autoscroll_deadline: Option<std::time::Instant>,
-    pub(super) selection_highlight_clear_deadline: Option<std::time::Instant>,
-    pub(super) word_selection_gesture: Option<ClientWordSelection>,
-    pub(super) word_selection_generation: u64,
+    pub(super) selection: selection::SelectionSession,
     pub(super) copy_mode: Option<ClientCopyModeState>,
     pub(super) copy_pipeline: copy_mode::CopyPipeline,
     pub(super) pane_scroll: pane_scroll::PaneScrollTracker,
@@ -532,7 +491,6 @@ impl ClientShellState {
             mobile_switcher_suspended: false,
             last_composed_size: None,
             last_composed_at: None,
-            selection_repaint_deadline: None,
             hits: ShellHitMap::default(),
             endpoint: ClientShellEndpoint::default(),
             mode: ClientShellMode::Terminal,
@@ -545,13 +503,7 @@ impl ClientShellState {
             host_reports_key_releases: false,
             host_erase_is_ctrl_h: false,
             host_reports_all_keys: false,
-            selection: None,
-            last_pane_click: None,
-            selection_autoscroll: None,
-            selection_autoscroll_deadline: None,
-            selection_highlight_clear_deadline: None,
-            word_selection_gesture: None,
-            word_selection_generation: 0,
+            selection: Default::default(),
             copy_mode: None,
             copy_pipeline: Default::default(),
             pane_scroll: Default::default(),
@@ -620,7 +572,6 @@ impl ClientShellState {
         self.mobile_switcher_suspended = false;
         self.last_composed_size = None;
         self.last_composed_at = None;
-        self.selection_repaint_deadline = None;
         self.pending_requests.clear();
         self.pane_scroll.clear();
         self.endpoint_notice_seen.clear();
@@ -636,12 +587,7 @@ impl ClientShellState {
         self.pane_mouse_gesture = None;
         self.link_hover = None;
         self.url_click_consumes_until_up = false;
-        self.selection = None;
-        self.last_pane_click = None;
-        self.selection_autoscroll = None;
-        self.selection_autoscroll_deadline = None;
-        self.selection_highlight_clear_deadline = None;
-        self.word_selection_gesture = None;
+        self.selection.reset_for_new_boot();
         self.copy_mode = None;
         if self.mode == ClientShellMode::Copy {
             self.mode = ClientShellMode::Terminal;
@@ -672,28 +618,7 @@ impl ClientShellState {
                     a.pane_id != b.pane_id || a.tab_id != b.tab_id || a.label != b.label
                 })
         });
-        let selection_focus_lost = if let Some(gesture) = self.word_selection_gesture.as_mut() {
-            let focused_pane = snapshot.focused_pane_id.as_deref();
-            // Remember confirmed focus across intermediate snapshots with no
-            // focused pane, without rejecting the gesture's in-flight focus request.
-            gesture.focus_confirmed |= focused_pane == Some(gesture.pane_id.as_str());
-            snapshot.pane(&gesture.pane_id).is_none()
-                || (gesture.focus_confirmed
-                    && focused_pane.is_some_and(|pane_id| pane_id != gesture.pane_id))
-        } else {
-            self.selection.as_ref().is_some_and(|selection| {
-                snapshot.focused_pane_id.as_deref() != Some(selection.pane_id.as_str())
-                    || snapshot.pane(&selection.pane_id).is_none()
-            })
-        };
-        if selection_focus_lost {
-            self.selection = None;
-            self.selection_autoscroll = None;
-            self.selection_autoscroll_deadline = None;
-            self.selection_highlight_clear_deadline = None;
-            self.word_selection_gesture = None;
-            self.last_pane_click = None;
-        }
+        self.selection.observe_focus(&snapshot);
         if let Some(copy_pane_id) = self
             .copy_mode
             .as_ref()
@@ -705,7 +630,7 @@ impl ClientShellState {
                 if self.mode == ClientShellMode::Terminal {
                     self.mode = ClientShellMode::Copy;
                 }
-                if self.selection.is_none() {
+                if self.selection.range.is_none() {
                     self.sync_copy_selection();
                 }
             } else {
@@ -715,12 +640,11 @@ impl ClientShellState {
                 }
                 if self
                     .selection
+                    .range
                     .as_ref()
                     .is_some_and(|selection| selection.pane_id == copy_pane_id)
                 {
-                    self.selection = None;
-                    self.stop_selection_autoscroll();
-                    self.selection_highlight_clear_deadline = None;
+                    self.selection.discard_range();
                 }
                 if self.mode == ClientShellMode::Copy {
                     self.mode = ClientShellMode::Terminal;
@@ -765,36 +689,8 @@ impl ClientShellState {
             return;
         }
         self.acknowledge_active_surface_agents(&surface);
-        let selection_pane = match &self.word_selection_gesture {
-            Some(gesture) => Some(&gesture.pane_id),
-            None => self.selection.as_ref().map(|selection| &selection.pane_id),
-        };
-        let selection_invalidated = selection_pane.is_some_and(|pane_id| {
-            let Some(previous_surface) = self.pane_surface.as_ref() else {
-                return false;
-            };
-            let previous = previous_surface
-                .panes
-                .iter()
-                .find(|pane| &pane.pane_id == pane_id);
-            let next = surface.panes.iter().find(|pane| &pane.pane_id == pane_id);
-            let (Some(previous), Some(next)) = (previous, next) else {
-                return false;
-            };
-            previous.inner_rect.width != next.inner_rect.width
-                || previous.inner_rect.height != next.inner_rect.height
-                || previous.alternate_screen_active != next.alternate_screen_active
-                // Ordinary selections are live buffer ranges. Only word gestures
-                // cache content-dependent boundaries that output can invalidate.
-                || (self.word_selection_gesture.is_some()
-                    && previous.content_revision != next.content_revision)
-        });
-        if selection_invalidated {
-            self.word_selection_gesture = None;
-            self.selection = None;
-            self.stop_selection_autoscroll();
-            self.selection_highlight_clear_deadline = None;
-        }
+        self.selection
+            .observe_surface(self.pane_surface.as_ref(), &surface);
         for pane in &surface.panes {
             self.pane_scroll.observe_surface(pane);
         }
@@ -831,12 +727,11 @@ impl ClientShellState {
         }
         if invalidated_copy_pane.as_ref().is_some_and(|pane_id| {
             self.selection
+                .range
                 .as_ref()
                 .is_some_and(|selection| &selection.pane_id == pane_id)
         }) {
-            self.selection = None;
-            self.stop_selection_autoscroll();
-            self.selection_highlight_clear_deadline = None;
+            self.selection.discard_range();
         }
         self.graphics
             .set_scene(std::mem::take(&mut surface.graphics));
@@ -864,14 +759,7 @@ impl ClientShellState {
             self.copy_feedback_deadline = None;
             repaint = true;
         }
-        if self
-            .selection_highlight_clear_deadline
-            .is_some_and(|deadline| now >= deadline)
-        {
-            self.selection = None;
-            self.selection_highlight_clear_deadline = None;
-            repaint = true;
-        }
+        repaint |= self.selection.expire_highlight(now);
         repaint
     }
 
@@ -907,9 +795,10 @@ impl ClientShellState {
     /// times a second for a repaint that would draw nothing.
     pub(crate) fn timer_delay(&self, now: std::time::Instant) -> Option<std::time::Duration> {
         let cap = std::time::Duration::from_millis(100);
-        self.selection_autoscroll_deadline
+        self.selection
+            .autoscroll_deadline
             .into_iter()
-            .chain(self.selection_repaint_deadline)
+            .chain(self.selection.repaint_deadline)
             .min()
             .map(|deadline| deadline.saturating_duration_since(now).min(cap))
     }

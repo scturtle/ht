@@ -105,7 +105,7 @@ impl ClientShellState {
     }
 
     pub(super) fn request_selection_copy(&mut self, outcome: &mut ClientShellInput, live: bool) {
-        let Some(selection) = self.selection.as_ref() else {
+        let Some(selection) = self.selection.range.as_ref() else {
             return;
         };
         let pane_id = selection.pane_id.clone();

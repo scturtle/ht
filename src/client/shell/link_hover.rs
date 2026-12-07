@@ -117,7 +117,7 @@ impl ClientShellState {
         else {
             return false;
         };
-        self.last_pane_click = None;
+        self.selection.last_click = None;
         self.url_click_consumes_until_up = true;
         outcome.actions.push(ClientShellAction::OpenSafeWebUrl(uri));
         true

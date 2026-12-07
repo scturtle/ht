@@ -25,6 +25,7 @@ mod mouse;
 mod overlay_input;
 mod pane_scroll;
 mod render;
+mod selection;
 mod state;
 #[cfg(test)]
 mod surface_patch;

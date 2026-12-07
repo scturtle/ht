@@ -135,9 +135,7 @@ impl ClientShellState {
                     .saturating_add(u32::from(hit.inner_rect.height.saturating_sub(1))),
                 col: 0,
             });
-        self.selection = None;
-        self.stop_selection_autoscroll();
-        self.selection_highlight_clear_deadline = None;
+        self.selection.discard_range();
         self.copy_pipeline.reset();
         let (content_revision, alternate_screen_active) = self
             .pane_surface
@@ -194,7 +192,7 @@ impl ClientShellState {
                         copy_mode.search_direction = None;
                         copy_mode.invalidate_search_results();
                     }
-                    self.selection = None;
+                    self.selection.range = None;
                 } else {
                     self.exit_copy_mode(false, outcome);
                 }
@@ -676,7 +674,7 @@ impl ClientShellState {
             copy_mode.selection = Some(ClientCopySelection::Linewise {
                 anchor_row: copy_mode.cursor.row,
             });
-            self.selection = Some(crate::selection::Selection::line_range(
+            self.selection.range = Some(crate::selection::Selection::line_range(
                 copy_mode.pane_id.clone(),
                 copy_mode.cursor.row,
                 copy_mode.cursor.row,
@@ -686,7 +684,7 @@ impl ClientShellState {
             copy_mode.selection = Some(ClientCopySelection::Character {
                 anchor: copy_mode.cursor,
             });
-            self.selection = Some(crate::selection::Selection::absolute_anchor(
+            self.selection.range = Some(crate::selection::Selection::absolute_anchor(
                 copy_mode.pane_id.clone(),
                 (copy_mode.cursor.row, copy_mode.cursor.col),
             ));
@@ -700,7 +698,7 @@ impl ClientShellState {
         let Some(selection) = copy_mode.selection else {
             return;
         };
-        self.selection = Some(match selection {
+        self.selection.range = Some(match selection {
             ClientCopySelection::Character { anchor } => {
                 crate::selection::Selection::absolute_range(
                     copy_mode.pane_id.clone(),
@@ -837,6 +835,7 @@ impl ClientShellState {
     pub(super) fn exit_copy_mode(&mut self, copy: bool, outcome: &mut ClientShellInput) {
         let live_selection = self
             .selection
+            .range
             .as_ref()
             .is_some_and(crate::selection::Selection::is_visible);
         if copy && !live_selection {
@@ -846,7 +845,7 @@ impl ClientShellState {
                     .and_then(|index| copy_mode.search_matches.get(index).copied())
                     .map(|text_match| (copy_mode.pane_id.clone(), text_match))
             }) {
-                self.selection = Some(crate::selection::Selection::absolute_range(
+                self.selection.range = Some(crate::selection::Selection::absolute_range(
                     pane_id,
                     (text_match.start.row, text_match.start.col),
                     (text_match.end.row, text_match.end.col),
@@ -860,6 +859,7 @@ impl ClientShellState {
         if copy
             && self
                 .selection
+                .range
                 .as_ref()
                 .is_some_and(crate::selection::Selection::is_visible)
         {
@@ -867,8 +867,8 @@ impl ClientShellState {
             // a search match, retain the revision that established its boundaries.
             self.request_selection_copy(outcome, live_selection);
         }
-        self.selection = None;
-        self.selection_highlight_clear_deadline = None;
+        self.selection.range = None;
+        self.selection.highlight_clear_deadline = None;
         self.push_pane_scroll_offset(copy_mode.pane_id, 0, outcome);
         self.mode = ClientShellMode::Terminal;
         outcome.repaint = true;

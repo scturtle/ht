@@ -51,7 +51,7 @@ fn ctrl_hover_underlines_wrapped_segments_and_caches_the_link() {
     let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(moved)]);
     assert!(outcome.actions.is_empty());
     assert!(!outcome.repaint);
-    assert!(state.selection.is_none());
+    assert!(state.selection.range.is_none());
 }
 
 #[test]

@@ -150,7 +150,7 @@ impl ClientShellState {
         rows: u16,
     ) -> Option<crate::client::frame_output::ComposedFrame> {
         self.last_composed_at = Some(std::time::Instant::now());
-        self.selection_repaint_deadline = None;
+        self.selection.repaint_deadline = None;
         let layout = self.layout(cols, rows);
         let mobile_layout = !layout.mobile_header.is_empty();
         if !mobile_layout {
@@ -251,6 +251,7 @@ impl ClientShellState {
         let mut occlusion = crate::kitty_graphics::surface::Occlusion::default();
         let has_selection = self
             .selection
+            .range
             .as_ref()
             .is_some_and(|selection| selection.is_visible());
         let has_search = self
@@ -278,19 +279,23 @@ impl ClientShellState {
                         copy_mode.pane_id == hit.pane_id
                             && self
                                 .selection
+                                .range
                                 .as_ref()
                                 .is_some_and(|selection| selection.pane_id == hit.pane_id)
                     });
                 if !selection_is_stale_copy_projection {
-                    if let Some(selection) =
-                        self.selection.as_ref().filter(|s| s.pane_id == hit.pane_id)
+                    if let Some(selection) = self
+                        .selection
+                        .range
+                        .as_ref()
+                        .filter(|s| s.pane_id == hit.pane_id)
                     {
                         for rect in selection.visible_rects(hit.inner_rect, hit.scroll) {
                             occlusion.cover(rect);
                         }
                     }
                     crate::ui::render_selection_highlight(
-                        self.selection.as_ref(),
+                        self.selection.range.as_ref(),
                         &mut composed,
                         &hit.pane_id,
                         hit.inner_rect,

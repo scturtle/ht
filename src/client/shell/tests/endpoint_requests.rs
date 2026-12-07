@@ -258,7 +258,7 @@ fn old_boot_queued_request_is_cancelled_without_blocking_the_current_boot() {
 fn failed_selection_copy_does_not_send_terminal_input() {
     let mut state = state_with_snapshot(snapshot());
     state.set_pane_surface(surface());
-    state.selection = Some(crate::selection::Selection::absolute_range(
+    state.selection.range = Some(crate::selection::Selection::absolute_range(
         "pane_1".into(),
         (0, 0),
         (0, 2),

@@ -1,4 +1,7 @@
 use super::local_scroll::LocalScrollTarget;
+use super::selection::{
+    ClientPaneClick, ClientSelectionAutoscroll, ClientSelectionAutoscrollDirection,
+};
 use super::*;
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 
@@ -21,11 +24,6 @@ impl ClientShellState {
         })
     }
 
-    pub(super) fn stop_selection_autoscroll(&mut self) {
-        self.selection_autoscroll = None;
-        self.selection_autoscroll_deadline = None;
-    }
-
     fn selection_edge_scroll_lines(distance: u16) -> usize {
         usize::from(distance).saturating_mul(3).clamp(3, 15)
     }
@@ -33,7 +31,8 @@ impl ClientShellState {
     fn selection_scroll_metrics(&self, hit: &PaneHit) -> Option<crate::pane::ScrollMetrics> {
         let metrics = hit.scroll?;
         Some(
-            self.selection_autoscroll
+            self.selection
+                .autoscroll
                 .as_ref()
                 .filter(|autoscroll| autoscroll.pane_id == hit.pane_id)
                 .map_or(metrics, |autoscroll| crate::pane::ScrollMetrics {
@@ -45,7 +44,7 @@ impl ClientShellState {
     }
 
     fn active_selection_pane(&self) -> Option<PaneHit> {
-        let pane_id = if let Some(gesture) = self.word_selection_gesture.as_ref() {
+        let pane_id = if let Some(gesture) = self.selection.word_gesture.as_ref() {
             if gesture.released {
                 return None;
             }
@@ -53,6 +52,7 @@ impl ClientShellState {
         } else {
             &self
                 .selection
+                .range
                 .as_ref()
                 .filter(|selection| selection.is_in_progress())?
                 .pane_id
@@ -72,7 +72,7 @@ impl ClientShellState {
         metrics: Option<crate::pane::ScrollMetrics>,
         outcome: &mut ClientShellInput,
     ) {
-        if self.word_selection_gesture.is_some() {
+        if self.selection.word_gesture.is_some() {
             let viewport_row = row
                 .saturating_sub(hit.inner_rect.y)
                 .min(hit.inner_rect.height.saturating_sub(1));
@@ -81,7 +81,7 @@ impl ClientShellState {
                 .min(hit.inner_rect.width.saturating_sub(1));
             let absolute_row = crate::selection::absolute_row_for_viewport(viewport_row, metrics);
             self.drag_word_selection((absolute_row, col), outcome);
-        } else if let Some(selection) = self.selection.as_mut() {
+        } else if let Some(selection) = self.selection.range.as_mut() {
             selection.drag(column, row, hit.inner_rect, metrics);
         }
     }
@@ -96,32 +96,34 @@ impl ClientShellState {
         let metrics = self.selection_scroll_metrics(hit);
         let was_dragging = self
             .selection
+            .range
             .as_ref()
             .is_some_and(crate::selection::Selection::is_dragging);
-        let moved_from_anchor = self.selection.as_ref().is_some_and(|selection| {
+        let moved_from_anchor = self.selection.range.as_ref().is_some_and(|selection| {
             let (anchor_row, anchor_col) = selection.anchor_screen_pos(hit.inner_rect, metrics);
             anchor_row != row || anchor_col != column
         });
         self.update_selection_cursor_with_metrics(hit, column, row, metrics, outcome);
         let is_dragging = self
-            .word_selection_gesture
+            .selection
+            .word_gesture
             .as_ref()
             .map_or(was_dragging || moved_from_anchor, |gesture| gesture.dragged);
         if is_dragging {
-            if let Some(selection) = self.selection.as_mut() {
+            if let Some(selection) = self.selection.range.as_mut() {
                 if selection.is_just_click() {
                     selection.force_dragging();
                 }
             }
-            self.last_pane_click = None;
+            self.selection.last_click = None;
         }
         if !is_dragging {
-            self.stop_selection_autoscroll();
+            self.selection.stop_autoscroll();
             return;
         }
 
         let Some(metrics) = metrics else {
-            self.stop_selection_autoscroll();
+            self.selection.stop_autoscroll();
             return;
         };
         let top = hit.inner_rect.y;
@@ -141,7 +143,7 @@ impl ClientShellState {
         } else if row == bottom {
             (ClientSelectionAutoscrollDirection::Down, 0)
         } else {
-            self.stop_selection_autoscroll();
+            self.selection.stop_autoscroll();
             return;
         };
 
@@ -162,7 +164,7 @@ impl ClientShellState {
             self.update_selection_cursor_with_metrics(hit, column, row, Some(projected), outcome);
             self.push_pane_scroll_offset(hit.pane_id.clone(), offset_from_bottom, outcome);
         }
-        self.selection_autoscroll = Some(ClientSelectionAutoscroll {
+        self.selection.autoscroll = Some(ClientSelectionAutoscroll {
             pane_id: hit.pane_id.clone(),
             direction,
             last_mouse_column: column,
@@ -171,7 +173,7 @@ impl ClientShellState {
             offset_from_bottom,
             max_offset_from_bottom: metrics.max_offset_from_bottom,
         });
-        self.selection_autoscroll_deadline =
+        self.selection.autoscroll_deadline =
             Some(std::time::Instant::now() + SELECTION_AUTOSCROLL_INTERVAL);
     }
 
@@ -224,8 +226,8 @@ impl ClientShellState {
         let deadline = self
             .last_composed_at
             .map(|last| last + SELECTION_REPAINT_INTERVAL);
-        self.selection_repaint_deadline = deadline.filter(|deadline| now < *deadline);
-        self.selection_repaint_deadline.is_none()
+        self.selection.repaint_deadline = deadline.filter(|deadline| now < *deadline);
+        self.selection.repaint_deadline.is_none()
     }
 
     pub(crate) fn tick_selection_autoscroll(
@@ -234,32 +236,34 @@ impl ClientShellState {
     ) -> ClientShellInput {
         let mut outcome = ClientShellInput::default();
         if self
-            .selection_repaint_deadline
+            .selection
+            .repaint_deadline
             .is_some_and(|deadline| now >= deadline)
         {
-            self.selection_repaint_deadline = None;
+            self.selection.repaint_deadline = None;
             outcome.repaint = true;
         }
         if self
-            .selection_autoscroll_deadline
+            .selection
+            .autoscroll_deadline
             .is_none_or(|deadline| now < deadline)
         {
             return outcome;
         }
-        let Some(mut autoscroll) = self.selection_autoscroll.clone() else {
-            self.selection_autoscroll_deadline = None;
+        let Some(mut autoscroll) = self.selection.autoscroll.clone() else {
+            self.selection.autoscroll_deadline = None;
             return outcome;
         };
-        let dragging = self.word_selection_gesture.as_ref().map_or_else(
+        let dragging = self.selection.word_gesture.as_ref().map_or_else(
             || {
-                self.selection.as_ref().is_some_and(|selection| {
+                self.selection.range.as_ref().is_some_and(|selection| {
                     selection.pane_id == autoscroll.pane_id && selection.is_dragging()
                 })
             },
             |gesture| gesture.pane_id == autoscroll.pane_id && gesture.dragged && !gesture.released,
         );
         if !dragging {
-            self.stop_selection_autoscroll();
+            self.selection.stop_autoscroll();
             return outcome;
         }
         let Some(hit) = self
@@ -269,11 +273,11 @@ impl ClientShellState {
             .find(|hit| hit.pane_id == autoscroll.pane_id)
             .cloned()
         else {
-            self.stop_selection_autoscroll();
+            self.selection.stop_autoscroll();
             return outcome;
         };
         if hit.inner_rect != autoscroll.inner_rect {
-            self.stop_selection_autoscroll();
+            self.selection.stop_autoscroll();
             return outcome;
         }
         let next_offset = match autoscroll.direction {
@@ -286,7 +290,7 @@ impl ClientShellState {
             }
         };
         if next_offset == autoscroll.offset_from_bottom {
-            self.stop_selection_autoscroll();
+            self.selection.stop_autoscroll();
             return outcome;
         }
         autoscroll.offset_from_bottom = next_offset;
@@ -303,8 +307,8 @@ impl ClientShellState {
             &mut outcome,
         );
         self.push_pane_scroll_offset(autoscroll.pane_id.clone(), next_offset, &mut outcome);
-        self.selection_autoscroll = Some(autoscroll);
-        self.selection_autoscroll_deadline = Some(now + SELECTION_AUTOSCROLL_INTERVAL);
+        self.selection.autoscroll = Some(autoscroll);
+        self.selection.autoscroll_deadline = Some(now + SELECTION_AUTOSCROLL_INTERVAL);
         outcome.repaint = true;
         outcome
     }
@@ -746,30 +750,32 @@ impl ClientShellState {
             }
         }
         if mouse.kind == MouseEventKind::Up(MouseButton::Left)
-            && self.word_selection_gesture.is_some()
+            && self.selection.word_gesture.is_some()
         {
             self.finish_word_selection(outcome);
             outcome.repaint = true;
             return;
         }
-        if mouse.kind == MouseEventKind::Up(MouseButton::Left) && self.selection.is_some() {
-            self.stop_selection_autoscroll();
+        if mouse.kind == MouseEventKind::Up(MouseButton::Left) && self.selection.range.is_some() {
+            self.selection.stop_autoscroll();
             let copied = self
                 .selection
+                .range
                 .as_mut()
                 .is_some_and(crate::selection::Selection::finish);
             if copied {
                 self.request_selection_copy(outcome, true);
-                self.selection = None;
+                self.selection.range = None;
             } else if self
                 .selection
+                .range
                 .as_ref()
                 .is_some_and(crate::selection::Selection::is_just_click)
             {
-                self.selection = None;
+                self.selection.range = None;
             }
             if copied {
-                self.last_pane_click = None;
+                self.selection.last_click = None;
             }
             outcome.repaint = true;
             return;
@@ -829,13 +835,10 @@ impl ClientShellState {
                 );
             }
             MouseEventKind::Down(MouseButton::Left) => {
-                if self.selection.take().is_some() {
-                    outcome.repaint = true;
-                }
-                self.stop_selection_autoscroll();
-                self.selection_highlight_clear_deadline = None;
-                self.word_selection_gesture = None;
-                let previous_pane_click = self.last_pane_click.take();
+                outcome.repaint |= self.selection.range.is_some();
+                self.selection.discard_range();
+                self.selection.word_gesture = None;
+                let previous_pane_click = self.selection.last_click.take();
                 self.tab_press = None;
                 self.chrome_drag = None;
                 if super::contains(self.hits.global_launcher, point) {
@@ -933,9 +936,9 @@ impl ClientShellState {
                             );
                         } else {
                             if mouse.modifiers.is_empty() {
-                                self.last_pane_click = Some(click);
+                                self.selection.last_click = Some(click);
                             }
-                            self.selection = Some(crate::selection::Selection::anchor(
+                            self.selection.range = Some(crate::selection::Selection::anchor(
                                 hit.pane_id.clone(),
                                 mouse.row.saturating_sub(hit.inner_rect.y),
                                 mouse.column.saturating_sub(hit.inner_rect.x),

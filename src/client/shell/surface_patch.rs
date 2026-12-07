@@ -72,11 +72,11 @@ fn fast_path_blocker(
         Some("client_surface_patch.fallback.copy_feedback")
     } else if state.link_hover_blocks_patch(patch) {
         Some("client_surface_patch.fallback.link_hover")
-    } else if state.selection.is_some() {
+    } else if state.selection.range.is_some() {
         Some("client_surface_patch.fallback.selection")
     } else if state.copy_mode.is_some() {
         Some("client_surface_patch.fallback.copy_mode")
-    } else if state.selection_highlight_clear_deadline.is_some() {
+    } else if state.selection.highlight_clear_deadline.is_some() {
         Some("client_surface_patch.fallback.selection_deadline")
     } else if patch.panes.iter().any(|pane| {
         !state
