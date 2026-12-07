@@ -90,8 +90,7 @@ pub(in crate::client::shell) fn render_tab_bar(
     area: Rect,
     bar: &TabBarEntries<'_>,
     config: &ClientShellConfig,
-    tab_scroll: &mut usize,
-    reveal_focused_tab: &mut bool,
+    state: &mut TabBarState,
     tab_drag_insert_index: Option<usize>,
     hits: &mut ShellHitMap,
 ) {
@@ -142,14 +141,14 @@ pub(in crate::client::shell) fn render_tab_bar(
         .saturating_sub(new_tab_width + if overflow { 2 * arrow_width } else { 0 });
     let max_scroll = max_tab_scroll(&desired_widths, available);
     if !needs_scroll || (!overflow && !compact) {
-        *tab_scroll = 0;
-    } else if *reveal_focused_tab {
+        state.scroll = 0;
+    } else if state.reveal_focused {
         if let Some(focused) = bar.entries.iter().position(TabBarEntry::focused) {
-            *tab_scroll = centered_tab_scroll(focused, &desired_widths, available).min(max_scroll);
+            state.scroll = centered_tab_scroll(focused, &desired_widths, available).min(max_scroll);
         }
     }
-    *tab_scroll = (*tab_scroll).min(max_scroll);
-    *reveal_focused_tab = false;
+    state.scroll = state.scroll.min(max_scroll);
+    state.reveal_focused = false;
 
     let content = area;
     let mut x = content.x;
@@ -162,7 +161,7 @@ pub(in crate::client::shell) fn render_tab_bar(
             hits.tab_scroll_left.width,
             if compact { "<" } else { " < " },
             Style::default()
-                .fg(if *tab_scroll > 0 {
+                .fg(if state.scroll > 0 {
                     palette.overlay1
                 } else {
                     palette.overlay0
@@ -177,7 +176,7 @@ pub(in crate::client::shell) fn render_tab_bar(
 
     let mut first_visible = None;
     let mut last_visible = None;
-    for (index, entry) in bar.entries.iter().enumerate().skip(*tab_scroll) {
+    for (index, entry) in bar.entries.iter().enumerate().skip(state.scroll) {
         let name = &labels[index];
         let desired = desired_widths[index];
         let remaining = tab_right.saturating_sub(x);
@@ -244,7 +243,7 @@ pub(in crate::client::shell) fn render_tab_bar(
 
     if overflow {
         hits.tab_scroll_right = Rect::new(tab_right, area.y, arrow_width, 1);
-        let can_scroll_right = *tab_scroll < max_scroll;
+        let can_scroll_right = state.scroll < max_scroll;
         put_text(
             buffer,
             hits.tab_scroll_right.x,

@@ -21,92 +21,6 @@ impl ClientShellState {
         })
     }
 
-    pub(super) fn push_pane_scroll_offset(
-        &mut self,
-        pane_id: String,
-        offset_from_bottom: usize,
-        outcome: &mut ClientShellInput,
-    ) {
-        self.pane_scroll_targets
-            .insert(pane_id.clone(), offset_from_bottom);
-        if self.pane_scroll_in_flight.contains_key(&pane_id) {
-            self.pane_scroll_queued.insert(pane_id, offset_from_bottom);
-            return;
-        }
-        self.dispatch_pane_scroll_offset(pane_id, offset_from_bottom, outcome);
-    }
-
-    fn dispatch_pane_scroll_offset(
-        &mut self,
-        pane_id: String,
-        offset_from_bottom: usize,
-        outcome: &mut ClientShellInput,
-    ) {
-        if self.endpoint.snapshot.is_none() {
-            return;
-        }
-        self.next_scroll_serial = self.next_scroll_serial.saturating_add(1);
-        let serial = self.next_scroll_serial;
-        self.pane_scroll_targets
-            .insert(pane_id.clone(), offset_from_bottom);
-        self.pane_scroll_in_flight.insert(pane_id.clone(), serial);
-        if !self.push_endpoint_method_with_kind(
-            crate::actions::Action::PaneScroll(crate::actions::PaneScrollParams {
-                pane_id: pane_id.clone(),
-                offset_from_bottom: offset_from_bottom as u64,
-            }),
-            PendingEndpointKind::PaneScroll {
-                pane_id: pane_id.clone(),
-                serial,
-            },
-            outcome,
-        ) {
-            self.pane_scroll_targets.remove(&pane_id);
-            self.pane_scroll_in_flight.remove(&pane_id);
-        }
-    }
-
-    pub(super) fn complete_pane_scroll(
-        &mut self,
-        pane_id: String,
-        serial: u64,
-        result: Result<crate::actions::ActionResult, CoreActionError>,
-        outcome: &mut ClientShellInput,
-    ) -> bool {
-        if self.pane_scroll_in_flight.get(&pane_id).copied() != Some(serial) {
-            return false;
-        }
-        self.pane_scroll_in_flight.remove(&pane_id);
-        let repaint = match result {
-            Ok(crate::actions::ActionResult::PaneInfo { pane }) if pane.pane_id == pane_id => {
-                if let Some(scroll) = pane.scroll {
-                    if self.pane_scroll_targets.contains_key(&pane_id) {
-                        self.pane_scroll_targets.insert(
-                            pane_id.clone(),
-                            usize::try_from(scroll.offset_from_bottom).unwrap_or(usize::MAX),
-                        );
-                    }
-                }
-                false
-            }
-            Ok(_) => {
-                self.pane_scroll_queued.remove(&pane_id);
-                self.pane_scroll_targets.remove(&pane_id);
-                self.set_endpoint_error("endpoint returned an unexpected pane-scroll result");
-                true
-            }
-            Err(_) => {
-                self.pane_scroll_queued.remove(&pane_id);
-                self.pane_scroll_targets.remove(&pane_id);
-                true
-            }
-        };
-        if let Some(offset) = self.pane_scroll_queued.remove(&pane_id) {
-            self.dispatch_pane_scroll_offset(pane_id, offset, outcome);
-        }
-        repaint
-    }
-
     pub(super) fn stop_selection_autoscroll(&mut self) {
         self.selection_autoscroll = None;
         self.selection_autoscroll_deadline = None;
@@ -934,13 +848,13 @@ impl ClientShellState {
                     return;
                 }
                 if super::contains(self.hits.tab_scroll_left, point) {
-                    self.tab_scroll = self.tab_scroll.saturating_sub(1);
+                    self.tab_bar.scroll = self.tab_bar.scroll.saturating_sub(1);
                     outcome.repaint = true;
                     return;
                 }
                 if super::contains(self.hits.tab_scroll_right, point) {
                     // Composition clamps to the last visible group entry.
-                    self.tab_scroll = self.tab_scroll.saturating_add(1);
+                    self.tab_bar.scroll = self.tab_bar.scroll.saturating_add(1);
                     outcome.repaint = true;
                     return;
                 }

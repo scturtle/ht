@@ -94,11 +94,8 @@ impl ClientShellState {
                         layout,
                         snapshot,
                         &self.config,
-                        render::ShellRenderState {
-                            tab_scroll: &mut self.tab_scroll,
-                            reveal_focused_tab: &mut self.reveal_focused_tab,
-                            tab_drag_insert_index: None,
-                        },
+                        &mut self.tab_bar,
+                        None,
                     )
                 });
         let message =
@@ -182,10 +179,7 @@ impl ClientShellState {
             return None;
         }
         let chrome_width = layout.tab_bar.width.max(layout.mobile_header.width);
-        if self.last_tab_bar_width != Some(chrome_width) {
-            self.last_tab_bar_width = Some(chrome_width);
-            self.reveal_focused_tab = true;
-        }
+        self.tab_bar.observe_width(chrome_width);
         let tab_drag_insert_index = match &self.chrome_drag {
             Some(ClientChromeDrag::Tab { insert_index, .. }) => *insert_index,
             _ => None,
@@ -196,11 +190,8 @@ impl ClientShellState {
             layout,
             snapshot,
             &self.config,
-            render::ShellRenderState {
-                tab_scroll: &mut self.tab_scroll,
-                reveal_focused_tab: &mut self.reveal_focused_tab,
-                tab_drag_insert_index,
-            },
+            &mut self.tab_bar,
+            tab_drag_insert_index,
         );
         let project = |rect: crate::protocol::SurfaceRect| {
             Rect::new(

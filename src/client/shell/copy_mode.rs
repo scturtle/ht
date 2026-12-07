@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+
 use super::*;
 use crossterm::event::{KeyCode, KeyModifiers};
 
@@ -48,14 +50,34 @@ impl ClientCopyModeState {
     }
 }
 
-impl ClientShellState {
-    pub(super) fn reset_copy_pipeline(&mut self) {
-        self.copy_session_generation = self.copy_session_generation.saturating_add(1);
-        self.copy_operation_in_flight = false;
-        self.copy_operation_queue.clear();
-        self.copy_input_queue.clear();
+#[derive(Default)]
+pub(super) struct CopyPipeline {
+    generation: u64,
+    pub(super) in_flight: bool,
+    operations: VecDeque<ClientCopyOperation>,
+    pub(super) input: VecDeque<crate::input::TerminalKey>,
+}
+
+impl CopyPipeline {
+    pub(super) fn reset(&mut self) {
+        self.generation = self.generation.saturating_add(1);
+        self.in_flight = false;
+        self.clear_queues();
     }
 
+    fn clear_queues(&mut self) {
+        self.operations.clear();
+        self.input.clear();
+    }
+
+    fn has_queued_search(&self) -> bool {
+        self.operations
+            .iter()
+            .any(|op| matches!(op, ClientCopyOperation::Search { .. }))
+    }
+}
+
+impl ClientShellState {
     pub(super) fn enter_copy_mode(&mut self, outcome: &mut ClientShellInput) -> bool {
         let pane_id = match self.focused_pane_id() {
             Some(pane_id) => pane_id,
@@ -116,7 +138,7 @@ impl ClientShellState {
         self.selection = None;
         self.stop_selection_autoscroll();
         self.selection_highlight_clear_deadline = None;
-        self.reset_copy_pipeline();
+        self.copy_pipeline.reset();
         let (content_revision, alternate_screen_active) = self
             .pane_surface
             .as_ref()
@@ -350,10 +372,7 @@ impl ClientShellState {
                     ..
                 } if pending_pane == &pane_id && *pending_generation == generation
             )
-        }) || self
-            .copy_operation_queue
-            .iter()
-            .any(|operation| matches!(operation, ClientCopyOperation::Search { .. }));
+        }) || self.copy_pipeline.has_queued_search();
         if pending {
             if let Some(copy_mode) = self.copy_mode.as_mut() {
                 copy_mode.copy_after_search = true;
@@ -372,7 +391,8 @@ impl ClientShellState {
         if query.is_empty() || self.copy_mode.is_none() {
             return;
         }
-        self.copy_operation_queue
+        self.copy_pipeline
+            .operations
             .push_back(ClientCopyOperation::Search {
                 query,
                 direction,
@@ -392,10 +412,7 @@ impl ClientShellState {
         result: ClientCopySearchResult,
         outcome: &mut ClientShellInput,
     ) -> bool {
-        let search_queued = self
-            .copy_operation_queue
-            .iter()
-            .any(|operation| matches!(operation, ClientCopyOperation::Search { .. }));
+        let search_queued = self.copy_pipeline.has_queued_search();
         let Some(copy_mode) = self.copy_mode.as_mut() else {
             return false;
         };
@@ -439,22 +456,21 @@ impl ClientShellState {
         continue_queue: bool,
         outcome: &mut ClientShellInput,
     ) {
-        if self.copy_session_generation != session_generation {
+        if self.copy_pipeline.generation != session_generation {
             return;
         }
-        self.copy_operation_in_flight = false;
+        self.copy_pipeline.in_flight = false;
         if continue_queue && self.copy_mode.is_some() {
             self.dispatch_next_copy_operation(outcome);
             self.dispatch_queued_copy_input(outcome);
         } else {
-            self.copy_operation_queue.clear();
-            self.copy_input_queue.clear();
+            self.copy_pipeline.clear_queues();
         }
     }
 
     fn dispatch_queued_copy_input(&mut self, outcome: &mut ClientShellInput) {
-        while !self.copy_operation_in_flight {
-            let Some(key) = self.copy_input_queue.pop_front() else {
+        while !self.copy_pipeline.in_flight {
+            let Some(key) = self.copy_pipeline.input.pop_front() else {
                 return;
             };
             self.handle_key(key, outcome);
@@ -713,22 +729,22 @@ impl ClientShellState {
         if self.copy_mode.is_none() {
             return;
         }
-        self.copy_operation_queue
+        self.copy_pipeline
+            .operations
             .push_back(ClientCopyOperation::Motion(motion));
         self.dispatch_next_copy_operation(outcome);
     }
 
     pub(super) fn dispatch_next_copy_operation(&mut self, outcome: &mut ClientShellInput) {
-        if self.copy_operation_in_flight {
+        if self.copy_pipeline.in_flight {
             return;
         }
-        while let Some(operation) = self.copy_operation_queue.pop_front() {
+        while let Some(operation) = self.copy_pipeline.operations.pop_front() {
             let Some(copy_mode) = self.copy_mode.as_mut() else {
-                self.copy_operation_queue.clear();
-                self.copy_input_queue.clear();
+                self.copy_pipeline.clear_queues();
                 return;
             };
-            let session_generation = self.copy_session_generation;
+            let session_generation = self.copy_pipeline.generation;
             let pane_id = copy_mode.pane_id.clone();
             let origin = copy_mode.cursor;
             let (method, kind) = match operation {
@@ -786,9 +802,9 @@ impl ClientShellState {
                     )
                 }
             };
-            self.copy_operation_in_flight = true;
+            self.copy_pipeline.in_flight = true;
             if !self.push_endpoint_method_with_kind(method, kind, outcome) {
-                self.copy_operation_in_flight = false;
+                self.copy_pipeline.in_flight = false;
             }
             return;
         }
@@ -840,7 +856,7 @@ impl ClientShellState {
         let Some(copy_mode) = self.copy_mode.take() else {
             return;
         };
-        self.reset_copy_pipeline();
+        self.copy_pipeline.reset();
         if copy
             && self
                 .selection

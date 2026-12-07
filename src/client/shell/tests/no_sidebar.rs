@@ -16,8 +16,7 @@ fn tab_controls_and_hits_stay_inside_narrow_nonzero_origin_rectangles() {
                 area,
                 &render::TabBarEntries::new(&projected),
                 &config,
-                &mut 0,
-                &mut true,
+                &mut TabBarState::default(),
                 None,
                 &mut hits,
             );

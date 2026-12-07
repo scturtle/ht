@@ -431,6 +431,31 @@ pub(super) struct ClientCopyModeState {
     pub(super) copy_after_search: bool,
 }
 
+pub(super) struct TabBarState {
+    pub(super) scroll: usize,
+    pub(super) reveal_focused: bool,
+    last_width: Option<u16>,
+}
+
+impl Default for TabBarState {
+    fn default() -> Self {
+        Self {
+            scroll: 0,
+            reveal_focused: true,
+            last_width: None,
+        }
+    }
+}
+
+impl TabBarState {
+    pub(super) fn observe_width(&mut self, width: u16) {
+        if self.last_width != Some(width) {
+            self.last_width = Some(width);
+            self.reveal_focused = true;
+        }
+    }
+}
+
 pub(crate) struct ClientShellState {
     pub(super) config: ClientShellConfig,
     pub(super) pane_surface: Option<PaneSurfaceFrame>,
@@ -438,12 +463,10 @@ pub(crate) struct ClientShellState {
     pub(super) graphics_cell_size: crate::kitty_graphics::HostCellSize,
     pub(super) chrome_drag: Option<ClientChromeDrag>,
     pub(super) tab_press: Option<ClientTabPress>,
-    pub(super) tab_scroll: usize,
+    pub(super) tab_bar: TabBarState,
     pub(super) mobile_switcher_scroll: usize,
     pub(super) reveal_mobile_workspace: bool,
     pub(super) mobile_switcher_suspended: bool,
-    pub(super) reveal_focused_tab: bool,
-    pub(super) last_tab_bar_width: Option<u16>,
     pub(super) last_composed_size: Option<(u16, u16)>,
     pub(super) last_composed_at: Option<std::time::Instant>,
     pub(super) selection_repaint_deadline: Option<std::time::Instant>,
@@ -473,14 +496,8 @@ pub(crate) struct ClientShellState {
     pub(super) word_selection_gesture: Option<ClientWordSelection>,
     pub(super) word_selection_generation: u64,
     pub(super) copy_mode: Option<ClientCopyModeState>,
-    pub(super) copy_session_generation: u64,
-    pub(super) copy_operation_in_flight: bool,
-    pub(super) copy_operation_queue: VecDeque<ClientCopyOperation>,
-    pub(super) copy_input_queue: VecDeque<crate::input::TerminalKey>,
-    pub(super) next_scroll_serial: u64,
-    pub(super) pane_scroll_in_flight: HashMap<String, u64>,
-    pub(super) pane_scroll_queued: HashMap<String, usize>,
-    pub(super) pane_scroll_targets: HashMap<String, usize>,
+    pub(super) copy_pipeline: copy_mode::CopyPipeline,
+    pub(super) pane_scroll: pane_scroll::PaneScrollTracker,
     pub(super) copy_feedback: Option<String>,
     pub(super) copy_feedback_deadline: Option<std::time::Instant>,
     pub(super) host_mouse_pixels: Option<crate::client::host_terminal::HostPixels>,
@@ -509,12 +526,10 @@ impl ClientShellState {
             },
             chrome_drag: None,
             tab_press: None,
-            tab_scroll: 0,
+            tab_bar: TabBarState::default(),
             mobile_switcher_scroll: 0,
             reveal_mobile_workspace: false,
             mobile_switcher_suspended: false,
-            reveal_focused_tab: true,
-            last_tab_bar_width: None,
             last_composed_size: None,
             last_composed_at: None,
             selection_repaint_deadline: None,
@@ -538,14 +553,8 @@ impl ClientShellState {
             word_selection_gesture: None,
             word_selection_generation: 0,
             copy_mode: None,
-            copy_session_generation: 0,
-            copy_operation_in_flight: false,
-            copy_operation_queue: VecDeque::new(),
-            copy_input_queue: VecDeque::new(),
-            next_scroll_serial: 0,
-            pane_scroll_in_flight: HashMap::new(),
-            pane_scroll_queued: HashMap::new(),
-            pane_scroll_targets: HashMap::new(),
+            copy_pipeline: Default::default(),
+            pane_scroll: Default::default(),
             copy_feedback: None,
             copy_feedback_deadline: None,
             host_mouse_pixels: None,
@@ -605,19 +614,15 @@ impl ClientShellState {
         self.input_leases = ClientInputLeases::default();
         self.chrome_drag = None;
         self.tab_press = None;
-        self.tab_scroll = 0;
+        self.tab_bar = TabBarState::default();
         self.mobile_switcher_scroll = 0;
         self.reveal_mobile_workspace = false;
         self.mobile_switcher_suspended = false;
-        self.reveal_focused_tab = true;
-        self.last_tab_bar_width = None;
         self.last_composed_size = None;
         self.last_composed_at = None;
         self.selection_repaint_deadline = None;
         self.pending_requests.clear();
-        self.pane_scroll_in_flight.clear();
-        self.pane_scroll_queued.clear();
-        self.pane_scroll_targets.clear();
+        self.pane_scroll.clear();
         self.endpoint_notice_seen.clear();
         self.visible_endpoint_notice = None;
         self.endpoint_error = None;
@@ -641,7 +646,7 @@ impl ClientShellState {
         if self.mode == ClientShellMode::Copy {
             self.mode = ClientShellMode::Terminal;
         }
-        self.reset_copy_pipeline();
+        self.copy_pipeline.reset();
         self.copy_feedback = None;
         self.copy_feedback_deadline = None;
         self.host_mouse_pixels = None;
@@ -655,7 +660,7 @@ impl ClientShellState {
         {
             self.hits = ShellHitMap::default();
         }
-        self.reveal_focused_tab |= self.endpoint.snapshot.as_ref().is_none_or(|old| {
+        self.tab_bar.reveal_focused |= self.endpoint.snapshot.as_ref().is_none_or(|old| {
             old.focused_tab_id != snapshot.focused_tab_id
                 || old.focused_pane_id != snapshot.focused_pane_id
                 || old.tabs.len() != snapshot.tabs.len()
@@ -706,7 +711,7 @@ impl ClientShellState {
             } else {
                 if !pane_exists {
                     self.copy_mode = None;
-                    self.reset_copy_pipeline();
+                    self.copy_pipeline.reset();
                 }
                 if self
                     .selection
@@ -724,13 +729,7 @@ impl ClientShellState {
         }
         let initialize_navigation =
             self.mode == ClientShellMode::Navigate && self.navigate_workspace_id.is_none();
-        let pane_exists = |id: &String| snapshot.pane(id).is_some();
-        self.pane_scroll_in_flight
-            .retain(|pane_id, _| pane_exists(pane_id));
-        self.pane_scroll_queued
-            .retain(|pane_id, _| pane_exists(pane_id));
-        self.pane_scroll_targets
-            .retain(|pane_id, _| pane_exists(pane_id));
+        self.pane_scroll.retain_snapshot(&snapshot);
 
         self.endpoint.snapshot = Some(snapshot);
         if initialize_navigation {
@@ -797,17 +796,7 @@ impl ClientShellState {
             self.selection_highlight_clear_deadline = None;
         }
         for pane in &surface.panes {
-            let Some(target) = self.pane_scroll_targets.get(&pane.pane_id).copied() else {
-                continue;
-            };
-            let Some(scroll) = pane.scroll else {
-                continue;
-            };
-            let target =
-                target.min(usize::try_from(scroll.max_offset_from_bottom).unwrap_or(usize::MAX));
-            if usize::try_from(scroll.offset_from_bottom).unwrap_or(usize::MAX) == target {
-                self.pane_scroll_targets.remove(&pane.pane_id);
-            }
+            self.pane_scroll.observe_surface(pane);
         }
         let mut invalidated_copy_pane = None;
         if let Some(copy_mode) = self.copy_mode.as_mut() {
@@ -832,7 +821,7 @@ impl ClientShellState {
                 if let Some(scroll) = pane.scroll {
                     let actual_offset =
                         usize::try_from(scroll.offset_from_bottom).unwrap_or(usize::MAX);
-                    if !self.pane_scroll_targets.contains_key(&pane.pane_id) {
+                    if !self.pane_scroll.has_target(&pane.pane_id) {
                         copy_mode.offset_from_bottom = actual_offset;
                     }
                     copy_mode.max_offset_from_bottom =

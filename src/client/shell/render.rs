@@ -282,18 +282,13 @@ pub(super) fn render_mode_bar(
     Some(bar)
 }
 
-pub(super) struct ShellRenderState<'a> {
-    pub(super) tab_scroll: &'a mut usize,
-    pub(super) reveal_focused_tab: &'a mut bool,
-    pub(super) tab_drag_insert_index: Option<usize>,
-}
-
 pub(super) fn render_shell(
     buffer: &mut Buffer,
     layout: ClientShellLayout,
     snapshot: &ClientShellSnapshot,
     config: &ClientShellConfig,
-    state: ShellRenderState<'_>,
+    tab_bar: &mut TabBarState,
+    tab_drag_insert_index: Option<usize>,
 ) -> ShellHitMap {
     let mut hits = ShellHitMap::default();
     let bar = TabBarEntries::new(snapshot);
@@ -321,9 +316,8 @@ pub(super) fn render_shell(
             tab_area,
             &bar,
             config,
-            state.tab_scroll,
-            state.reveal_focused_tab,
-            state.tab_drag_insert_index,
+            tab_bar,
+            tab_drag_insert_index,
             &mut hits,
         );
     }

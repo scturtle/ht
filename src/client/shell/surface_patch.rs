@@ -228,16 +228,7 @@ impl ClientShellState {
                 hit.sgr_pixel_mouse = updated.sgr_pixel_mouse;
                 hit.pixel_width = updated.pixel_width;
                 hit.pixel_height = updated.pixel_height;
-                if let (Some(target), Some(scroll)) = (
-                    self.pane_scroll_targets.get(&updated.pane_id).copied(),
-                    updated.scroll,
-                ) {
-                    let target = target
-                        .min(usize::try_from(scroll.max_offset_from_bottom).unwrap_or(usize::MAX));
-                    if usize::try_from(scroll.offset_from_bottom).unwrap_or(usize::MAX) == target {
-                        self.pane_scroll_targets.remove(&updated.pane_id);
-                    }
-                }
+                self.pane_scroll.observe_surface(updated);
             }
             self.invalidate_link_hover();
         } else {

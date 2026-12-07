@@ -247,8 +247,8 @@ impl ClientShellState {
         outcome: &mut ClientShellInput,
     ) {
         outcome.repaint |= self.clear_link_hover();
-        if self.copy_operation_in_flight {
-            self.copy_input_queue.push_back(key);
+        if self.copy_pipeline.in_flight {
+            self.copy_pipeline.input.push_back(key);
             return;
         }
         let key = if self.host_reports_key_releases && key.generated_text.is_some() {
@@ -343,7 +343,7 @@ impl ClientShellState {
                 outcome,
             );
         }
-        self.copy_input_queue.clear();
+        self.copy_pipeline.input.clear();
     }
 
     fn execute_repeat_plan(

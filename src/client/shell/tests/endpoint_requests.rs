@@ -43,6 +43,57 @@ fn request_id(actions: &[ClientShellAction]) -> &str {
 }
 
 #[test]
+fn scroll_reply_and_surface_can_arrive_in_either_order_without_losing_the_queued_offset() {
+    let paint_at = |offset, max| {
+        let mut paint = surface();
+        paint.panes[0].scroll = Some(crate::protocol::PaneSurfaceScrollMetrics {
+            offset_from_bottom: offset,
+            max_offset_from_bottom: max,
+            viewport_rows: 2,
+        });
+        paint
+    };
+    for surface_first in [true, false] {
+        let mut state = state_with_snapshot(snapshot());
+        let mut first = ClientShellInput::default();
+        state.push_pane_scroll_offset("pane_1".into(), 10, &mut first);
+        let mut queued = ClientShellInput::default();
+        for offset in [20, 40] {
+            state.push_pane_scroll_offset("pane_1".into(), offset, &mut queued);
+        }
+        assert!(queued.actions.is_empty());
+        if surface_first {
+            // Even the latest target is satisfied at the current history limit.
+            state.set_pane_surface(paint_at(10, 10));
+            assert!(!state.pane_scroll.has_target("pane_1"));
+        }
+        let (_, next) = state.handle_endpoint_result(
+            "boot-1",
+            request_id(&first.actions),
+            Ok(pane_scroll_result(10, 10, 2)),
+        );
+        assert!(
+            matches!(next.as_slice(), [ClientShellAction::Endpoint { request, .. }]
+            if matches!(&request.action, crate::actions::Action::PaneScroll(p) if p.offset_from_bottom == 40))
+        );
+        if surface_first {
+            state.set_pane_surface(paint_at(40, 50));
+        }
+        let (_, more) = state.handle_endpoint_result(
+            "boot-1",
+            request_id(&next),
+            Ok(pane_scroll_result(40, 50, 2)),
+        );
+        assert!(more.is_empty());
+        assert_eq!(state.pane_scroll.has_target("pane_1"), !surface_first);
+        if !surface_first {
+            state.set_pane_surface(paint_at(40, 50));
+            assert!(!state.pane_scroll.has_target("pane_1"));
+        }
+    }
+}
+
+#[test]
 fn a_new_revision_on_the_same_boot_preserves_pending_request_fences() {
     let mut state = state_with_snapshot(snapshot());
     state.set_pane_surface(surface());

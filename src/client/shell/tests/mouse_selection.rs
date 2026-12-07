@@ -968,7 +968,7 @@ fn tab_wheel_switches_tabs_without_changing_overflow_scroll() {
                 crate::actions::Action::TabFocus(target) if target.tab_id == "tab_1"
             )
     ));
-    assert_eq!(state.tab_scroll, 0);
+    assert_eq!(state.tab_bar.scroll, 0);
     state.compose(106, 20).expect("tab bar after wheel");
     assert!(state.hits.tabs.iter().any(|(_, tab_id)| tab_id == "tab_1"));
 }

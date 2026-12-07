@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 
 mod actions;
 mod navigator;
@@ -23,6 +23,7 @@ mod local_scroll;
 mod mobile;
 mod mouse;
 mod overlay_input;
+mod pane_scroll;
 mod render;
 mod state;
 #[cfg(test)]

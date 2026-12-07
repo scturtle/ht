@@ -55,20 +55,20 @@ fn tab_bar_renders_ellipses_and_clamps_to_useful_scroll() {
     assert_eq!(state.hits.tab_scroll_right, scroll_right);
     state.handle_input_bytes(b"\x1b");
 
-    state.tab_scroll = usize::MAX;
-    state.reveal_focused_tab = false;
+    state.tab_bar.scroll = usize::MAX;
+    state.tab_bar.reveal_focused = false;
     state.compose(60, 20).expect("clamped tab scroll");
-    assert!(state.tab_scroll < 7);
-    let manual_scroll = state.tab_scroll;
+    assert!(state.tab_bar.scroll < 7);
+    let manual_scroll = state.tab_bar.scroll;
     let mut replacement = (**state.endpoint.snapshot.as_ref().expect("snapshot")).clone();
     replacement.revision = 2;
     let mut replacement_surface = surface();
     replacement_surface.projection_revision = 2;
     state.set_snapshot(Box::new(replacement));
     state.set_pane_surface(replacement_surface);
-    assert!(!state.reveal_focused_tab);
+    assert!(!state.tab_bar.reveal_focused);
     state.compose(60, 20).expect("same-size metadata update");
-    assert_eq!(state.tab_scroll, manual_scroll);
+    assert_eq!(state.tab_bar.scroll, manual_scroll);
 }
 
 #[test]

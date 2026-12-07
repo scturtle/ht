@@ -25,7 +25,7 @@ fn tab_overflow_controls_scroll_the_client_owned_tab_bar() {
             modifiers: KeyModifiers::empty(),
         })]);
     assert!(outcome.repaint);
-    assert_eq!(state.tab_scroll, 1);
+    assert_eq!(state.tab_bar.scroll, 1);
 
     let mut update = state
         .endpoint
@@ -42,7 +42,7 @@ fn tab_overflow_controls_scroll_the_client_owned_tab_bar() {
     assert!(state.hits.tabs.iter().any(|(_, tab_id)| tab_id == "tab_8"));
 
     state.compose(300, 20).expect("tabs without overflow");
-    assert_eq!(state.tab_scroll, 0);
+    assert_eq!(state.tab_bar.scroll, 0);
     assert_eq!(state.hits.tabs.len(), 8);
     state.compose(67, 20).expect("focused tab after narrowing");
     assert!(state.hits.tabs.iter().any(|(_, tab_id)| tab_id == "tab_8"));
@@ -110,7 +110,7 @@ fn focused_last_overflow_tab_shows_its_full_label() {
     }
 
     // Manual scrolling must be able to reveal the rest of a partially drawn last tab.
-    let end_scroll = state.tab_scroll;
+    let end_scroll = state.tab_bar.scroll;
     let left = state.hits.tab_scroll_left;
     state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
@@ -119,7 +119,7 @@ fn focused_last_overflow_tab_shows_its_full_label() {
         modifiers: KeyModifiers::empty(),
     })]);
     let frame = state.compose(120, 20).expect("manual scroll left");
-    assert_eq!(state.tab_scroll, end_scroll - 1);
+    assert_eq!(state.tab_bar.scroll, end_scroll - 1);
     let right = state.hits.tab_scroll_right;
     assert_eq!(
         frame.cells[(right.y * frame.width + right.x + 1) as usize].fg,
@@ -133,7 +133,7 @@ fn focused_last_overflow_tab_shows_its_full_label() {
         modifiers: KeyModifiers::empty(),
     })]);
     let frame = state.compose(120, 20).expect("manual scroll right");
-    assert_eq!(state.tab_scroll, end_scroll);
+    assert_eq!(state.tab_bar.scroll, end_scroll);
     assert!(frame_rows(&frame)[usize::from(state.hits.new_tab.y)].contains("nvim test"));
     assert_eq!(
         frame.cells[(right.y * frame.width + right.x + 1) as usize].fg,
