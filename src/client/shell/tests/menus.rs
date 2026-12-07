@@ -60,7 +60,6 @@ fn pane_context_menu(x: u16, y: u16, highlighted: usize) -> ClientContextMenuOve
     ClientContextMenuOverlay {
         target: ClientContextMenuTarget::Pane {
             pane_id: "pane_1".into(),
-            workspace_id: "ws_1".into(),
             tab_id: "tab_1".into(),
             has_manual_label: false,
         },
@@ -425,22 +424,13 @@ fn new_projection_revision_invalidates_context_menu_hits_until_recompose() {
 
 #[test]
 fn global_menu_items_keep_their_fixed_order_and_actions() {
-    use global_menu::ClientGlobalMenuAction as Action;
+    use keybindings::KeybindAction::*;
     assert_eq!(
         global_menu::global_menu_items(),
         [
-            (
-                "keybinds",
-                Action::Binding(keybindings::KeybindAction::Help)
-            ),
-            (
-                "reload config",
-                Action::Binding(keybindings::KeybindAction::ReloadConfig)
-            ),
-            (
-                "detach",
-                Action::Binding(keybindings::KeybindAction::Detach)
-            ),
+            ("keybinds", Help),
+            ("reload config", ReloadConfig),
+            ("detach", Detach)
         ]
     );
 }

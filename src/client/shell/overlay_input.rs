@@ -1,5 +1,49 @@
 use super::*;
 
+impl ClientShellOverlay {
+    pub(super) fn rename_workspace(w: &crate::protocol::ClientShellWorkspace) -> Self {
+        Self::Rename(ClientRenameOverlay {
+            title: "rename workspace",
+            input: TextEditor::new(&w.label, false),
+            target: ClientRenameTarget::Workspace {
+                workspace_id: w.workspace_id.clone(),
+            },
+        })
+    }
+
+    pub(super) fn rename_tab(tab: &ClientShellTab) -> Self {
+        Self::Rename(ClientRenameOverlay {
+            title: "rename tab",
+            input: TextEditor::new(&tab.label, false),
+            target: ClientRenameTarget::Tab {
+                tab_id: tab.tab_id.clone(),
+                auto_name: !tab.custom_label,
+                original_name: tab.label.clone(),
+            },
+        })
+    }
+
+    pub(super) fn rename_pane(pane_id: String, label: Option<&str>) -> Self {
+        Self::Rename(ClientRenameOverlay {
+            title: "rename pane",
+            input: TextEditor::new(label.unwrap_or_default(), label.is_none()),
+            target: ClientRenameTarget::Pane { pane_id },
+        })
+    }
+}
+
+impl ClientHelpOverlay {
+    fn scroll_by(&mut self, delta: isize, max: usize) {
+        self.scroll = self.scroll.saturating_add_signed(delta).min(max);
+    }
+
+    pub(super) fn reset_search(&mut self) {
+        self.search_focused = false;
+        self.query.clear();
+        self.scroll = 0;
+    }
+}
+
 impl ClientShellState {
     pub(super) fn open_navigator_overlay(&mut self) {
         let mut navigator = ClientNavigatorOverlay::default();
@@ -110,67 +154,39 @@ impl ClientShellState {
     }
 
     pub(super) fn open_rename_workspace_overlay(&mut self) {
-        let Some(snapshot) = self.endpoint.snapshot.as_deref() else {
-            return;
-        };
-        let Some(workspace_id) = self.workspace_action_id() else {
-            return;
-        };
-        let Some(workspace) = snapshot
-            .workspaces
-            .iter()
-            .find(|workspace| workspace.workspace_id == workspace_id)
-        else {
-            return;
-        };
-        self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
-            title: "rename workspace",
-            input: TextEditor::new(&workspace.label, false),
-            target: ClientRenameTarget::Workspace { workspace_id },
-        }));
+        if let Some(workspace) = self
+            .endpoint
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.workspace(&self.workspace_action_id()?))
+        {
+            self.overlay = Some(ClientShellOverlay::rename_workspace(workspace));
+        }
     }
 
     pub(super) fn open_rename_tab_overlay(&mut self) {
-        let Some(snapshot) = self.endpoint.snapshot.as_deref() else {
-            return;
-        };
-        let Some(tab_id) = snapshot.focused_tab_id.as_deref() else {
-            return;
-        };
-        let Some(tab) = snapshot.tabs.iter().find(|tab| tab.tab_id == tab_id) else {
-            return;
-        };
-        self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
-            title: "rename tab",
-            input: TextEditor::new(&tab.label, false),
-            target: ClientRenameTarget::Tab {
-                tab_id: tab.tab_id.clone(),
-                auto_name: !tab.custom_label,
-                original_name: tab.label.clone(),
-            },
-        }));
+        if let Some(tab) = self
+            .endpoint
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.tab(s.focused_tab_id.as_deref()?))
+        {
+            self.overlay = Some(ClientShellOverlay::rename_tab(tab));
+        }
     }
 
     pub(super) fn open_rename_pane_overlay(&mut self) {
-        let Some(snapshot) = self.endpoint.snapshot.as_deref() else {
-            return;
-        };
-        let Some(pane_id) = snapshot.focused_pane_id.as_deref() else {
-            return;
-        };
-        let Some(pane) = snapshot.panes.iter().find(|pane| pane.pane_id == pane_id) else {
-            return;
-        };
-        self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
-            title: "rename pane",
-            input: TextEditor::new(
-                pane.label.as_deref().unwrap_or_default(),
-                pane.label.is_none(),
-            ),
-            target: ClientRenameTarget::Pane {
-                pane_id: pane.pane_id.clone(),
-            },
-        }));
+        if let Some(pane) = self
+            .endpoint
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.pane(s.focused_pane_id.as_deref()?))
+        {
+            self.overlay = Some(ClientShellOverlay::rename_pane(
+                pane.pane_id.clone(),
+                pane.label.as_deref(),
+            ));
+        }
     }
 
     pub(super) fn insert_overlay_text(&mut self, text: &str) -> bool {
@@ -195,256 +211,117 @@ impl ClientShellState {
         outcome: &mut ClientShellInput,
     ) {
         use crossterm::event::KeyModifiers;
+        use ClientShellOverlay::*;
+        use KeyCode::*;
 
-        if matches!(self.overlay, Some(ClientShellOverlay::GlobalMenu(_))) {
-            match key.code {
-                KeyCode::Esc => {
-                    self.overlay = None;
-                    outcome.repaint = true;
-                }
-                KeyCode::Up | KeyCode::Char('k') => {
-                    self.move_global_menu_selection(-1);
-                    outcome.repaint = true;
-                }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    self.move_global_menu_selection(1);
-                    outcome.repaint = true;
-                }
-                KeyCode::Enter => {
-                    let highlighted = match self.overlay.as_ref() {
-                        Some(ClientShellOverlay::GlobalMenu(menu)) => menu.highlighted,
-                        _ => return,
-                    };
-                    self.activate_global_menu_item(highlighted, outcome);
-                }
-                _ => {}
-            }
+        let Some(overlay) = self.overlay.as_mut() else {
             return;
-        }
-
-        if matches!(self.overlay, Some(ClientShellOverlay::ContextMenu(_))) {
-            match key.code {
-                KeyCode::Esc => {
-                    self.overlay = None;
-                    outcome.repaint = true;
+        };
+        let (code, mods) = crate::config::normalize_key_combo((key.code, key.modifiers));
+        match overlay {
+            GlobalMenu(menu) => match key.code {
+                Esc => self.overlay = None,
+                Up | Char('k') => self.move_global_menu_selection(-1),
+                Down | Char('j') => self.move_global_menu_selection(1),
+                Enter => {
+                    let index = menu.highlighted;
+                    self.activate_global_menu_item(index, outcome);
+                    return;
                 }
-                KeyCode::Up => {
-                    self.move_context_menu_selection(-1);
-                    outcome.repaint = true;
+                _ => return,
+            },
+            ContextMenu(menu) => match key.code {
+                Esc => self.overlay = None,
+                Up => self.move_context_menu_selection(-1),
+                Down => self.move_context_menu_selection(1),
+                Enter => {
+                    let index = menu.highlighted;
+                    self.activate_context_menu_item(index, outcome);
+                    return;
                 }
-                KeyCode::Down => {
-                    self.move_context_menu_selection(1);
-                    outcome.repaint = true;
+                _ => return,
+            },
+            Navigator(nav) => match code {
+                Esc => self.overlay = None,
+                Enter => {
+                    self.accept_navigator_selection(outcome);
+                    return;
                 }
-                KeyCode::Enter => {
-                    let highlighted = match self.overlay.as_ref() {
-                        Some(ClientShellOverlay::ContextMenu(menu)) => menu.highlighted,
-                        _ => return,
-                    };
-                    self.activate_context_menu_item(highlighted, outcome);
+                Left | Right if mods.is_empty() => self.move_navigator_workspace(code == Right),
+                Home if mods.is_empty() => {
+                    nav.selected = None;
+                    nav.scroll = 0;
                 }
-                _ => {}
-            }
-            return;
-        }
-
-        if matches!(self.overlay, Some(ClientShellOverlay::Navigator(_))) {
-            let (code, modifiers) = crate::config::normalize_key_combo((key.code, key.modifiers));
-            if code == KeyCode::Esc {
-                self.overlay = None;
-                outcome.repaint = true;
-                return;
-            }
-            if code == KeyCode::Enter {
-                self.accept_navigator_selection(outcome);
-                return;
-            }
-            if matches!(code, KeyCode::Left | KeyCode::Right) && modifiers.is_empty() {
-                self.move_navigator_workspace(code == KeyCode::Right);
-                outcome.repaint = true;
-                return;
-            }
-            if code == KeyCode::Home && modifiers.is_empty() {
-                if let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() {
-                    navigator.selected = None;
-                    navigator.scroll = 0;
+                End | Char('G') if mods.is_empty() => {
+                    nav.selected = super::navigator::navigator_rows(&self.endpoint)
+                        .pop()
+                        .map(|r| r.target);
                 }
-                outcome.repaint = true;
-                return;
-            }
-            if matches!(code, KeyCode::End | KeyCode::Char('G')) && modifiers.is_empty() {
-                let last = self.overlay.as_ref().and_then(|overlay| match overlay {
-                    ClientShellOverlay::Navigator(_) => {
-                        super::navigator::navigator_rows(&self.endpoint)
-                            .last()
-                            .map(|row| row.target.clone())
-                    }
-                    _ => None,
-                });
-                if let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() {
-                    navigator.selected = last;
+                Down | Char('j') if mods.is_empty() => self.move_navigator_selection(1),
+                Up | Char('k') if mods.is_empty() => self.move_navigator_selection(-1),
+                Char('d') if mods.contains(KeyModifiers::CONTROL) => {
+                    self.move_navigator_selection(8)
                 }
-                outcome.repaint = true;
-                return;
-            }
-            if matches!(code, KeyCode::Down | KeyCode::Char('j')) && modifiers.is_empty() {
-                self.move_navigator_selection(1);
-                outcome.repaint = true;
-                return;
-            }
-            if matches!(code, KeyCode::Up | KeyCode::Char('k')) && modifiers.is_empty() {
-                self.move_navigator_selection(-1);
-                outcome.repaint = true;
-                return;
-            }
-            if code == KeyCode::Char('d') && modifiers.contains(KeyModifiers::CONTROL) {
-                self.move_navigator_selection(8);
-                outcome.repaint = true;
-                return;
-            }
-            if code == KeyCode::Char('u') && modifiers.contains(KeyModifiers::CONTROL) {
-                self.move_navigator_selection(-8);
-                outcome.repaint = true;
-                return;
-            }
-            return;
-        }
-
-        if matches!(self.overlay, Some(ClientShellOverlay::Help(_))) {
-            let text_character = key.text_char();
-            let (code, modifiers) = crate::config::normalize_key_combo((key.code, key.modifiers));
-            let search_focused = matches!(
-                self.overlay,
-                Some(ClientShellOverlay::Help(ClientHelpOverlay {
-                    search_focused: true,
-                    ..
-                }))
-            );
-            if search_focused {
-                if let Some(ClientShellOverlay::Help(help)) = self.overlay.as_mut() {
-                    if let Some(content_changed) = help.query.handle_key(key) {
-                        if content_changed {
+                Char('u') if mods.contains(KeyModifiers::CONTROL) => {
+                    self.move_navigator_selection(-8)
+                }
+                _ => return,
+            },
+            Help(help) => {
+                let editing = help.search_focused;
+                if editing {
+                    if let Some(changed) = help.query.handle_key(key) {
+                        if changed {
                             help.scroll = 0;
                         }
                         outcome.repaint = true;
                         return;
                     }
                 }
+                let max = self.hits.help_max_scroll;
                 match code {
-                    KeyCode::Esc => {
-                        if let Some(ClientShellOverlay::Help(help)) = self.overlay.as_mut() {
-                            help.search_focused = false;
-                            help.query.clear();
-                            help.scroll = 0;
-                        }
+                    Esc if editing => help.reset_search(),
+                    Enter | Esc => self.overlay = None,
+                    Home if !editing => help.scroll = 0,
+                    End if !editing => help.scroll = max,
+                    Up => help.scroll_by(-1, max),
+                    Down => help.scroll_by(1, max),
+                    PageUp => help.scroll_by(-8, max),
+                    PageDown => help.scroll_by(8, max),
+                    Char('j') if !editing => help.scroll_by(1, max),
+                    Char('k') if !editing => help.scroll_by(-1, max),
+                    Char('n') if editing && mods == KeyModifiers::CONTROL => help.scroll_by(1, max),
+                    Char('p') if editing && mods == KeyModifiers::CONTROL => {
+                        help.scroll_by(-1, max)
                     }
-                    KeyCode::Enter => self.overlay = None,
-                    KeyCode::Up
-                    | KeyCode::Down
-                    | KeyCode::PageUp
-                    | KeyCode::PageDown
-                    | KeyCode::Char('n' | 'p')
-                        if !matches!(code, KeyCode::Char(_))
-                            || modifiers == KeyModifiers::CONTROL =>
-                    {
-                        let delta = match code {
-                            KeyCode::Up | KeyCode::Char('p') => -1,
-                            KeyCode::Down | KeyCode::Char('n') => 1,
-                            KeyCode::PageUp => -8,
-                            KeyCode::PageDown => 8,
-                            _ => unreachable!(),
-                        };
-                        if let Some(ClientShellOverlay::Help(help)) = self.overlay.as_mut() {
-                            help.scroll = help
-                                .scroll
-                                .saturating_add_signed(delta)
-                                .min(self.hits.help_max_scroll);
-                        }
-                    }
-                    _ => {}
-                }
-                outcome.repaint = true;
-                return;
-            }
-
-            match code {
-                KeyCode::Esc | KeyCode::Enter => self.overlay = None,
-                KeyCode::Home => {
-                    if let Some(ClientShellOverlay::Help(help)) = self.overlay.as_mut() {
-                        help.scroll = 0;
-                    }
-                }
-                KeyCode::End => {
-                    if let Some(ClientShellOverlay::Help(help)) = self.overlay.as_mut() {
-                        help.scroll = self.hits.help_max_scroll;
-                    }
-                }
-                KeyCode::Up
-                | KeyCode::Char('k')
-                | KeyCode::Down
-                | KeyCode::Char('j')
-                | KeyCode::PageUp
-                | KeyCode::PageDown => {
-                    let delta = match code {
-                        KeyCode::Up | KeyCode::Char('k') => -1,
-                        KeyCode::Down | KeyCode::Char('j') => 1,
-                        KeyCode::PageUp => -8,
-                        KeyCode::PageDown => 8,
-                        _ => unreachable!(),
-                    };
-                    if let Some(ClientShellOverlay::Help(help)) = self.overlay.as_mut() {
-                        help.scroll = help
-                            .scroll
-                            .saturating_add_signed(delta)
-                            .min(self.hits.help_max_scroll);
-                    }
-                }
-                _ if text_character == Some('/') => {
-                    if let Some(ClientShellOverlay::Help(help)) = self.overlay.as_mut() {
+                    _ if !editing && key.text_char() == Some('/') => {
                         help.search_focused = true;
                         help.scroll = 0;
                     }
+                    _ if !editing && key.text_char() == Some('?') => self.overlay = None,
+                    _ => {}
                 }
-                _ if text_character == Some('?') => self.overlay = None,
-                _ => {}
             }
-            outcome.repaint = true;
-            return;
+            Rename(rename) => match key.code {
+                Enter => {
+                    self.save_rename_overlay(outcome);
+                    return;
+                }
+                Esc => self.overlay = None,
+                _ if key.generated_text.as_deref().is_none_or(str::is_empty)
+                    && ((key.code == Char('c') && key.modifiers == KeyModifiers::CONTROL)
+                        || (key.code == Backspace
+                            && key.modifiers.contains(KeyModifiers::SUPER))) =>
+                {
+                    rename.input.clear();
+                }
+                _ => {
+                    outcome.repaint |= rename.input.handle_key(key).is_some();
+                    return;
+                }
+            },
         }
-
-        let Some(ClientShellOverlay::Rename(rename)) = self.overlay.as_mut() else {
-            return;
-        };
-        if key.code == KeyCode::Enter {
-            self.save_rename_overlay(outcome);
-            return;
-        }
-        if key.code == KeyCode::Esc {
-            self.overlay = None;
-            outcome.repaint = true;
-            return;
-        }
-        if key
-            .generated_text
-            .as_deref()
-            .is_some_and(|text| !text.is_empty())
-        {
-            outcome.repaint |= rename.input.handle_key(key).is_some();
-            return;
-        }
-        if key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL {
-            rename.input.clear();
-            outcome.repaint = true;
-            return;
-        }
-        if key.code == KeyCode::Backspace && key.modifiers.contains(KeyModifiers::SUPER) {
-            rename.input.clear();
-            outcome.repaint = true;
-            return;
-        }
-        if rename.input.handle_key(key).is_some() {
-            outcome.repaint = true;
-        }
+        outcome.repaint = true;
     }
 
     pub(super) fn save_rename_overlay(&mut self, outcome: &mut ClientShellInput) {

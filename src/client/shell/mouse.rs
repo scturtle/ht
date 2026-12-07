@@ -395,11 +395,10 @@ impl ClientShellState {
         outcome
     }
 
-    fn tab_bar_pane_at(&self, point: (u16, u16)) -> Option<&str> {
-        self.hits
-            .tab_panes
-            .iter()
-            .find_map(|(rect, id)| super::contains(*rect, point).then_some(id.as_str()))
+    fn hit_at<T>(hits: &[(Rect, T)], point: (u16, u16)) -> Option<&T> {
+        hits.iter()
+            .find(|(rect, _)| contains(*rect, point))
+            .map(|(_, target)| target)
     }
 
     fn tab_drop_index_at(&self, point: (u16, u16)) -> Option<usize> {
@@ -696,107 +695,58 @@ impl ClientShellState {
                 return;
             }
         }
-        if matches!(self.overlay, Some(ClientShellOverlay::GlobalMenu(_))) {
-            let row_hit = self
-                .hits
-                .global_menu_rows
-                .iter()
-                .find(|(rect, _)| super::contains(*rect, point))
-                .copied();
-            match mouse.kind {
-                MouseEventKind::Moved => {
-                    if let (Some((_, index)), Some(ClientShellOverlay::GlobalMenu(menu))) =
-                        (row_hit, self.overlay.as_mut())
-                    {
-                        menu.highlighted = index;
-                        outcome.repaint = true;
-                    }
+        let menu = match self.overlay.as_mut() {
+            Some(ClientShellOverlay::GlobalMenu(menu)) => {
+                Some((&mut menu.highlighted, &self.hits.global_menu_rows, true))
+            }
+            Some(ClientShellOverlay::ContextMenu(menu)) => {
+                Some((&mut menu.highlighted, &self.hits.context_menu_rows, false))
+            }
+            _ => None,
+        };
+        if let Some((highlighted, rows, global)) = menu {
+            let index = Self::hit_at(rows, point).copied();
+            match (mouse.kind, index) {
+                (MouseEventKind::Moved, Some(i)) => {
+                    *highlighted = i;
+                    outcome.repaint = true;
                 }
-                MouseEventKind::Down(MouseButton::Left) => {
-                    if super::contains(self.hits.global_launcher, point) {
-                        self.toggle_global_menu();
-                        outcome.repaint = true;
-                    } else if let Some((_, index)) = row_hit {
-                        self.activate_global_menu_item(index, outcome);
-                    } else {
-                        self.overlay = None;
-                        outcome.repaint = true;
-                    }
+                (MouseEventKind::Down(MouseButton::Left), Some(i)) if !global => {
+                    self.activate_context_menu_item(i, outcome)
+                }
+                (MouseEventKind::Down(MouseButton::Left), Some(i))
+                    if !contains(self.hits.global_launcher, point) =>
+                {
+                    self.activate_global_menu_item(i, outcome)
+                }
+                (MouseEventKind::Down(MouseButton::Left), _) => {
+                    self.overlay = None;
+                    outcome.repaint = true;
                 }
                 _ => {}
             }
             return;
         }
-        if matches!(self.overlay, Some(ClientShellOverlay::ContextMenu(_))) {
-            let row_hit = self
-                .hits
-                .context_menu_rows
-                .iter()
-                .find(|(rect, _)| super::contains(*rect, point))
-                .copied();
+        if let Some(ClientShellOverlay::Help(help)) = self.overlay.as_mut() {
             match mouse.kind {
-                MouseEventKind::Moved => {
-                    if let (Some((_, index)), Some(ClientShellOverlay::ContextMenu(menu))) =
-                        (row_hit, self.overlay.as_mut())
-                    {
-                        menu.highlighted = index;
-                        outcome.repaint = true;
-                    }
-                }
-                MouseEventKind::Down(MouseButton::Left) => {
-                    if let Some((_, index)) = row_hit {
-                        self.activate_context_menu_item(index, outcome);
+                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                    let next = if mouse.kind == MouseEventKind::ScrollUp {
+                        help.scroll.saturating_sub(3)
                     } else {
-                        self.overlay = None;
-                        outcome.repaint = true;
-                    }
-                }
-                _ => {}
-            }
-            return;
-        }
-        if matches!(self.overlay, Some(ClientShellOverlay::Help(_))) {
-            match mouse.kind {
-                MouseEventKind::ScrollUp => {
-                    if let Some(ClientShellOverlay::Help(help)) = self.overlay.as_mut() {
-                        let next = help.scroll.saturating_sub(3);
-                        if next != help.scroll {
-                            help.scroll = next;
-                            outcome.repaint = true;
-                        }
-                    }
-                }
-                MouseEventKind::ScrollDown => {
-                    if let Some(ClientShellOverlay::Help(help)) = self.overlay.as_mut() {
-                        let next = help.scroll.saturating_add(3).min(self.hits.help_max_scroll);
-                        if next != help.scroll {
-                            help.scroll = next;
-                            outcome.repaint = true;
-                        }
-                    }
+                        help.scroll.saturating_add(3).min(self.hits.help_max_scroll)
+                    };
+                    outcome.repaint |= help.scroll != next;
+                    help.scroll = next;
                 }
                 MouseEventKind::Down(MouseButton::Left) => {
-                    if super::contains(self.hits.help_scrollbar, point) {
+                    if contains(self.hits.help_scrollbar, point) {
                         self.press_local_scrollbar(LocalScrollTarget::Help, mouse.row, outcome);
-                    } else if super::contains(self.hits.overlay_cancel, point) {
-                        let search_focused = matches!(
-                            self.overlay,
-                            Some(ClientShellOverlay::Help(ClientHelpOverlay {
-                                search_focused: true,
-                                ..
-                            }))
-                        );
-                        if search_focused {
-                            if let Some(ClientShellOverlay::Help(help)) = self.overlay.as_mut() {
-                                help.search_focused = false;
-                                help.query.clear();
-                                help.scroll = 0;
-                            }
-                        } else {
-                            self.overlay = None;
-                        }
+                    } else if contains(self.hits.overlay_cancel, point) && help.search_focused {
+                        help.reset_search();
                         outcome.repaint = true;
-                    } else if !super::contains(self.hits.help_popup, point) {
+                    } else if contains(self.hits.overlay_cancel, point)
+                        || !contains(self.hits.help_popup, point)
+                    {
                         self.overlay = None;
                         outcome.repaint = true;
                     }
@@ -805,21 +755,12 @@ impl ClientShellState {
             }
             return;
         }
-        if matches!(self.overlay, Some(ClientShellOverlay::Navigator(_))) {
-            let row_hit = self
-                .hits
-                .navigator_rows
-                .iter()
-                .find(|(rect, _)| super::contains(*rect, point))
-                .cloned();
+        if let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() {
+            let row_hit = Self::hit_at(&self.hits.navigator_rows, point).cloned();
             match mouse.kind {
                 MouseEventKind::Moved => {
-                    if let Some((_, target)) = row_hit {
-                        if let Some(ClientShellOverlay::Navigator(navigator)) =
-                            self.overlay.as_mut()
-                        {
-                            navigator.selected = Some(target);
-                        }
+                    if let Some(target) = row_hit {
+                        navigator.selected = Some(target);
                         outcome.repaint = true;
                     }
                 }
@@ -830,12 +771,8 @@ impl ClientShellState {
                             mouse.row,
                             outcome,
                         );
-                    } else if let Some((_, target)) = row_hit {
-                        if let Some(ClientShellOverlay::Navigator(navigator)) =
-                            self.overlay.as_mut()
-                        {
-                            navigator.selected = Some(target);
-                        }
+                    } else if let Some(target) = row_hit {
+                        navigator.selected = Some(target);
                         self.accept_navigator_selection(outcome);
                     } else if !super::contains(self.hits.navigator_popup, point) {
                         self.overlay = None;
@@ -843,7 +780,7 @@ impl ClientShellState {
                     }
                 }
                 MouseEventKind::Down(MouseButton::Right) => {
-                    if let Some((_, target)) = row_hit {
+                    if let Some(target) = row_hit {
                         match target {
                             ClientNavigatorTarget::Workspace { workspace_id } => self
                                 .open_workspace_context_menu(workspace_id, mouse.column, mouse.row),
@@ -938,64 +875,42 @@ impl ClientShellState {
                 {
                     // Right-click has no local pane action. The Core adapter
                     // decides whether the current PTY mode reports buttons.
-                    self.push_pane_mouse_event(&hit, mouse, outcome);
-                    self.push_endpoint_method(
-                        crate::actions::Action::PaneFocus(crate::actions::PaneTarget {
-                            pane_id: hit.pane_id.clone(),
-                        }),
-                        outcome,
-                    );
-                    self.pane_mouse_gesture = Some(ClientPaneMouseGesture {
-                        last_position: self.pane_mouse_position(&hit, mouse),
-                        hit,
-                        button: MouseButton::Right,
-                        last_modifiers: mouse.modifiers,
-                    });
+                    let id = hit.pane_id.clone();
+                    self.forward_pane_press(hit, MouseButton::Right, mouse, outcome);
+                    self.focus_pane(id, outcome);
                     return;
                 }
-                if let Some(pane_id) = self.tab_bar_pane_at(point).map(str::to_owned) {
+                if let Some(pane_id) = Self::hit_at(&self.hits.tab_panes, point).cloned() {
                     self.open_tab_pane_context_menu(pane_id, mouse.column, mouse.row);
                     outcome.repaint = true;
                     return;
                 }
-                let tab_id = self
-                    .hits
-                    .tabs
-                    .iter()
-                    .find(|(rect, _)| super::contains(*rect, point))
-                    .map(|(_, tab_id)| tab_id.clone());
-                if let Some(tab_id) = tab_id {
+                if let Some(tab_id) = Self::hit_at(&self.hits.tabs, point).cloned() {
                     self.open_tab_context_menu(tab_id, mouse.column, mouse.row);
                     outcome.repaint = true;
                 }
             }
-            MouseEventKind::ScrollUp
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
                 if self
                     .hits
                     .tabs
                     .iter()
-                    .any(|(rect, _)| super::contains(*rect, point))
-                    || super::contains(self.hits.tab_scroll_left, point)
-                    || super::contains(self.hits.tab_scroll_right, point)
-                    || super::contains(self.hits.new_tab, point) =>
-            {
-                self.record_binding(
-                    keybindings::KeybindMatch::Action(keybindings::KeybindAction::PreviousTab),
-                    outcome,
-                );
-            }
-            MouseEventKind::ScrollDown
-                if self
-                    .hits
-                    .tabs
+                    .any(|(rect, _)| contains(*rect, point))
+                    || [
+                        self.hits.tab_scroll_left,
+                        self.hits.tab_scroll_right,
+                        self.hits.new_tab,
+                    ]
                     .iter()
-                    .any(|(rect, _)| super::contains(*rect, point))
-                    || super::contains(self.hits.tab_scroll_left, point)
-                    || super::contains(self.hits.tab_scroll_right, point)
-                    || super::contains(self.hits.new_tab, point) =>
+                    .any(|r| contains(*r, point)) =>
             {
+                use keybindings::KeybindAction::{NextTab, PreviousTab};
                 self.record_binding(
-                    keybindings::KeybindMatch::Action(keybindings::KeybindAction::NextTab),
+                    if mouse.kind == MouseEventKind::ScrollUp {
+                        PreviousTab
+                    } else {
+                        NextTab
+                    },
                     outcome,
                 );
             }
@@ -1015,10 +930,7 @@ impl ClientShellState {
                     return;
                 }
                 if super::contains(self.hits.new_tab, point) {
-                    self.record_binding(
-                        keybindings::KeybindMatch::Action(keybindings::KeybindAction::NewTab),
-                        outcome,
-                    );
+                    self.record_binding(keybindings::KeybindAction::NewTab, outcome);
                     return;
                 }
                 if super::contains(self.hits.tab_scroll_left, point) {
@@ -1032,26 +944,15 @@ impl ClientShellState {
                     outcome.repaint = true;
                     return;
                 }
-                let tab_press = self
-                    .hits
-                    .tabs
-                    .iter()
-                    .find(|(rect, _)| super::contains(*rect, point))
-                    .and_then(|(_, tab_id)| {
-                        let tab = self
-                            .endpoint
-                            .snapshot
-                            .as_deref()?
-                            .tabs
-                            .iter()
-                            .find(|tab| tab.tab_id == *tab_id)?;
-                        Some(ClientTabPress {
-                            tab_id: tab.tab_id.clone(),
-                            pane_id: self.tab_bar_pane_at(point).map(str::to_owned),
-                            workspace_id: tab.workspace_id.clone(),
-                            start_column: mouse.column,
-                        })
-                    });
+                let tab_press = Self::hit_at(&self.hits.tabs, point).and_then(|tab_id| {
+                    let tab = self.endpoint.snapshot.as_ref()?.tab(tab_id)?;
+                    Some(ClientTabPress {
+                        tab_id: tab.tab_id.clone(),
+                        pane_id: Self::hit_at(&self.hits.tab_panes, point).cloned(),
+                        workspace_id: tab.workspace_id.clone(),
+                        start_column: mouse.column,
+                    })
+                });
                 if let Some(tab_press) = tab_press {
                     self.tab_press = Some(tab_press);
                     return;
@@ -1070,12 +971,7 @@ impl ClientShellState {
                     .cloned();
                 if let Some(hit) = scrollbar_hit {
                     self.mode = ClientShellMode::Terminal;
-                    self.push_endpoint_method(
-                        crate::actions::Action::PaneFocus(crate::actions::PaneTarget {
-                            pane_id: hit.pane_id.clone(),
-                        }),
-                        outcome,
-                    );
+                    self.focus_pane(hit.pane_id.clone(), outcome);
                     let (Some(track), Some(metrics)) = (hit.scrollbar_rect, hit.scroll) else {
                         return;
                     };
@@ -1102,13 +998,7 @@ impl ClientShellState {
                     .cloned();
                 if let Some(hit) = pane_hit {
                     if hit.mouse_reporting && super::contains(hit.inner_rect, point) {
-                        self.push_pane_mouse_event(&hit, mouse, outcome);
-                        self.pane_mouse_gesture = Some(ClientPaneMouseGesture {
-                            last_position: self.pane_mouse_position(&hit, mouse),
-                            hit: hit.clone(),
-                            button: MouseButton::Left,
-                            last_modifiers: mouse.modifiers,
-                        });
+                        self.forward_pane_press(hit.clone(), MouseButton::Left, mouse, outcome);
                     } else if super::contains(hit.inner_rect, point) {
                         let click = ClientPaneClick {
                             pane_id: hit.pane_id.clone(),
@@ -1139,12 +1029,7 @@ impl ClientShellState {
                             ));
                         }
                     }
-                    self.push_endpoint_method(
-                        crate::actions::Action::PaneFocus(crate::actions::PaneTarget {
-                            pane_id: hit.pane_id,
-                        }),
-                        outcome,
-                    );
+                    self.focus_pane(hit.pane_id, outcome);
                 }
             }
             MouseEventKind::Down(MouseButton::Middle) => {
@@ -1155,13 +1040,7 @@ impl ClientShellState {
                     .find(|hit| super::contains(hit.inner_rect, point) && hit.mouse_reporting)
                     .cloned()
                 {
-                    self.push_pane_mouse_event(&hit, mouse, outcome);
-                    self.pane_mouse_gesture = Some(ClientPaneMouseGesture {
-                        last_position: self.pane_mouse_position(&hit, mouse),
-                        hit,
-                        button: MouseButton::Middle,
-                        last_modifiers: mouse.modifiers,
-                    });
+                    self.forward_pane_press(hit, MouseButton::Middle, mouse, outcome);
                 }
             }
             MouseEventKind::Up(MouseButton::Left | MouseButton::Middle)
@@ -1189,18 +1068,33 @@ impl ClientShellState {
                     .cloned()
                 {
                     if self.focused_pane_id().as_deref() != Some(hit.pane_id.as_str()) {
-                        self.push_endpoint_method(
-                            crate::actions::Action::PaneFocus(crate::actions::PaneTarget {
-                                pane_id: hit.pane_id.clone(),
-                            }),
-                            outcome,
-                        );
+                        self.focus_pane(hit.pane_id.clone(), outcome);
                     }
                     self.push_pane_mouse_event(&hit, mouse, outcome);
                 }
             }
             _ => {}
         }
+    }
+
+    fn forward_pane_press(
+        &mut self,
+        hit: PaneHit,
+        button: MouseButton,
+        mouse: MouseEvent,
+        outcome: &mut ClientShellInput,
+    ) {
+        let position = self.pane_mouse_position(&hit, mouse);
+        let kind = crate::protocol::ClientMouseKind::Down(
+            crate::protocol::ClientMouseButton::from_crossterm(button),
+        );
+        self.send_pane_mouse(&hit, kind, position, mouse.modifiers, outcome);
+        self.pane_mouse_gesture = Some(ClientPaneMouseGesture {
+            hit,
+            button,
+            last_position: position,
+            last_modifiers: mouse.modifiers,
+        });
     }
 
     fn pane_mouse_position(&self, hit: &PaneHit, mouse: MouseEvent) -> ClientMousePosition {
@@ -1240,7 +1134,23 @@ impl ClientShellState {
         let Some(kind) = crate::protocol::ClientMouseKind::from_crossterm(mouse.kind) else {
             return;
         };
-        let position = self.pane_mouse_position(hit, mouse);
+        self.send_pane_mouse(
+            hit,
+            kind,
+            self.pane_mouse_position(hit, mouse),
+            mouse.modifiers,
+            outcome,
+        );
+    }
+
+    pub(super) fn send_pane_mouse(
+        &self,
+        hit: &PaneHit,
+        kind: crate::protocol::ClientMouseKind,
+        position: ClientMousePosition,
+        modifiers: crossterm::event::KeyModifiers,
+        outcome: &mut ClientShellInput,
+    ) {
         let geometry = matches!(position, ClientMousePosition::Pixels { .. }).then_some(
             crate::protocol::ClientMouseGeometry {
                 cols: hit.inner_rect.width,
@@ -1255,7 +1165,7 @@ impl ClientShellState {
                 kind,
                 position,
                 geometry,
-                modifiers: mouse.modifiers.bits(),
+                modifiers: modifiers.bits(),
                 lines: self.config.mouse_scroll_lines.min(u16::MAX as usize) as u16,
             },
             outcome,

@@ -18,6 +18,28 @@ impl CopyViewportLine {
 }
 
 impl ClientCopyModeState {
+    pub(super) fn invalidate_search_results(&mut self) {
+        self.search_matches.clear();
+        self.search_total = 0;
+        self.search_current = None;
+        self.search_current_global = None;
+        self.search_generation = self.search_generation.saturating_add(1);
+        self.copy_after_search = false;
+    }
+
+    fn last_row(&self, height: u16) -> u32 {
+        u32::try_from(
+            self.max_offset_from_bottom
+                .saturating_add(usize::from(height))
+                .saturating_sub(1),
+        )
+        .unwrap_or(u32::MAX)
+    }
+
+    pub(super) fn viewport_top(&self) -> u32 {
+        self.viewport_top_at(self.offset_from_bottom)
+    }
+
     fn viewport_top_at(&self, offset_from_bottom: usize) -> u32 {
         let top = self
             .max_offset_from_bottom
@@ -148,12 +170,7 @@ impl ClientShellState {
                         copy_mode.selection = None;
                         copy_mode.search_query.clear();
                         copy_mode.search_direction = None;
-                        copy_mode.search_matches.clear();
-                        copy_mode.search_total = 0;
-                        copy_mode.search_current = None;
-                        copy_mode.search_current_global = None;
-                        copy_mode.search_generation = copy_mode.search_generation.saturating_add(1);
-                        copy_mode.copy_after_search = false;
+                        copy_mode.invalidate_search_results();
                     }
                     self.selection = None;
                 } else {
@@ -168,67 +185,27 @@ impl ClientShellState {
                 }
                 return;
             }
-            KeyCode::Left => {
-                self.request_copy_motion(PaneCopyMotion::Left, outcome);
-                return;
-            }
-            KeyCode::Down => {
-                self.move_copy_cursor_row(1, outcome);
-                return;
-            }
-            KeyCode::Up => {
-                self.move_copy_cursor_row(-1, outcome);
-                return;
-            }
-            KeyCode::Right => {
-                self.request_copy_motion(PaneCopyMotion::Right, outcome);
-                return;
-            }
-            KeyCode::PageUp => {
-                self.move_copy_page(-1, false, outcome);
-                return;
-            }
-            KeyCode::PageDown => {
-                self.move_copy_page(1, false, outcome);
-                return;
-            }
+            KeyCode::Left => return self.request_copy_motion(PaneCopyMotion::Left, outcome),
+            KeyCode::Right => return self.request_copy_motion(PaneCopyMotion::Right, outcome),
+            KeyCode::Down => return self.move_copy_cursor_row(1, outcome),
+            KeyCode::Up => return self.move_copy_cursor_row(-1, outcome),
+            KeyCode::PageUp => return self.move_copy_page(-1, false, outcome),
+            KeyCode::PageDown => return self.move_copy_page(1, false, outcome),
             KeyCode::Home => {
                 self.set_copy_cursor_col(0);
                 self.sync_copy_selection();
                 outcome.repaint = true;
                 return;
             }
-            KeyCode::End => {
-                self.request_copy_motion(crate::actions::PaneCopyMotion::LineEnd, outcome);
-                return;
+            KeyCode::End => return self.request_copy_motion(PaneCopyMotion::LineEnd, outcome),
+            KeyCode::Char(c @ ('b' | 'f' | 'u' | 'd'))
+                if key.modifiers.contains(KeyModifiers::CONTROL) =>
+            {
+                let direction = if matches!(c, 'b' | 'u') { -1 } else { 1 };
+                return self.move_copy_page(direction, matches!(c, 'u' | 'd'), outcome);
             }
-            _ => {}
-        }
-
-        match (key.code, key.modifiers) {
-            (KeyCode::Char('b'), modifiers) if modifiers.contains(KeyModifiers::CONTROL) => {
-                self.move_copy_page(-1, false, outcome);
-                return;
-            }
-            (KeyCode::Char('f'), modifiers) if modifiers.contains(KeyModifiers::CONTROL) => {
-                self.move_copy_page(1, false, outcome);
-                return;
-            }
-            (KeyCode::Char('u'), modifiers) if modifiers.contains(KeyModifiers::CONTROL) => {
-                self.move_copy_page(-1, true, outcome);
-                return;
-            }
-            (KeyCode::Char('d'), modifiers) if modifiers.contains(KeyModifiers::CONTROL) => {
-                self.move_copy_page(1, true, outcome);
-                return;
-            }
-            (KeyCode::Char('e'), modifiers) if modifiers == KeyModifiers::CONTROL => {
-                self.scroll_copy_line(1, outcome);
-                return;
-            }
-            (KeyCode::Char('y'), modifiers) if modifiers == KeyModifiers::CONTROL => {
-                self.scroll_copy_line(-1, outcome);
-                return;
+            KeyCode::Char(c @ ('e' | 'y')) if key.modifiers == KeyModifiers::CONTROL => {
+                return self.scroll_copy_line(if c == 'e' { 1 } else { -1 }, outcome);
             }
             _ => {}
         }
@@ -262,31 +239,20 @@ impl ClientShellState {
                 self.sync_copy_selection();
                 outcome.repaint = true;
             }
-            '$' => self.request_copy_motion(crate::actions::PaneCopyMotion::LineEnd, outcome),
-            '^' => self.request_copy_motion(crate::actions::PaneCopyMotion::FirstNonBlank, outcome),
+            '$' => self.request_copy_motion(PaneCopyMotion::LineEnd, outcome),
+            '^' => self.request_copy_motion(PaneCopyMotion::FirstNonBlank, outcome),
             '/' => self.open_copy_search(crate::actions::PaneCopySearchDirection::Forward),
             '?' => self.open_copy_search(crate::actions::PaneCopySearchDirection::Backward),
             'n' => self.repeat_copy_search(false, outcome),
             'N' => self.repeat_copy_search(true, outcome),
-            'w' => self.request_copy_motion(crate::actions::PaneCopyMotion::NextWordStart, outcome),
-            'b' => {
-                self.request_copy_motion(crate::actions::PaneCopyMotion::PreviousWordStart, outcome)
-            }
-            'e' => self.request_copy_motion(crate::actions::PaneCopyMotion::NextWordEnd, outcome),
-            'W' => {
-                self.request_copy_motion(crate::actions::PaneCopyMotion::NextBigWordStart, outcome)
-            }
-            'B' => self.request_copy_motion(
-                crate::actions::PaneCopyMotion::PreviousBigWordStart,
-                outcome,
-            ),
-            'E' => {
-                self.request_copy_motion(crate::actions::PaneCopyMotion::NextBigWordEnd, outcome)
-            }
-            '{' => {
-                self.request_copy_motion(crate::actions::PaneCopyMotion::PreviousParagraph, outcome)
-            }
-            '}' => self.request_copy_motion(crate::actions::PaneCopyMotion::NextParagraph, outcome),
+            'w' => self.request_copy_motion(PaneCopyMotion::NextWordStart, outcome),
+            'b' => self.request_copy_motion(PaneCopyMotion::PreviousWordStart, outcome),
+            'e' => self.request_copy_motion(PaneCopyMotion::NextWordEnd, outcome),
+            'W' => self.request_copy_motion(PaneCopyMotion::NextBigWordStart, outcome),
+            'B' => self.request_copy_motion(PaneCopyMotion::PreviousBigWordStart, outcome),
+            'E' => self.request_copy_motion(PaneCopyMotion::NextBigWordEnd, outcome),
+            '{' => self.request_copy_motion(PaneCopyMotion::PreviousParagraph, outcome),
+            '}' => self.request_copy_motion(PaneCopyMotion::NextParagraph, outcome),
             _ => return,
         }
         outcome.repaint = true;
@@ -297,38 +263,23 @@ impl ClientShellState {
         key: &crate::input::TerminalKey,
         outcome: &mut ClientShellInput,
     ) -> bool {
-        let Some(prompt) = self
-            .copy_mode
-            .as_ref()
-            .and_then(|copy_mode| copy_mode.search_prompt.as_ref())
-        else {
+        let Some(copy_mode) = self.copy_mode.as_mut() else {
             return false;
         };
-        let mut submit = None;
+        let Some(prompt) = copy_mode.search_prompt.as_mut() else {
+            return false;
+        };
         match key.code {
-            KeyCode::Esc => {
-                if let Some(copy_mode) = self.copy_mode.as_mut() {
-                    copy_mode.search_prompt = None;
-                }
-            }
+            KeyCode::Esc => copy_mode.search_prompt = None,
             KeyCode::Enter => {
-                submit = Some((prompt.query.to_string(), prompt.direction));
-                if let Some(copy_mode) = self.copy_mode.as_mut() {
-                    copy_mode.search_prompt = None;
-                }
+                let query = prompt.query.to_string();
+                let direction = prompt.direction;
+                copy_mode.search_prompt = None;
+                self.request_copy_search(query, direction, false, outcome);
             }
             _ => {
-                if let Some(prompt) = self
-                    .copy_mode
-                    .as_mut()
-                    .and_then(|copy_mode| copy_mode.search_prompt.as_mut())
-                {
-                    prompt.query.handle_key(key);
-                }
+                prompt.query.handle_key(key);
             }
-        }
-        if let Some((query, direction)) = submit {
-            self.request_copy_search(query, direction, false, outcome);
         }
         outcome.repaint = true;
         true
@@ -520,35 +471,24 @@ impl ClientShellState {
         }
     }
 
-    fn copy_hit(&self) -> Option<PaneHit> {
-        let pane_id = self.copy_mode.as_ref()?.pane_id.as_str();
-        self.hits
-            .panes
-            .iter()
-            .find(|hit| hit.pane_id == pane_id)
-            .cloned()
+    fn copy_hit(&self) -> Option<&PaneHit> {
+        let id = &self.copy_mode.as_ref()?.pane_id;
+        self.hits.panes.iter().find(|hit| &hit.pane_id == id)
     }
 
     fn move_copy_cursor_row(&mut self, row_delta: i16, outcome: &mut ClientShellInput) {
         let Some(copy_mode) = self.copy_mode.as_mut() else {
             return;
         };
-        let total_rows = copy_mode
-            .max_offset_from_bottom
-            .saturating_add(copy_mode.geometry.1 as usize)
-            .max(1);
-        if row_delta < 0 {
-            copy_mode.cursor.row = copy_mode
-                .cursor
-                .row
-                .saturating_sub(u32::from(row_delta.unsigned_abs()));
-        } else if row_delta > 0 {
-            copy_mode.cursor.row = copy_mode
-                .cursor
-                .row
-                .saturating_add(u32::from(row_delta as u16))
-                .min(total_rows.saturating_sub(1).min(u32::MAX as usize) as u32);
-        }
+        let next = copy_mode
+            .cursor
+            .row
+            .saturating_add_signed(i32::from(row_delta));
+        copy_mode.cursor.row = if row_delta > 0 {
+            next.min(copy_mode.last_row(copy_mode.geometry.1))
+        } else {
+            next
+        };
         self.reveal_copy_cursor(outcome, false);
         self.sync_copy_selection();
         outcome.repaint = true;
@@ -610,7 +550,7 @@ impl ClientShellState {
         let Some(copy_mode) = self.copy_mode.as_mut() else {
             return;
         };
-        let top = copy_mode.viewport_top_at(copy_mode.offset_from_bottom);
+        let top = copy_mode.viewport_top();
         copy_mode.cursor.row = top.saturating_add(row_offset);
         copy_mode.cursor.col = 0;
         self.sync_copy_selection();
@@ -639,62 +579,51 @@ impl ClientShellState {
     }
 
     fn move_copy_page(&mut self, direction: i8, half_page: bool, outcome: &mut ClientShellInput) {
-        let Some(hit) = self.copy_hit() else {
+        let Some(height) = self.copy_hit().map(|h| h.inner_rect.height) else {
             return;
         };
-        let lines = crate::copy_mode::copy_mode_page_lines(hit.inner_rect.height, half_page);
-        let Some((pane_id, next_offset)) = self.copy_mode.as_mut().map(|copy_mode| {
-            if direction < 0 {
-                copy_mode.cursor.row = copy_mode.cursor.row.saturating_sub(lines as u32);
-                copy_mode.offset_from_bottom = copy_mode
-                    .offset_from_bottom
-                    .saturating_add(lines)
-                    .min(copy_mode.max_offset_from_bottom);
-            } else {
-                let last_row = copy_mode
-                    .max_offset_from_bottom
-                    .saturating_add(hit.inner_rect.height as usize)
-                    .saturating_sub(1)
-                    .min(u32::MAX as usize) as u32;
-                copy_mode.cursor.row = copy_mode
-                    .cursor
-                    .row
-                    .saturating_add(lines as u32)
-                    .min(last_row);
-                copy_mode.offset_from_bottom = copy_mode.offset_from_bottom.saturating_sub(lines);
-            }
-            (copy_mode.pane_id.clone(), copy_mode.offset_from_bottom)
-        }) else {
+        let lines = crate::copy_mode::copy_mode_page_lines(height, half_page);
+        let Some(mode) = self.copy_mode.as_mut() else {
             return;
         };
-        self.push_pane_scroll_offset(pane_id, next_offset, outcome);
-        self.sync_copy_selection();
-        outcome.repaint = true;
+        if direction < 0 {
+            mode.cursor.row = mode.cursor.row.saturating_sub(lines as u32);
+            mode.offset_from_bottom = mode
+                .offset_from_bottom
+                .saturating_add(lines)
+                .min(mode.max_offset_from_bottom);
+        } else {
+            mode.cursor.row = mode
+                .cursor
+                .row
+                .saturating_add(lines as u32)
+                .min(mode.last_row(height));
+            mode.offset_from_bottom = mode.offset_from_bottom.saturating_sub(lines);
+        }
+        self.scroll_to_copy_position(outcome);
     }
 
     fn move_copy_history(&mut self, top: bool, outcome: &mut ClientShellInput) {
-        let Some(hit) = self.copy_hit() else {
+        let Some(height) = self.copy_hit().map(|h| h.inner_rect.height) else {
             return;
         };
-        let Some((pane_id, offset_from_bottom)) = self.copy_mode.as_mut().map(|copy_mode| {
-            if top {
-                copy_mode.cursor.row = 0;
-                copy_mode.offset_from_bottom = copy_mode.max_offset_from_bottom;
-            } else {
-                copy_mode.cursor.row = copy_mode
-                    .max_offset_from_bottom
-                    .saturating_add(hit.inner_rect.height as usize)
-                    .saturating_sub(1)
-                    .min(u32::MAX as usize) as u32;
-                copy_mode.offset_from_bottom = 0;
-            }
-            (copy_mode.pane_id.clone(), copy_mode.offset_from_bottom)
-        }) else {
+        let Some(mode) = self.copy_mode.as_mut() else {
             return;
         };
-        self.push_pane_scroll_offset(pane_id, offset_from_bottom, outcome);
-        self.sync_copy_selection();
-        outcome.repaint = true;
+        (mode.cursor.row, mode.offset_from_bottom) = if top {
+            (0, mode.max_offset_from_bottom)
+        } else {
+            (mode.last_row(height), 0)
+        };
+        self.scroll_to_copy_position(outcome);
+    }
+
+    fn scroll_to_copy_position(&mut self, outcome: &mut ClientShellInput) {
+        if let Some(mode) = self.copy_mode.as_ref() {
+            self.push_pane_scroll_offset(mode.pane_id.clone(), mode.offset_from_bottom, outcome);
+            self.sync_copy_selection();
+            outcome.repaint = true;
+        }
     }
 
     fn set_copy_cursor_col(&mut self, col: u16) {
@@ -704,31 +633,21 @@ impl ClientShellState {
     }
 
     fn reveal_copy_cursor(&mut self, outcome: &mut ClientShellInput, avoid_mode_bar: bool) {
-        let visible_last_row = avoid_mode_bar.then(|| self.copy_viewport_last_row_offset());
-        let request = self.copy_mode.as_mut().and_then(|copy_mode| {
-            let current_top = copy_mode.viewport_top_at(copy_mode.offset_from_bottom);
-            let max_cursor_row = visible_last_row
-                .unwrap_or_else(|| u32::from(copy_mode.geometry.1.saturating_sub(1)));
-            let bottom = current_top.saturating_add(max_cursor_row);
-            let desired_top = if copy_mode.cursor.row < current_top {
-                copy_mode.cursor.row
-            } else if copy_mode.cursor.row > bottom {
-                copy_mode.cursor.row.saturating_sub(max_cursor_row)
-            } else {
-                current_top
-            };
-            let offset = copy_mode
-                .max_offset_from_bottom
-                .saturating_sub(desired_top as usize);
-            if offset == copy_mode.offset_from_bottom {
-                return None;
-            }
-            copy_mode.offset_from_bottom = offset;
-            Some((copy_mode.pane_id.clone(), offset))
-        });
-        if let Some((pane_id, offset)) = request {
-            self.push_pane_scroll_offset(pane_id, offset, outcome);
-        }
+        let Some(mode) = self.copy_mode.as_ref() else {
+            return;
+        };
+        let last = if avoid_mode_bar {
+            self.copy_viewport_last_row_offset()
+        } else {
+            u32::from(mode.geometry.1.saturating_sub(1))
+        };
+        let top = mode
+            .viewport_top()
+            .clamp(mode.cursor.row.saturating_sub(last), mode.cursor.row);
+        self.set_copy_viewport_offset(
+            mode.max_offset_from_bottom.saturating_sub(top as usize),
+            outcome,
+        );
     }
 
     fn begin_copy_selection(&mut self, linewise: bool) {

@@ -36,29 +36,22 @@ impl ClientContextMenuOverlay {
 
 impl ClientShellState {
     pub(super) fn open_workspace_context_menu(&mut self, workspace_id: String, x: u16, y: u16) {
-        let Some(snapshot) = self.endpoint.snapshot.as_deref() else {
-            return;
-        };
-        if !snapshot
-            .workspaces
-            .iter()
-            .any(|workspace| workspace.workspace_id == workspace_id)
+        if self
+            .endpoint
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.workspace(&workspace_id))
+            .is_some()
         {
-            return;
+            self.open_context_menu(ClientContextMenuTarget::Workspace { workspace_id }, x, y);
         }
-        self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
-            target: ClientContextMenuTarget::Workspace { workspace_id },
-            x,
-            y,
-            highlighted: 0,
-        }));
     }
 
     pub(super) fn open_tab_context_menu(&mut self, tab_id: String, x: u16, y: u16) {
-        let Some(snapshot) = self.endpoint.snapshot.as_deref() else {
+        let Some(snapshot) = self.endpoint.snapshot.as_ref() else {
             return;
         };
-        let Some(tab) = snapshot.tabs.iter().find(|tab| tab.tab_id == tab_id) else {
+        let Some(tab) = snapshot.tab(&tab_id) else {
             return;
         };
         let mut panes = snapshot.panes.iter().filter(|pane| pane.tab_id == tab_id);
@@ -66,32 +59,40 @@ impl ClientShellState {
             (Some(pane), None) => Some(pane.pane_id.clone()),
             _ => None,
         };
-        self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
-            target: ClientContextMenuTarget::Tab {
+        self.open_context_menu(
+            ClientContextMenuTarget::Tab {
                 tab_id,
                 workspace_id: tab.workspace_id.clone(),
                 close_pane_id,
             },
             x,
             y,
-            highlighted: 0,
-        }));
+        );
     }
 
     pub(super) fn open_tab_pane_context_menu(&mut self, pane_id: String, x: u16, y: u16) {
-        let Some(snapshot) = self.endpoint.snapshot.as_deref() else {
+        let Some(pane) = self
+            .endpoint
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.pane(&pane_id))
+        else {
             return;
         };
-        let Some(pane) = snapshot.panes.iter().find(|pane| pane.pane_id == pane_id) else {
-            return;
-        };
-        self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
-            target: ClientContextMenuTarget::Pane {
+        self.open_context_menu(
+            ClientContextMenuTarget::Pane {
                 pane_id,
-                workspace_id: pane.workspace_id.clone(),
                 tab_id: pane.tab_id.clone(),
                 has_manual_label: pane.label.is_some(),
             },
+            x,
+            y,
+        );
+    }
+
+    fn open_context_menu(&mut self, target: ClientContextMenuTarget, x: u16, y: u16) {
+        self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
+            target,
             x,
             y,
             highlighted: 0,
@@ -118,108 +119,43 @@ impl ClientShellState {
         let Some(ClientShellOverlay::ContextMenu(menu)) = self.overlay.take() else {
             return;
         };
+        use crate::actions::{Action, PaneRenameParams, TabCreateParams, TabTarget};
+        use ClientContextMenuAction as Item;
+        use ClientContextMenuTarget::*;
+
+        outcome.repaint = true;
         let Some(action) = menu.items().get(index).map(|item| item.action) else {
-            outcome.repaint = true;
             return;
         };
-        match menu.target {
-            ClientContextMenuTarget::Workspace { workspace_id } => {
-                self.activate_workspace_context_action(workspace_id, action, outcome);
+        let snapshot = self.endpoint.snapshot.as_deref();
+        match (action, menu.target) {
+            (Item::Rename, Workspace { workspace_id }) => {
+                self.overlay = snapshot
+                    .and_then(|s| s.workspace(&workspace_id))
+                    .map(ClientShellOverlay::rename_workspace);
             }
-            ClientContextMenuTarget::Tab {
-                tab_id,
-                workspace_id,
-                close_pane_id,
-            } => {
-                if action == ClientContextMenuAction::ClosePane {
-                    if let Some(pane_id) = close_pane_id {
-                        self.request_pane_close(pane_id, outcome);
-                    }
-                } else {
-                    self.activate_tab_context_action(tab_id, workspace_id, action, outcome);
+            (Item::Close, Workspace { workspace_id }) => {
+                self.request_workspace_close(workspace_id, outcome)
+            }
+            (
+                Item::ClosePane,
+                Tab {
+                    close_pane_id: Some(pane_id),
+                    ..
                 }
-            }
-            ClientContextMenuTarget::Pane {
-                pane_id,
-                workspace_id,
-                tab_id,
-                ..
-            } => {
-                if action == ClientContextMenuAction::RenameTab {
-                    if self.endpoint.snapshot.as_deref().is_some_and(|snapshot| {
-                        snapshot
-                            .panes
-                            .iter()
-                            .any(|pane| pane.pane_id == pane_id && pane.tab_id == tab_id)
-                    }) {
-                        self.activate_tab_context_action(
-                            tab_id,
-                            workspace_id,
-                            ClientContextMenuAction::Rename,
-                            outcome,
-                        );
-                    }
-                } else {
-                    self.activate_pane_context_action(pane_id, action, outcome);
-                }
-            }
-        }
-        outcome.repaint = true;
-    }
-
-    fn activate_workspace_context_action(
-        &mut self,
-        workspace_id: String,
-        action: ClientContextMenuAction,
-        outcome: &mut ClientShellInput,
-    ) {
-        match action {
-            ClientContextMenuAction::Rename => {
-                let label = self
-                    .endpoint
-                    .snapshot
-                    .as_deref()
-                    .and_then(|snapshot| {
-                        snapshot
-                            .workspaces
-                            .iter()
-                            .find(|workspace| workspace.workspace_id == workspace_id)
-                    })
-                    .map(|workspace| workspace.label.clone());
-                if let Some(label) = label {
-                    self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
-                        title: "rename workspace",
-                        input: TextEditor::new(&label, false),
-                        target: ClientRenameTarget::Workspace { workspace_id },
-                    }));
-                }
-            }
-            ClientContextMenuAction::Close => {
-                self.request_workspace_close(workspace_id, outcome);
-            }
-            _ => {}
-        }
-    }
-
-    fn activate_tab_context_action(
-        &mut self,
-        tab_id: String,
-        workspace_id: String,
-        action: ClientContextMenuAction,
-        outcome: &mut ClientShellInput,
-    ) {
-        use crate::actions::{Action, TabTarget};
-
-        self.push_endpoint_method(
-            Action::TabFocus(TabTarget {
-                tab_id: tab_id.clone(),
-            }),
-            outcome,
-        );
-        match action {
-            ClientContextMenuAction::NewTab => {
+                | Pane { pane_id, .. },
+            ) => self.request_pane_close(pane_id, outcome),
+            (
+                Item::NewTab,
+                Tab {
+                    tab_id,
+                    workspace_id,
+                    ..
+                },
+            ) => {
+                self.push_endpoint_method(Action::TabFocus(TabTarget { tab_id }), outcome);
                 self.push_endpoint_method(
-                    Action::TabCreate(crate::actions::TabCreateParams {
+                    Action::TabCreate(TabCreateParams {
                         workspace_id: Some(workspace_id),
                         cwd: None,
                         focus: true,
@@ -229,60 +165,49 @@ impl ClientShellState {
                     outcome,
                 );
             }
-            ClientContextMenuAction::Rename => {
-                let tab = self
-                    .endpoint
-                    .snapshot
-                    .as_deref()
-                    .and_then(|snapshot| snapshot.tabs.iter().find(|tab| tab.tab_id == tab_id));
-                if let Some(tab) = tab {
-                    self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
-                        title: "rename tab",
-                        input: TextEditor::new(&tab.label, false),
-                        target: ClientRenameTarget::Tab {
-                            tab_id,
-                            auto_name: !tab.custom_label,
-                            original_name: tab.label.clone(),
-                        },
-                    }));
-                }
+            (Item::Rename, Tab { tab_id, .. }) => self.focus_and_rename_tab(tab_id, outcome),
+            (
+                Item::RenameTab,
+                Pane {
+                    pane_id, tab_id, ..
+                },
+            ) if snapshot.is_some_and(|s| {
+                s.panes
+                    .iter()
+                    .any(|p| p.pane_id == pane_id && p.tab_id == tab_id)
+            }) =>
+            {
+                self.focus_and_rename_tab(tab_id, outcome);
+            }
+            (Item::RenamePane, Pane { pane_id, .. }) => {
+                let label = snapshot
+                    .and_then(|s| s.pane(&pane_id))
+                    .and_then(|p| p.label.as_deref());
+                self.overlay = Some(ClientShellOverlay::rename_pane(pane_id, label));
+            }
+            (Item::ClearPaneName, Pane { pane_id, .. }) => {
+                self.push_endpoint_method(
+                    Action::PaneRename(PaneRenameParams {
+                        pane_id,
+                        label: None,
+                    }),
+                    outcome,
+                );
             }
             _ => {}
         }
     }
 
-    fn activate_pane_context_action(
-        &mut self,
-        pane_id: String,
-        action: ClientContextMenuAction,
-        outcome: &mut ClientShellInput,
-    ) {
-        use crate::actions::{Action, PaneRenameParams};
-
-        match action {
-            ClientContextMenuAction::RenamePane => {
-                let label = self.endpoint.snapshot.as_deref().and_then(|snapshot| {
-                    snapshot
-                        .panes
-                        .iter()
-                        .find(|pane| pane.pane_id == pane_id)
-                        .and_then(|pane| pane.label.clone())
-                });
-                self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
-                    title: "rename pane",
-                    input: TextEditor::new(label.as_deref().unwrap_or_default(), label.is_none()),
-                    target: ClientRenameTarget::Pane { pane_id },
-                }));
-            }
-            ClientContextMenuAction::ClearPaneName => self.push_endpoint_method(
-                Action::PaneRename(PaneRenameParams {
-                    pane_id,
-                    label: None,
-                }),
-                outcome,
-            ),
-            ClientContextMenuAction::ClosePane => self.request_pane_close(pane_id, outcome),
-            _ => {}
-        }
+    fn focus_and_rename_tab(&mut self, tab_id: String, outcome: &mut ClientShellInput) {
+        self.overlay = self
+            .endpoint
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.tab(&tab_id))
+            .map(ClientShellOverlay::rename_tab);
+        self.push_endpoint_method(
+            crate::actions::Action::TabFocus(crate::actions::TabTarget { tab_id }),
+            outcome,
+        );
     }
 }

@@ -1,30 +1,14 @@
 use super::*;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ClientGlobalMenuAction {
-    Binding(keybindings::KeybindAction),
-}
+use keybindings::KeybindAction;
 
-pub(super) fn global_menu_items() -> &'static [(&'static str, ClientGlobalMenuAction)] {
-    &GLOBAL_MENU_ITEMS
+pub(super) fn global_menu_items() -> &'static [(&'static str, KeybindAction)] {
+    &[
+        ("keybinds", KeybindAction::Help),
+        ("reload config", KeybindAction::ReloadConfig),
+        ("detach", KeybindAction::Detach),
+    ]
 }
-
-/// The global menu content is fixed, so one static array serves painting,
-/// selection, activation and the mobile menu instead of a `Vec` per call.
-static GLOBAL_MENU_ITEMS: [(&str, ClientGlobalMenuAction); 3] = [
-    (
-        "keybinds",
-        ClientGlobalMenuAction::Binding(keybindings::KeybindAction::Help),
-    ),
-    (
-        "reload config",
-        ClientGlobalMenuAction::Binding(keybindings::KeybindAction::ReloadConfig),
-    ),
-    (
-        "detach",
-        ClientGlobalMenuAction::Binding(keybindings::KeybindAction::Detach),
-    ),
-];
 
 impl ClientShellState {
     pub(super) fn toggle_global_menu(&mut self) {
@@ -64,11 +48,7 @@ impl ClientShellState {
             return;
         };
         self.overlay = None;
-        match action {
-            ClientGlobalMenuAction::Binding(binding) => {
-                self.record_binding(keybindings::KeybindMatch::Action(binding), outcome)
-            }
-        }
+        self.record_binding(action, outcome);
         outcome.repaint = true;
     }
 }

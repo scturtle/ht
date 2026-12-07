@@ -175,7 +175,7 @@ impl ClientShellState {
             .endpoint
             .snapshot
             .as_deref()
-            .is_none_or(|snapshot| !snapshot.panes.iter().any(|pane| pane.pane_id == pane_id))
+            .is_none_or(|snapshot| snapshot.pane(&pane_id).is_none())
         {
             self.cancel_word_selection();
             return (true, Vec::new());

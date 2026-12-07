@@ -27,10 +27,7 @@ fn a_new_projection_epoch_accepts_restarted_revisions_but_its_stale_updates_do_n
 fn core_config_reload_stays_local() {
     let mut state = state_with_snapshot(snapshot());
     let mut outcome = ClientShellInput::default();
-    state.record_binding(
-        keybindings::KeybindMatch::Action(keybindings::KeybindAction::ReloadConfig),
-        &mut outcome,
-    );
+    state.record_binding(keybindings::KeybindAction::ReloadConfig, &mut outcome);
     assert!(outcome.refresh_host_colors);
     assert!(
         outcome.actions.is_empty(),

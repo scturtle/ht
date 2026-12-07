@@ -1,123 +1,107 @@
 use super::*;
 
+// The snapshot lists IDs in UI order. One step wraps at either end.
+fn adjacent<'a>(
+    mut ids: impl DoubleEndedIterator<Item = &'a String> + Clone,
+    current: &str,
+    previous: bool,
+) -> Option<String> {
+    let mut before = ids.clone();
+    let index = ids.position(|id| id == current)?;
+    let target = if previous {
+        if index == 0 {
+            before.next_back()
+        } else {
+            before.nth(index - 1)
+        }
+    } else {
+        ids.next().or_else(|| before.next())
+    };
+    target.cloned()
+}
+
 impl ClientShellState {
     pub(super) fn record_binding(
         &mut self,
-        binding: keybindings::KeybindMatch,
+        action: keybindings::KeybindAction,
         outcome: &mut ClientShellInput,
     ) {
-        match binding {
-            keybindings::KeybindMatch::Action(keybindings::KeybindAction::Detach) => {
+        use keybindings::KeybindAction::*;
+        match action {
+            Detach => {
                 outcome.detach = true;
+                return;
             }
-            keybindings::KeybindMatch::Action(action) => {
-                if self.workspace_preview_action_blocked()
-                    && matches!(
-                        action,
-                        keybindings::KeybindAction::RenameWorkspace
-                            | keybindings::KeybindAction::CloseWorkspace
-                    )
+            RenameWorkspace | CloseWorkspace if self.workspace_preview_action_blocked() => {
+                self.receive_endpoint_unavailable(
+                    "Select an available workspace and press Enter before renaming or closing it"
+                        .into(),
+                );
+            }
+            OpenNavigator => self.open_navigator_overlay(),
+            Help => {
+                self.overlay = Some(ClientShellOverlay::Help(ClientHelpOverlay {
+                    query: TextEditor::default(),
+                    search_focused: false,
+                    scroll: 0,
+                }));
+            }
+            ReloadConfig => {
+                self.reload_client_config();
+                outcome.refresh_host_colors = true;
+                self.invalidate_pane_surface();
+                outcome.resize = true;
+            }
+            NewWorkspace => self.push_endpoint_method(
+                crate::actions::Action::WorkspaceCreate(crate::actions::WorkspaceCreateParams {
+                    source_workspace_id: self.workspace_action_id(),
+                    cwd: None,
+                    focus: true,
+                    label: None,
+                    env: Default::default(),
+                }),
+                outcome,
+            ),
+            RenameWorkspace => self.open_rename_workspace_overlay(),
+            CloseWorkspace => {
+                if let Some(id) = self.workspace_action_id() {
+                    self.request_workspace_close(id, outcome);
+                }
+            }
+            ClosePane => {
+                if let Some(id) = self
+                    .endpoint
+                    .snapshot
+                    .as_ref()
+                    .and_then(|s| s.focused_pane_id.clone())
                 {
-                    self.receive_endpoint_unavailable(
-                        "Select an available workspace and press Enter before renaming or closing it"
-                            .into(),
-                    );
-                    outcome.repaint = true;
-                    return;
+                    self.request_pane_close(id, outcome);
                 }
-                if action == keybindings::KeybindAction::OpenNavigator {
-                    self.open_navigator_overlay();
-                    outcome.repaint = true;
-                    return;
-                }
-                if action == keybindings::KeybindAction::Help {
-                    self.overlay = Some(ClientShellOverlay::Help(ClientHelpOverlay {
-                        query: TextEditor::default(),
-                        search_focused: false,
-                        scroll: 0,
-                    }));
-                    outcome.repaint = true;
-                    return;
-                }
-                if action == keybindings::KeybindAction::ReloadConfig {
-                    self.reload_client_config();
-                    outcome.refresh_host_colors = true;
-                    self.invalidate_pane_surface();
-                    outcome.repaint = true;
-                    outcome.resize = true;
-                    return;
-                }
-                if action == keybindings::KeybindAction::NewWorkspace {
-                    self.push_endpoint_method(
-                        crate::actions::Action::WorkspaceCreate(
-                            crate::actions::WorkspaceCreateParams {
-                                source_workspace_id: self.workspace_action_id(),
-                                cwd: None,
-                                focus: true,
-                                label: None,
-                                env: Default::default(),
-                            },
-                        ),
-                        outcome,
-                    );
-                    outcome.repaint = true;
-                    return;
-                }
-                if action == keybindings::KeybindAction::RenameWorkspace {
-                    self.open_rename_workspace_overlay();
-                    outcome.repaint = true;
-                    return;
-                }
-                if action == keybindings::KeybindAction::CloseWorkspace {
-                    if let Some(workspace_id) = self.workspace_action_id() {
-                        self.request_workspace_close(workspace_id, outcome);
-                    }
-                    outcome.repaint = true;
-                    return;
-                }
-                if action == keybindings::KeybindAction::ClosePane {
-                    if let Some(pane_id) = self
-                        .endpoint
-                        .snapshot
-                        .as_deref()
-                        .and_then(|snapshot| snapshot.focused_pane_id.clone())
-                    {
-                        self.request_pane_close(pane_id, outcome);
-                    }
-                    return;
-                }
-                if action == keybindings::KeybindAction::RenameTab {
-                    self.open_rename_tab_overlay();
-                    outcome.repaint = true;
-                    return;
-                }
-                if action == keybindings::KeybindAction::RenamePane {
-                    self.open_rename_pane_overlay();
-                    outcome.repaint = true;
-                    return;
-                }
-                if action == keybindings::KeybindAction::WorkspacePicker {
-                    self.pending_workspace_highlight = None;
-                    self.mobile_switcher_scroll = 0;
-                    self.reveal_mobile_workspace = false;
-                    self.mode = ClientShellMode::Navigate;
-                    self.navigate_workspace_id = self.focused_navigation_target();
-                    outcome.repaint = true;
-                    return;
-                }
-                if action == keybindings::KeybindAction::CopyMode {
-                    if self.enter_copy_mode(outcome) {
-                        outcome.repaint = true;
-                    }
-                    return;
-                }
+                return;
+            }
+            RenameTab => self.open_rename_tab_overlay(),
+            RenamePane => self.open_rename_pane_overlay(),
+            WorkspacePicker => {
+                self.pending_workspace_highlight = None;
+                self.mobile_switcher_scroll = 0;
+                self.reveal_mobile_workspace = false;
+                self.mode = ClientShellMode::Navigate;
+                self.navigate_workspace_id = self.focused_navigation_target();
+            }
+            CopyMode => {
+                outcome.repaint |= self.enter_copy_mode(outcome);
+                return;
+            }
+            _ => {
                 if let Some(method) = self.endpoint_method_for_action(action) {
                     self.push_endpoint_method(method, outcome);
-                    return;
+                } else {
+                    outcome.actions.push(ClientShellAction::Keybind(action));
                 }
-                outcome.actions.push(ClientShellAction::Keybind(action));
+                return;
             }
         }
+        outcome.repaint = true;
     }
 
     pub(super) fn request_selection_copy(&mut self, outcome: &mut ClientShellInput, live: bool) {
@@ -148,6 +132,13 @@ impl ClientShellState {
                 content_revision,
             }),
             PendingEndpointKind::SelectionCopy,
+            outcome,
+        );
+    }
+
+    pub(super) fn focus_pane(&mut self, pane_id: String, outcome: &mut ClientShellInput) {
+        self.push_endpoint_method(
+            crate::actions::Action::PaneFocus(crate::actions::PaneTarget { pane_id }),
             outcome,
         );
     }
@@ -500,88 +491,66 @@ impl ClientShellState {
                 env: Default::default(),
             }));
         }
-        let focused_workspace = snapshot.focused_workspace_id.clone()?;
-        let focused_tab = snapshot.focused_tab_id.clone();
-        let focused_pane = snapshot.focused_pane_id.clone();
+        let workspace = snapshot.focused_workspace_id.as_deref()?;
+        let mut tabs = snapshot
+            .tabs
+            .iter()
+            .filter(|t| t.workspace_id == workspace)
+            .map(|t| &t.tab_id);
+        let panes = snapshot
+            .panes
+            .iter()
+            .filter(|p| p.workspace_id == workspace)
+            .map(|p| &p.pane_id);
+        let focused_tab = snapshot.focused_tab_id.as_deref();
         match action {
-            KeybindAction::SwitchTab(index) => {
-                let tabs = snapshot
-                    .tabs
-                    .iter()
-                    .filter(|tab| tab.workspace_id == focused_workspace)
-                    .collect::<Vec<_>>();
-                Some(Action::TabFocus(TabTarget {
-                    tab_id: tabs.get(index)?.tab_id.clone(),
-                }))
-            }
+            KeybindAction::SwitchTab(index) => Some(Action::TabFocus(TabTarget {
+                tab_id: tabs.nth(index)?.clone(),
+            })),
             KeybindAction::PreviousTab | KeybindAction::NextTab => {
-                // Wheel over the bar still steps through whole tabs.
-                let tabs = snapshot
-                    .tabs
-                    .iter()
-                    .filter(|tab| tab.workspace_id == focused_workspace)
-                    .collect::<Vec<_>>();
-                let focused_tab = focused_tab?;
-                let current = tabs.iter().position(|tab| tab.tab_id == focused_tab)?;
-                let next = if action == KeybindAction::PreviousTab {
-                    (current + tabs.len() - 1) % tabs.len()
-                } else {
-                    (current + 1) % tabs.len()
-                };
                 Some(Action::TabFocus(TabTarget {
-                    tab_id: tabs[next].tab_id.clone(),
+                    tab_id: adjacent(tabs, focused_tab?, action == KeybindAction::PreviousTab)?,
                 }))
             }
             KeybindAction::PreviousPaneInBar | KeybindAction::NextPaneInBar => {
-                // The snapshot lists panes in tab-bar order. Keep the legacy
-                // binding names, but step through the entries the user sees.
-                let panes = snapshot
-                    .panes
-                    .iter()
-                    .filter(|pane| pane.workspace_id == focused_workspace)
-                    .collect::<Vec<_>>();
-                let focused = focused_pane?;
-                let current = panes.iter().position(|pane| pane.pane_id == focused)?;
-                let next = if action == KeybindAction::PreviousPaneInBar {
-                    (current + panes.len() - 1) % panes.len()
-                } else {
-                    (current + 1) % panes.len()
-                };
                 Some(Action::PaneFocus(PaneTarget {
-                    pane_id: panes[next].pane_id.clone(),
+                    pane_id: adjacent(
+                        panes,
+                        snapshot.focused_pane_id.as_deref()?,
+                        action == KeybindAction::PreviousPaneInBar,
+                    )?,
                 }))
             }
             KeybindAction::MoveTabPrevious | KeybindAction::MoveTabNext => {
-                let tabs = snapshot
-                    .tabs
-                    .iter()
-                    .filter(|tab| tab.workspace_id == focused_workspace)
-                    .collect::<Vec<_>>();
-                if tabs.len() <= 1 {
+                let len = tabs.clone().count();
+                if len <= 1 {
                     return None;
                 }
                 let focused_tab = focused_tab?;
-                let source = tabs.iter().position(|tab| tab.tab_id == focused_tab)?;
+                let source = tabs.position(|id| id == focused_tab)?;
                 let insert_index = if action == KeybindAction::MoveTabNext {
-                    if source + 1 >= tabs.len() {
+                    if source + 1 >= len {
                         0
                     } else {
                         source + 2
                     }
                 } else if source == 0 {
-                    tabs.len()
+                    len
                 } else {
                     source - 1
                 };
                 Some(Action::TabMove(TabMoveParams {
-                    tab_id: focused_tab,
+                    tab_id: focused_tab.to_owned(),
                     insert_index,
                 }))
             }
             KeybindAction::EditScrollback => Some(Action::PaneEditScrollback(PaneTarget {
-                pane_id: focused_pane?,
+                pane_id: snapshot.focused_pane_id.clone()?,
             })),
-            KeybindAction::LastPane => focused_pane.map(|_| Action::PaneFocusPrevious(())),
+            KeybindAction::LastPane => snapshot
+                .focused_pane_id
+                .as_ref()
+                .map(|_| Action::PaneFocusPrevious(())),
             _ => None,
         }
     }

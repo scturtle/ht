@@ -238,7 +238,6 @@ pub(super) enum ClientContextMenuTarget {
     },
     Pane {
         pane_id: String,
-        workspace_id: String,
         tab_id: String,
         has_manual_label: bool,
     },
@@ -656,59 +655,30 @@ impl ClientShellState {
         {
             self.hits = ShellHitMap::default();
         }
-        let tab_layout_changed = self.endpoint.snapshot.as_deref().is_none_or(|current| {
-            current.tabs.len() != snapshot.tabs.len()
-                || current
-                    .tabs
-                    .iter()
-                    .zip(&snapshot.tabs)
-                    .any(|(left, right)| {
-                        left.tab_id != right.tab_id
-                            || left.workspace_id != right.workspace_id
-                            || left.label != right.label
-                    })
+        self.reveal_focused_tab |= self.endpoint.snapshot.as_ref().is_none_or(|old| {
+            old.focused_tab_id != snapshot.focused_tab_id
+                || old.focused_pane_id != snapshot.focused_pane_id
+                || old.tabs.len() != snapshot.tabs.len()
+                || old.panes.len() != snapshot.panes.len()
+                || old.tabs.iter().zip(&snapshot.tabs).any(|(a, b)| {
+                    a.tab_id != b.tab_id || a.workspace_id != b.workspace_id || a.label != b.label
+                })
+                || old.panes.iter().zip(&snapshot.panes).any(|(a, b)| {
+                    a.pane_id != b.pane_id || a.tab_id != b.tab_id || a.label != b.label
+                })
         });
-        if tab_layout_changed
-            || self
-                .endpoint
-                .snapshot
-                .as_deref()
-                .and_then(|current| current.focused_tab_id.as_deref())
-                != snapshot.focused_tab_id.as_deref()
-            || self.endpoint.snapshot.as_deref().is_some_and(|current| {
-                current.focused_pane_id != snapshot.focused_pane_id
-                    || current.panes.len() != snapshot.panes.len()
-                    || current
-                        .panes
-                        .iter()
-                        .zip(&snapshot.panes)
-                        .any(|(left, right)| {
-                            left.pane_id != right.pane_id
-                                || left.tab_id != right.tab_id
-                                || left.label != right.label
-                        })
-            })
-        {
-            self.reveal_focused_tab = true;
-        }
         let selection_focus_lost = if let Some(gesture) = self.word_selection_gesture.as_mut() {
             let focused_pane = snapshot.focused_pane_id.as_deref();
             // Remember confirmed focus across intermediate snapshots with no
             // focused pane, without rejecting the gesture's in-flight focus request.
             gesture.focus_confirmed |= focused_pane == Some(gesture.pane_id.as_str());
-            !snapshot
-                .panes
-                .iter()
-                .any(|pane| pane.pane_id == gesture.pane_id)
+            snapshot.pane(&gesture.pane_id).is_none()
                 || (gesture.focus_confirmed
                     && focused_pane.is_some_and(|pane_id| pane_id != gesture.pane_id))
         } else {
             self.selection.as_ref().is_some_and(|selection| {
                 snapshot.focused_pane_id.as_deref() != Some(selection.pane_id.as_str())
-                    || !snapshot
-                        .panes
-                        .iter()
-                        .any(|pane| pane.pane_id == selection.pane_id)
+                    || snapshot.pane(&selection.pane_id).is_none()
             })
         };
         if selection_focus_lost {
@@ -724,27 +694,9 @@ impl ClientShellState {
             .as_ref()
             .map(|copy_mode| copy_mode.pane_id.clone())
         {
-            let pane_exists = snapshot
-                .panes
-                .iter()
-                .any(|pane| pane.pane_id == copy_pane_id);
+            let pane_exists = snapshot.pane(&copy_pane_id).is_some();
             let pane_focused = snapshot.focused_pane_id.as_deref() == Some(copy_pane_id.as_str());
-            if !pane_exists {
-                self.copy_mode = None;
-                self.reset_copy_pipeline();
-                if self
-                    .selection
-                    .as_ref()
-                    .is_some_and(|selection| selection.pane_id == copy_pane_id)
-                {
-                    self.selection = None;
-                    self.stop_selection_autoscroll();
-                    self.selection_highlight_clear_deadline = None;
-                }
-                if self.mode == ClientShellMode::Copy {
-                    self.mode = ClientShellMode::Terminal;
-                }
-            } else if pane_focused {
+            if pane_exists && pane_focused {
                 if self.mode == ClientShellMode::Terminal {
                     self.mode = ClientShellMode::Copy;
                 }
@@ -752,6 +704,10 @@ impl ClientShellState {
                     self.sync_copy_selection();
                 }
             } else {
+                if !pane_exists {
+                    self.copy_mode = None;
+                    self.reset_copy_pipeline();
+                }
                 if self
                     .selection
                     .as_ref()
@@ -768,9 +724,7 @@ impl ClientShellState {
         }
         let initialize_navigation =
             self.mode == ClientShellMode::Navigate && self.navigate_workspace_id.is_none();
-        let reveal_mobile_workspace = initialize_navigation;
-        let pane_exists =
-            |pane_id: &String| snapshot.panes.iter().any(|pane| &pane.pane_id == pane_id);
+        let pane_exists = |id: &String| snapshot.pane(id).is_some();
         self.pane_scroll_in_flight
             .retain(|pane_id, _| pane_exists(pane_id));
         self.pane_scroll_queued
@@ -781,7 +735,7 @@ impl ClientShellState {
         self.endpoint.snapshot = Some(snapshot);
         if initialize_navigation {
             self.navigate_workspace_id = self.focused_navigation_target();
-            self.reveal_mobile_workspace = reveal_mobile_workspace;
+            self.reveal_mobile_workspace = true;
         }
         self.reconcile_pending_workspace_highlight();
         self.resume_mobile_switcher_if_ready();
@@ -873,12 +827,7 @@ impl ClientShellState {
                         copy_mode.selection = None;
                         invalidated_copy_pane = Some(copy_mode.pane_id.clone());
                     }
-                    copy_mode.search_matches.clear();
-                    copy_mode.search_total = 0;
-                    copy_mode.search_current = None;
-                    copy_mode.search_current_global = None;
-                    copy_mode.search_generation = copy_mode.search_generation.saturating_add(1);
-                    copy_mode.copy_after_search = false;
+                    copy_mode.invalidate_search_results();
                 }
                 if let Some(scroll) = pane.scroll {
                     let actual_offset =

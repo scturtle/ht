@@ -12,11 +12,6 @@ pub(super) enum KeybindDispatch {
     Prefix,
 }
 
-#[derive(Debug, Clone)]
-pub(super) enum KeybindMatch {
-    Action(KeybindAction),
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::client) enum KeybindAction {
     NewWorkspace,
@@ -46,14 +41,14 @@ pub(in crate::client) enum KeybindAction {
 pub(super) fn resolve_direct_binding(
     keybinds: &Keybinds,
     key: &TerminalKey,
-) -> Option<KeybindMatch> {
+) -> Option<KeybindAction> {
     resolve_exact_binding(keybinds, key, KeybindDispatch::Direct)
 }
 
 pub(super) fn resolve_prefix_binding(
     keybinds: &Keybinds,
     key: &TerminalKey,
-) -> Option<KeybindMatch> {
+) -> Option<KeybindAction> {
     resolve_exact_binding(keybinds, key, KeybindDispatch::Prefix).or_else(|| {
         generated_character_key(key).and_then(|generated_key| {
             resolve_exact_binding(keybinds, &generated_key, KeybindDispatch::Prefix)
@@ -61,7 +56,7 @@ pub(super) fn resolve_prefix_binding(
     })
 }
 
-pub(super) fn resolve_non_indexed_action(
+fn resolve_non_indexed_action(
     keybinds: &Keybinds,
     key: &TerminalKey,
     dispatch: KeybindDispatch,
@@ -94,7 +89,7 @@ pub(super) fn resolve_non_indexed_action(
     None
 }
 
-pub(super) fn resolve_indexed_action(
+fn resolve_indexed_action(
     keybinds: &Keybinds,
     key: &TerminalKey,
     dispatch: KeybindDispatch,
@@ -123,14 +118,13 @@ pub(super) fn resolve_indexed_action(
     None
 }
 
-fn resolve_exact_binding(
+pub(super) fn resolve_exact_binding(
     keybinds: &Keybinds,
     key: &TerminalKey,
     dispatch: KeybindDispatch,
-) -> Option<KeybindMatch> {
+) -> Option<KeybindAction> {
     resolve_non_indexed_action(keybinds, key, dispatch)
-        .map(KeybindMatch::Action)
-        .or_else(|| resolve_indexed_action(keybinds, key, dispatch).map(KeybindMatch::Action))
+        .or_else(|| resolve_indexed_action(keybinds, key, dispatch))
 }
 
 fn generated_character_key(key: &TerminalKey) -> Option<TerminalKey> {
@@ -184,7 +178,7 @@ mod tests {
             toml::from_str("[keys]\nclose_workspace = \"prefix+shift+d\"").unwrap();
         assert!(matches!(
             resolve_prefix_binding(&config.keybinds(), &key),
-            Some(KeybindMatch::Action(KeybindAction::CloseWorkspace))
+            Some(KeybindAction::CloseWorkspace)
         ));
     }
 
@@ -204,14 +198,14 @@ mod tests {
                 &keybinds,
                 &TerminalKey::new(KeyCode::Char('k'), KeyModifiers::SUPER)
             ),
-            Some(KeybindMatch::Action(KeybindAction::LastPane))
+            Some(KeybindAction::LastPane)
         ));
         assert!(matches!(
             resolve_prefix_binding(
                 &keybinds,
                 &TerminalKey::new(KeyCode::Char('k'), KeyModifiers::CONTROL)
             ),
-            Some(KeybindMatch::Action(KeybindAction::LastPane))
+            Some(KeybindAction::LastPane)
         ));
         assert!(resolve_prefix_binding(
             &keybinds,
@@ -230,19 +224,19 @@ mod tests {
         let direct = TerminalKey::new(KeyCode::Char('n'), KeyModifiers::CONTROL);
         assert!(matches!(
             resolve_direct_binding(&keybinds, &direct),
-            Some(KeybindMatch::Action(KeybindAction::NextPaneInBar))
+            Some(KeybindAction::NextPaneInBar)
         ));
 
         let help = TerminalKey::new(KeyCode::Char('?'), KeyModifiers::empty());
         assert!(matches!(
             resolve_prefix_binding(&keybinds, &help),
-            Some(KeybindMatch::Action(KeybindAction::Help))
+            Some(KeybindAction::Help)
         ));
 
         let one = TerminalKey::new(KeyCode::Char('1'), KeyModifiers::empty());
         assert!(matches!(
             resolve_prefix_binding(&keybinds, &one),
-            Some(KeybindMatch::Action(KeybindAction::SwitchTab(0)))
+            Some(KeybindAction::SwitchTab(0))
         ));
     }
 
@@ -254,7 +248,7 @@ mod tests {
 
         assert!(matches!(
             resolve_prefix_binding(&keybinds, &key),
-            Some(KeybindMatch::Action(KeybindAction::Help))
+            Some(KeybindAction::Help)
         ));
     }
 }

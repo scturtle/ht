@@ -423,10 +423,7 @@ fn highlighted_search_match_copies_after_in_flight_repeat() {
     state.set_pane_surface(pane_surface);
     state.compose(106, 20).expect("composed frame");
     let mut enter = ClientShellInput::default();
-    state.record_binding(
-        keybindings::KeybindMatch::Action(keybindings::KeybindAction::CopyMode),
-        &mut enter,
-    );
+    state.record_binding(keybindings::KeybindAction::CopyMode, &mut enter);
     let matches = vec![
         crate::actions::PaneTextRange {
             start: crate::actions::PaneTextPoint { row: 5, col: 2 },
@@ -638,10 +635,7 @@ fn help_overlay_uses_live_keymap_and_owns_filter_state() {
     let mut state = state_with_snapshot(snapshot());
     state.set_pane_surface(surface());
     let mut open = ClientShellInput::default();
-    state.record_binding(
-        keybindings::KeybindMatch::Action(keybindings::KeybindAction::Help),
-        &mut open,
-    );
+    state.record_binding(keybindings::KeybindAction::Help, &mut open);
     let initial = state.compose(106, 30).expect("help overlay");
     let text = initial
         .cells
@@ -689,10 +683,7 @@ fn rename_pane_empty_value_is_preserved_as_a_clear_request() {
     snapshot.panes[0].label = Some("build".into());
     let mut state = state_with_snapshot(snapshot);
     let mut open = ClientShellInput::default();
-    state.record_binding(
-        keybindings::KeybindMatch::Action(keybindings::KeybindAction::RenamePane),
-        &mut open,
-    );
+    state.record_binding(keybindings::KeybindAction::RenamePane, &mut open);
     assert!(state.handle_input_bytes(&[0x15]).actions.is_empty());
     let save = state.handle_input_bytes(b"\r");
     let [ClientShellAction::Endpoint { request, .. }] = &save.actions[..] else {

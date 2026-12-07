@@ -30,10 +30,7 @@ fn request_close(state: &mut ClientShellState, menu: bool) -> ClientShellInput {
         click_close_menu_row(state, close_row)
     } else {
         let mut outcome = ClientShellInput::default();
-        state.record_binding(
-            keybindings::KeybindMatch::Action(keybindings::KeybindAction::ClosePane),
-            &mut outcome,
-        );
+        state.record_binding(keybindings::KeybindAction::ClosePane, &mut outcome);
         outcome
     }
 }

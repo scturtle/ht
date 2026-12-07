@@ -376,12 +376,7 @@ impl ClientShellState {
                 && mouse.kind == MouseEventKind::Down(MouseButton::Left)
                 && super::contains(self.hits.mobile_switch, point)
             {
-                self.mobile_switcher_scroll = 0;
-                self.reveal_mobile_workspace = false;
-                self.pending_workspace_highlight = None;
-                self.mode = ClientShellMode::Navigate;
-                self.navigate_workspace_id = self.focused_navigation_target();
-                outcome.repaint = true;
+                self.record_binding(keybindings::KeybindAction::WorkspacePicker, outcome);
                 return true;
             }
             return false;
@@ -433,10 +428,7 @@ impl ClientShellState {
         let method = match target {
             Some(ClientMobileTarget::NewWorkspace) => {
                 self.mobile_switcher_suspended = true;
-                self.record_binding(
-                    keybindings::KeybindMatch::Action(keybindings::KeybindAction::NewWorkspace),
-                    outcome,
-                );
+                self.record_binding(keybindings::KeybindAction::NewWorkspace, outcome);
                 None
             }
             Some(ClientMobileTarget::Workspace { workspace_id }) => {
@@ -449,10 +441,7 @@ impl ClientShellState {
             )),
             Some(ClientMobileTarget::NewTab) => {
                 self.mobile_switcher_suspended = true;
-                self.record_binding(
-                    keybindings::KeybindMatch::Action(keybindings::KeybindAction::NewTab),
-                    outcome,
-                );
+                self.record_binding(keybindings::KeybindAction::NewTab, outcome);
                 None
             }
             None => None,

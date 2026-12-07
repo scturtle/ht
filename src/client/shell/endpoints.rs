@@ -7,6 +7,18 @@ pub(crate) struct ClientShellEndpoint {
     pub(super) agent_presentation: super::endpoint_agent_state::EndpointAgentPresentation,
 }
 
+impl ClientShellSnapshot {
+    pub(super) fn workspace(&self, id: &str) -> Option<&crate::protocol::ClientShellWorkspace> {
+        self.workspaces.iter().find(|w| w.workspace_id == id)
+    }
+    pub(super) fn tab(&self, id: &str) -> Option<&ClientShellTab> {
+        self.tabs.iter().find(|t| t.tab_id == id)
+    }
+    pub(super) fn pane(&self, id: &str) -> Option<&crate::protocol::ClientShellPane> {
+        self.panes.iter().find(|p| p.pane_id == id)
+    }
+}
+
 impl ClientShellState {
     pub(crate) fn has_snapshot(&self) -> bool {
         self.endpoint.snapshot.is_some()

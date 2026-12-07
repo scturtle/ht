@@ -202,30 +202,21 @@ impl ClientShellState {
                 tab_drag_insert_index,
             },
         );
+        let project = |rect: crate::protocol::SurfaceRect| {
+            Rect::new(
+                layout.pane_surface.x.saturating_add(rect.x),
+                layout.pane_surface.y.saturating_add(rect.y),
+                rect.width,
+                rect.height,
+            )
+        };
         self.hits.panes = surface
             .panes
             .iter()
             .map(|pane| PaneHit {
-                rect: Rect::new(
-                    layout.pane_surface.x.saturating_add(pane.rect.x),
-                    layout.pane_surface.y.saturating_add(pane.rect.y),
-                    pane.rect.width,
-                    pane.rect.height,
-                ),
-                inner_rect: Rect::new(
-                    layout.pane_surface.x.saturating_add(pane.inner_rect.x),
-                    layout.pane_surface.y.saturating_add(pane.inner_rect.y),
-                    pane.inner_rect.width,
-                    pane.inner_rect.height,
-                ),
-                scrollbar_rect: pane.scrollbar_rect.map(|rect| {
-                    Rect::new(
-                        layout.pane_surface.x.saturating_add(rect.x),
-                        layout.pane_surface.y.saturating_add(rect.y),
-                        rect.width,
-                        rect.height,
-                    )
-                }),
+                rect: project(pane.rect),
+                inner_rect: project(pane.inner_rect),
+                scrollbar_rect: pane.scrollbar_rect.map(project),
                 scroll: pane.scroll.map(|metrics| crate::pane::ScrollMetrics {
                     offset_from_bottom: usize::try_from(metrics.offset_from_bottom)
                         .unwrap_or(usize::MAX),
@@ -341,10 +332,7 @@ impl ClientShellState {
                     hit.pane_id == copy_mode.pane_id
                         && client_copy_surface_coherent(Some(copy_mode), hit)
                 }) {
-                    let viewport_top = copy_mode
-                        .max_offset_from_bottom
-                        .saturating_sub(copy_mode.offset_from_bottom)
-                        .min(u32::MAX as usize) as u32;
+                    let viewport_top = copy_mode.viewport_top();
                     let viewport_row = copy_mode.cursor.row.saturating_sub(viewport_top);
                     let x = hit.inner_rect.x.saturating_add(copy_mode.cursor.col);
                     let y = hit.inner_rect.y.saturating_add(viewport_row as u16);
@@ -547,10 +535,7 @@ fn render_client_copy_search_highlights(
     if hit.inner_rect.is_empty() {
         return;
     }
-    let top = copy_mode
-        .max_offset_from_bottom
-        .saturating_sub(copy_mode.offset_from_bottom)
-        .min(u32::MAX as usize) as u32;
+    let top = copy_mode.viewport_top();
     let bottom = top.saturating_add(u32::from(hit.inner_rect.height.saturating_sub(1)));
     let style = if current_only {
         Style::default()

@@ -1,4 +1,4 @@
-use super::super::keybindings::{KeybindAction, KeybindMatch};
+use super::super::keybindings::KeybindAction;
 use super::*;
 use crate::input::{TerminalKey, TextCommit};
 
@@ -24,10 +24,7 @@ fn shell(field: usize) -> ClientShellState {
             }))
         }
         4 => {
-            state.record_binding(
-                KeybindMatch::Action(KeybindAction::CopyMode),
-                &mut ClientShellInput::default(),
-            );
+            state.record_binding(KeybindAction::CopyMode, &mut ClientShellInput::default());
             state.handle_input_bytes(b"/");
         }
         _ => unreachable!(),

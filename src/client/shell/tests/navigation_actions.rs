@@ -1,6 +1,28 @@
 use super::*;
 
 #[test]
+fn tab_wheel_wraps_in_workspace_order_and_ignores_missing_focus() {
+    use crate::actions::Action;
+    use keybindings::KeybindAction::{NextTab, PreviousTab};
+    let mut state = close_state(3);
+    for (current, action, expected) in [
+        ("tab_1", PreviousTab, Some("tab_3")),
+        ("tab_3", NextTab, Some("tab_1")),
+        ("tab_2", PreviousTab, Some("tab_1")),
+        ("tab_2", NextTab, Some("tab_3")),
+        ("missing", NextTab, None),
+    ] {
+        state.endpoint.snapshot.as_mut().unwrap().focused_tab_id = Some(current.into());
+        let result = state.endpoint_method_for_action(action);
+        match result {
+            Some(Action::TabFocus(target)) => assert_eq!(Some(target.tab_id.as_str()), expected),
+            None => assert!(expected.is_none()),
+            other => panic!("unexpected wheel action {other:?}"),
+        }
+    }
+}
+
+#[test]
 fn mouse_hits_use_stable_workspace_tab_and_pane_ids() {
     let config = ClientShellConfig::from_config(&Config::default());
     let mut state = ClientShellState::new(config);
@@ -28,10 +50,7 @@ fn mouse_hits_use_stable_workspace_tab_and_pane_ids() {
 fn last_pane_routes_to_the_adapter_without_guessing_from_snapshots() {
     let mut state = state_with_snapshot(snapshot());
     let mut last = ClientShellInput::default();
-    state.record_binding(
-        keybindings::KeybindMatch::Action(keybindings::KeybindAction::LastPane),
-        &mut last,
-    );
+    state.record_binding(keybindings::KeybindAction::LastPane, &mut last);
     let [ClientShellAction::Endpoint { request, .. }] = &last.actions[..] else {
         panic!("last pane should use the adapter's focus history");
     };
@@ -80,10 +99,7 @@ fn workspace_actions_preserve_selected_target_without_confirmation() {
 
     state.navigate_workspace_id = state.navigation_target("ws_2");
     let mut close = ClientShellInput::default();
-    state.record_binding(
-        keybindings::KeybindMatch::Action(keybindings::KeybindAction::CloseWorkspace),
-        &mut close,
-    );
+    state.record_binding(keybindings::KeybindAction::CloseWorkspace, &mut close);
     assert!(state.overlay.is_none());
     let [ClientShellAction::Endpoint { request, .. }] = &close.actions[..] else {
         panic!("workspace close should use endpoint API");

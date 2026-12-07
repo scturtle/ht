@@ -386,10 +386,7 @@ fn help_overlay_preserves_builtin_search_and_scroll_behavior() {
     let mut state = state_with_snapshot(snapshot());
     state.set_pane_surface(surface());
     let mut open = ClientShellInput::default();
-    state.record_binding(
-        keybindings::KeybindMatch::Action(keybindings::KeybindAction::Help),
-        &mut open,
-    );
+    state.record_binding(keybindings::KeybindAction::Help, &mut open);
     let initial = state.compose(106, 30).expect("help overlay");
     let text = initial
         .cells

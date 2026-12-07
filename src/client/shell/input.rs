@@ -151,12 +151,17 @@ impl ClientShellState {
         outcome
     }
 
-    fn prepare_committed_text(&mut self, text: &str, outcome: &mut ClientShellInput) -> bool {
+    fn route_text(
+        &mut self,
+        text: String,
+        event: fn(String) -> ClientPaneInputEvent,
+        outcome: &mut ClientShellInput,
+    ) {
         if !(self.mode == ClientShellMode::Navigate && self.workspace_preview_action_blocked())
-            && self.insert_copy_search_text(text)
+            && self.insert_copy_search_text(&text)
         {
             outcome.repaint = true;
-            return true;
+            return;
         }
         self.word_selection_gesture = None;
         if self.copy_or_terminal_mode() != ClientShellMode::Copy && self.selection.take().is_some()
@@ -165,7 +170,11 @@ impl ClientShellState {
             self.selection_highlight_clear_deadline = None;
             outcome.repaint = true;
         }
-        false
+        if self.insert_overlay_text(&text) {
+            outcome.repaint = true;
+        } else if self.overlay.is_none() && self.mode == ClientShellMode::Terminal {
+            self.push_focused_pane_event(event(text), outcome);
+        }
     }
 
     pub(crate) fn handle_raw_events(&mut self, events: Vec<RawInputEvent>) -> ClientShellInput {
@@ -190,32 +199,13 @@ impl ClientShellState {
                     let key = self.host_erase_key(key);
                     self.handle_key(key, &mut outcome)
                 }
-                RawInputEvent::Text(text) => {
-                    let text = text.into_string();
-                    if self.prepare_committed_text(&text, &mut outcome) {
-                        continue;
-                    }
-                    if self.insert_overlay_text(&text) {
-                        outcome.repaint = true;
-                    } else if self.overlay.is_none() && self.mode == ClientShellMode::Terminal {
-                        self.push_focused_pane_event(
-                            ClientPaneInputEvent::TextCommit(text),
-                            &mut outcome,
-                        );
-                    }
-                }
+                RawInputEvent::Text(text) => self.route_text(
+                    text.into_string(),
+                    ClientPaneInputEvent::TextCommit,
+                    &mut outcome,
+                ),
                 RawInputEvent::Paste(text) => {
-                    if self.prepare_committed_text(&text, &mut outcome) {
-                        continue;
-                    }
-                    if self.insert_overlay_text(&text) {
-                        outcome.repaint = true;
-                    } else if self.overlay.is_none() && self.mode == ClientShellMode::Terminal {
-                        self.push_focused_pane_event(
-                            ClientPaneInputEvent::Paste(text),
-                            &mut outcome,
-                        );
-                    }
+                    self.route_text(text, ClientPaneInputEvent::Paste, &mut outcome)
                 }
                 RawInputEvent::Mouse(mouse) => self.handle_mouse(mouse, &mut outcome),
                 RawInputEvent::OuterFocusGained => {
@@ -343,27 +333,13 @@ impl ClientShellState {
             );
         }
         if let Some(gesture) = self.pane_mouse_gesture.take() {
-            let geometry = matches!(
+            self.send_pane_mouse(
+                &gesture.hit,
+                crate::protocol::ClientMouseKind::Up(
+                    crate::protocol::ClientMouseButton::from_crossterm(gesture.button),
+                ),
                 gesture.last_position,
-                crate::protocol::ClientMousePosition::Pixels { .. }
-            )
-            .then_some(crate::protocol::ClientMouseGeometry {
-                cols: gesture.hit.inner_rect.width,
-                rows: gesture.hit.inner_rect.height,
-                width_px: gesture.hit.pixel_width,
-                height_px: gesture.hit.pixel_height,
-            });
-            super::push_pane_event(
-                gesture.hit.pane_id,
-                ClientPaneInputEvent::Mouse {
-                    kind: crate::protocol::ClientMouseKind::Up(
-                        crate::protocol::ClientMouseButton::from_crossterm(gesture.button),
-                    ),
-                    position: gesture.last_position,
-                    geometry,
-                    modifiers: gesture.last_modifiers.bits(),
-                    lines: self.config.mouse_scroll_lines.min(u16::MAX as usize) as u16,
-                },
+                gesture.last_modifiers,
                 outcome,
             );
         }
@@ -409,11 +385,8 @@ impl ClientShellState {
         }
     }
 
-    fn binding_available(&self, binding: &keybindings::KeybindMatch) -> bool {
-        !matches!(
-            binding,
-            keybindings::KeybindMatch::Action(keybindings::KeybindAction::WorkspacePicker)
-        ) || self.mobile_layout_active()
+    fn binding_available(&self, binding: &keybindings::KeybindAction) -> bool {
+        *binding != keybindings::KeybindAction::WorkspacePicker || self.mobile_layout_active()
     }
 
     fn route_key_press(
@@ -455,34 +428,19 @@ impl ClientShellState {
                 self.focused_pane_id()
             }
             ClientShellMode::Prefix => {
-                let return_mode = if self.copy_mode.as_ref().is_some_and(|copy_mode| {
-                    self.focused_pane_id().as_deref() == Some(copy_mode.pane_id.as_str())
-                }) {
-                    ClientShellMode::Copy
-                } else {
-                    ClientShellMode::Terminal
-                };
+                self.mode = self.copy_or_terminal_mode();
+                outcome.repaint = true;
                 if self.config.keybinds.matches_prefix(key) {
-                    self.mode = return_mode;
-                    outcome.repaint = true;
                     return self.focused_pane_id();
                 }
-                if key.code == KeyCode::Esc {
-                    self.mode = return_mode;
-                    outcome.repaint = true;
-                    return None;
+                if key.code != KeyCode::Esc {
+                    if let Some(binding) =
+                        keybindings::resolve_prefix_binding(&self.config.keybinds.keybinds, key)
+                            .filter(|binding| self.binding_available(binding))
+                    {
+                        self.record_binding(binding, outcome);
+                    }
                 }
-                if let Some(binding) =
-                    keybindings::resolve_prefix_binding(&self.config.keybinds.keybinds, key)
-                        .filter(|binding| self.binding_available(binding))
-                {
-                    self.mode = return_mode;
-                    outcome.repaint = true;
-                    self.record_binding(binding, outcome);
-                    return None;
-                }
-                self.mode = return_mode;
-                outcome.repaint = true;
                 None
             }
             ClientShellMode::Navigate => {
@@ -521,7 +479,7 @@ impl ClientShellState {
         key: &crate::input::TerminalKey,
         outcome: &mut ClientShellInput,
     ) {
-        use keybindings::{KeybindDispatch, KeybindMatch};
+        use keybindings::KeybindDispatch;
 
         self.pending_workspace_highlight = None;
         if key.code == KeyCode::Esc || self.config.keybinds.matches_prefix(key) {
@@ -592,20 +550,11 @@ impl ClientShellState {
             return;
         }
 
-        let binding = keybindings::resolve_non_indexed_action(
+        let binding = keybindings::resolve_exact_binding(
             &self.config.keybinds.keybinds,
             key,
             KeybindDispatch::Prefix,
-        )
-        .map(KeybindMatch::Action)
-        .or_else(|| {
-            keybindings::resolve_indexed_action(
-                &self.config.keybinds.keybinds,
-                key,
-                KeybindDispatch::Prefix,
-            )
-            .map(KeybindMatch::Action)
-        });
+        );
         if let Some(binding) = binding {
             self.record_navigate_binding(binding, outcome);
         } else if is_ctrl_bracket_key(key) {
@@ -621,7 +570,7 @@ impl ClientShellState {
 
     fn record_navigate_binding(
         &mut self,
-        binding: keybindings::KeybindMatch,
+        binding: keybindings::KeybindAction,
         outcome: &mut ClientShellInput,
     ) {
         if !self.indexed_navigation_target_exists(&binding) {
@@ -636,11 +585,11 @@ impl ClientShellState {
         outcome.repaint = true;
     }
 
-    fn indexed_navigation_target_exists(&self, binding: &keybindings::KeybindMatch) -> bool {
-        use keybindings::{KeybindAction, KeybindMatch};
+    fn indexed_navigation_target_exists(&self, binding: &keybindings::KeybindAction) -> bool {
+        use keybindings::KeybindAction;
 
         match binding {
-            KeybindMatch::Action(KeybindAction::SwitchTab(index)) => self
+            KeybindAction::SwitchTab(index) => self
                 .endpoint
                 .snapshot
                 .as_deref()
