@@ -197,7 +197,7 @@ fn client_mouse_selection_highlights_and_copies_through_endpoint_extraction() {
         [ClientShellAction::ClipboardWrite(bytes)] if bytes == b"LIV"
     ));
     assert!(
-        state.copy_feedback.is_none(),
+        state.visible_notice.is_none(),
         "feedback must wait for clipboard dispatch"
     );
 }
@@ -205,20 +205,19 @@ fn client_mouse_selection_highlights_and_copies_through_endpoint_extraction() {
 #[test]
 fn clipboard_feedback_is_client_local_and_respects_config() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
-    let now = std::time::Instant::now();
-    assert!(state.show_copy_feedback(now));
-    assert_eq!(state.copy_feedback.as_deref(), Some("copied to clipboard"));
-    assert_eq!(
-        state.copy_feedback_deadline,
-        Some(now + std::time::Duration::from_secs(2))
-    );
-
-    state.config.clipboard_toast_enabled = false;
-    state.copy_feedback = None;
-    state.copy_feedback_deadline = None;
-    assert!(!state.show_copy_feedback(now));
-    assert!(state.copy_feedback.is_none());
-    assert!(state.copy_feedback_deadline.is_none());
+    let before = std::time::Instant::now();
+    assert!(state.show_copy_notice());
+    let notice = state.visible_notice.as_ref().unwrap();
+    assert_eq!(notice.key.kind, NoticeKind::Clipboard);
+    assert_eq!(notice.title, "copied to clipboard");
+    let lifetime = state.config.toast.duration();
+    assert!(notice.deadline >= before + lifetime);
+    assert!(notice.deadline <= std::time::Instant::now() + lifetime);
+    assert!(state.show_copy_notice(), "repeat copies refresh the notice");
+    state.config.toast.clipboard_enabled = false;
+    state.visible_notice = None;
+    assert!(!state.show_copy_notice());
+    assert!(state.visible_notice.is_none());
 }
 
 #[test]
@@ -262,7 +261,7 @@ fn selection_edge_drag_requests_scroll_and_timer_continues_it() {
     };
     let now = std::time::Instant::now();
     state.selection.autoscroll_deadline = Some(now);
-    let tick = state.tick_selection_autoscroll(now);
+    let tick = state.tick_selection(now);
     assert!(tick.actions.is_empty());
     let (_, next_scroll) =
         state.handle_endpoint_result("boot-1", &drag_request_id, Ok(pane_scroll_result(3, 20, 3)));

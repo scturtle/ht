@@ -211,7 +211,7 @@ fn dispatcher_cancels_requests_when_the_endpoint_queue_closes() {
         assert!(repaint);
         assert!(state.pending_requests.is_empty());
         assert!(state
-            .visible_endpoint_notice
+            .visible_notice
             .as_ref()
             .is_some_and(|notice| { notice.title == "Action interrupted" }));
         assert!(commands.is_idle());
@@ -252,6 +252,33 @@ fn old_boot_queued_request_is_cancelled_without_blocking_the_current_boot() {
     assert!(state.pending_requests.contains_key(&current_id));
     assert_eq!(probe.drain().len(), 1, "only the current request is queued");
     drop(probe);
+}
+
+#[test]
+fn unexpected_selection_reply_shows_a_notice_until_its_deadline() {
+    let mut state = state_with_snapshot(snapshot());
+    state.set_pane_surface(surface());
+    state.config.toast.clipboard_enabled = false;
+    state.selection.range = Some(crate::selection::Selection::absolute_range(
+        "pane_1".into(),
+        (0, 0),
+        (0, 2),
+    ));
+    let mut outcome = ClientShellInput::default();
+    state.request_selection_copy(&mut outcome, false);
+    let (repaint, actions) = state.handle_endpoint_result(
+        "boot-1",
+        request_id(&outcome.actions),
+        Ok(crate::actions::ActionResult::Ok {}),
+    );
+    assert!(repaint && actions.is_empty());
+    let notice = state.visible_notice.as_ref().expect("copy failure notice");
+    assert_eq!(notice.title, "Copy failed");
+    let deadline = notice.deadline;
+    state.handle_input_bytes(b"x");
+    assert!(state.visible_notice.is_some());
+    assert!(state.tick_notice(deadline));
+    assert!(state.visible_notice.is_none());
 }
 
 #[test]

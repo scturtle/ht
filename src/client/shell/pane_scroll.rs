@@ -112,7 +112,12 @@ impl ClientShellState {
             other => {
                 self.pane_scroll.by_pane.remove(&pane_id);
                 if other.is_ok() {
-                    self.set_endpoint_error("endpoint returned an unexpected pane-scroll result");
+                    self.push_notice(
+                        NoticeKind::Rejected,
+                        "pane_scroll:unexpected_result",
+                        "Scroll failed",
+                        "Unexpected response from Core.",
+                    );
                 }
                 true
             }

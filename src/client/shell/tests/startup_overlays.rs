@@ -25,6 +25,7 @@ fn startup_config_diagnostics_are_client_rendered_and_survive_core_reconnect() {
 #[test]
 fn config_diagnostic_offsets_the_endpoint_notice() {
     let mut state = state_with_snapshot(snapshot());
+    state.config.toast.position = crate::config::ToastPosition::TopRight;
     state.set_pane_surface(surface());
     assert!(state.receive_endpoint_error("Input rejected".into()));
 
@@ -45,7 +46,7 @@ fn local_reload_keeps_key_diagnostics_and_ignores_retired_commands() {
     let mut projection = snapshot();
     state.set_snapshot(Box::new(projection.clone()));
     assert_eq!(state.config.keybinds.prefix, initial.prefix_keys());
-    assert!(state.endpoint_error.is_none());
+    assert!(state.visible_notice.is_none());
 
     // Routine projection updates cannot replace the local keymap or reset an active prefix.
     state.mode = ClientShellMode::Prefix;
@@ -98,5 +99,5 @@ fn local_reload_keeps_key_diagnostics_and_ignores_retired_commands() {
         &crate::input::TerminalKey::new(KeyCode::F(8), KeyModifiers::empty()),
     )
     .is_none());
-    assert!(state.endpoint_error.is_none());
+    assert!(state.visible_notice.is_none());
 }

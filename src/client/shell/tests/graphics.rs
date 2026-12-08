@@ -142,37 +142,28 @@ fn assert_graphics_cover(state: &mut ClientShellState, covered: Rect, cols: u16,
 
 #[test]
 fn clipboard_feedback_only_covers_its_drawn_corner() {
-    use crate::config::ToastClipboardPosition as Clipboard;
+    use crate::config::ToastPosition;
     for (cols, rows) in [(106, 40), (40, 24)] {
         for position in [
-            Clipboard::TopLeft,
-            Clipboard::TopCenter,
-            Clipboard::TopRight,
-            Clipboard::BottomLeft,
-            Clipboard::BottomCenter,
-            Clipboard::BottomRight,
+            ToastPosition::TopLeft,
+            ToastPosition::TopCenter,
+            ToastPosition::TopRight,
+            ToastPosition::BottomLeft,
+            ToastPosition::BottomCenter,
+            ToastPosition::BottomRight,
         ] {
             let mut state =
                 ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
-            state.config.clipboard_toast_position = position;
+            state.config.toast.position = position;
             state.set_snapshot(Box::new(snapshot()));
             state.set_pane_surface(surface());
-            state.copy_feedback = Some("copied".into());
+            assert!(state.show_copy_notice());
             let layout = state.layout(cols, rows);
-            let area = if layout.mobile_header.is_empty() {
-                layout.pane_surface
-            } else {
-                Rect::new(0, 0, cols, rows)
-            };
-            let mut buffer = Buffer::empty(Rect::new(0, 0, cols, rows));
-            let rect = crate::ui::render_copy_feedback_buffer(
-                &mut buffer,
-                area,
-                state.copy_feedback.as_ref().unwrap(),
-                0,
-                position,
-                &state.config.palette,
-            );
+            let area = layout.pane_surface;
+            let rect =
+                crate::ui::toast_rect(area, "copied to clipboard".len() as u16 + 4, 3, 0, position);
+            state.compose(cols, rows).unwrap();
+            assert_eq!(state.hits.notification_toast, rect);
             assert_graphics_cover(&mut state, rect, cols, rows);
         }
     }
@@ -182,10 +173,10 @@ fn clipboard_feedback_only_covers_its_drawn_corner() {
 fn endpoint_notice_and_multiline_diagnostic_cover_the_actual_rows() {
     let mut state = state_with_snapshot(snapshot());
     state.set_pane_surface(surface());
-    state.visible_endpoint_notice = Some(ClientVisibleEndpointNotice {
-        key: ClientEndpointNoticeKey {
+    state.visible_notice = Some(VisibleNotice {
+        key: NoticeKey {
             boot_id: "boot-1".into(),
-            kind: ClientEndpointNoticeKind::Rejected,
+            kind: NoticeKind::Rejected,
             code: "test".into(),
         },
         title: "error".into(),
@@ -195,7 +186,7 @@ fn endpoint_notice_and_multiline_diagnostic_cover_the_actual_rows() {
     state.compose(106, 20).unwrap();
     let rect = state.hits.notification_toast;
     assert_graphics_cover(&mut state, rect, 106, 20);
-    state.visible_endpoint_notice = None;
+    state.visible_notice = None;
     state.config_diagnostic = Some("first\nsecond warning".into());
     assert_graphics_cover(&mut state, Rect::new(90, 1, 16, 1), 106, 20);
 }

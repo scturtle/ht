@@ -174,10 +174,6 @@ impl ClientShellState {
 
     pub(crate) fn handle_raw_events(&mut self, events: Vec<RawInputEvent>) -> ClientShellInput {
         let mut outcome = ClientShellInput::default();
-        if !events.is_empty() && self.endpoint_error.take().is_some() {
-            self.endpoint_error_deadline = None;
-            outcome.repaint = true;
-        }
         for event in events {
             let event = match event {
                 RawInputEvent::Key(key) => match self.host_text_commit(&key) {
@@ -498,8 +494,8 @@ impl ClientShellState {
                 self.cancel_navigate(outcome);
                 return;
             }
-            self.push_endpoint_notice(
-                ClientEndpointNoticeKind::Rejected,
+            self.push_notice(
+                NoticeKind::Rejected,
                 "navigate_endpoint_inactive",
                 "Confirm workspace first",
                 "Select an available workspace and press Enter before using workspace or pane actions",

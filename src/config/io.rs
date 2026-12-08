@@ -659,13 +659,12 @@ scrollback_limit_lines = 5000
 mobile_width_threshold = 32
 redraw_on_focus_gained = false
 [ui.toast]
+clipboard_enabled = false
 enabled = true
 delivery = "terminal"
 delay_seconds = -1
 [ui.toast.herdr]
 position = "top-right"
-[ui.toast.clipboard]
-enabled = false
 [keys]
 open_notification_target = "prefix+o"
 detach = "prefix+o"
@@ -714,7 +713,7 @@ tabs = "ctrl"
             assert_eq!(loaded.config.advanced.scrollback_limit_lines, 5000);
             assert_eq!(loaded.config.ui.mobile_width_threshold, 32);
             assert!(!loaded.config.ui.redraw_on_focus_gained);
-            assert!(!loaded.config.ui.toast.clipboard.enabled);
+            assert!(!loaded.config.ui.toast.clipboard_enabled);
             assert_eq!(loaded.config.prefix_keys(), Config::default().prefix_keys());
             let bindings = loaded.config.keybinds();
             assert_eq!(bindings.detach.labels(), ["prefix+o"]);
@@ -724,14 +723,31 @@ tabs = "ctrl"
     }
 
     #[test]
+    fn retired_clipboard_toast_table_is_reported_as_unknown() {
+        let loaded = load_live_config_from_str(
+            "[ui.toast.clipboard]\nenabled = false\nposition = 'top-left'",
+        )
+        .unwrap();
+        assert_eq!(
+            loaded.diagnostics,
+            ["unknown config key ui.toast.clipboard; ignoring key"]
+        );
+        assert!(loaded.config.ui.toast.clipboard_enabled);
+        assert_eq!(
+            loaded.config.ui.toast.position,
+            crate::config::ToastPosition::BottomCenter
+        );
+    }
+
+    #[test]
     fn load_live_config_warns_about_unknown_top_level_sections() {
         let loaded = load_live_config_from_str(
             r#"
 [toast]
 enabled = false
 
-[ui.toast.clipboard]
-enabled = false
+[ui.toast]
+clipboard_enabled = false
 "#,
         )
         .unwrap();
@@ -741,7 +757,7 @@ enabled = false
             vec!["unknown config section [toast]; ignoring section"]
         );
         assert!(loaded.invalid_sections.is_empty());
-        assert!(!loaded.config.ui.toast.clipboard.enabled);
+        assert!(!loaded.config.ui.toast.clipboard_enabled);
     }
 
     #[test]
@@ -902,9 +918,9 @@ redraw_on_focus_gain = true
 "foo.bar" = true
 "foo.?.bar" = false
 
-[ui.toast.clipboard]
-enabled = false
-enabld = true
+[ui.toast]
+clipboard_enabled = false
+clipboard_enabld = true
 
 [ui.sidebar.agents.rows_by_agent]
 claude = [["terminal_title"]]
@@ -928,12 +944,12 @@ claude = [["terminal_title"]]
                 "unknown config key ui.\"foo.bar\"; ignoring key",
                 "unknown config key ui.redraw_on_focus_gain; ignoring key",
                 "unknown config key ui.sidebar; ignoring key",
-                "unknown config key ui.toast.clipboard.enabld; ignoring key",
+                "unknown config key ui.toast.clipboard_enabld; ignoring key",
             ]
         );
         assert!(loaded.invalid_sections.is_empty());
         assert!(!loaded.config.ui.redraw_on_focus_gained);
-        assert!(!loaded.config.ui.toast.clipboard.enabled);
+        assert!(!loaded.config.ui.toast.clipboard_enabled);
         assert_eq!(loaded.config.keybinds().new_tab.labels(), ["f3"]);
     }
 
@@ -1204,8 +1220,8 @@ redraw_on_focus_gain = true
 [[plugin]]
 id = "example"
 
-[ui.toast.clipboard]
-enabled = false
+[ui.toast]
+clipboard_enabled = false
 "#,
         )
         .unwrap();
@@ -1217,7 +1233,7 @@ enabled = false
             loaded.diagnostics,
             vec!["unknown config section [[plugin]]; ignoring section"]
         );
-        assert!(!loaded.config.ui.toast.clipboard.enabled);
+        assert!(!loaded.config.ui.toast.clipboard_enabled);
 
         std::env::remove_var(CONFIG_PATH_ENV_VAR);
         let _ = std::fs::remove_file(path);

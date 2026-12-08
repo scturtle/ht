@@ -52,6 +52,7 @@ impl DeliveryCache {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Visibility {
     Main,
+    #[cfg(test)]
     Hidden,
 }
 
@@ -832,7 +833,8 @@ fn client_placement_origin(
             Visibility::Main,
         )
         | (SurfaceGraphicsSource::PaneLayer { .. }, Visibility::Main) => Some(main_origin),
-        _ => None,
+        #[cfg(test)]
+        (_, Visibility::Hidden) => None,
     }
 }
 

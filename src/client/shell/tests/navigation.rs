@@ -212,7 +212,7 @@ fn online_navigator_enqueues_focus_and_closes() {
         );
         assert!(state.pending_requests.contains_key(&request.id));
         assert!(state.overlay.is_none());
-        assert!(state.visible_endpoint_notice.is_none());
+        assert!(state.visible_notice.is_none());
     }
 }
 
@@ -259,6 +259,6 @@ fn mobile_focus_uses_common_admission_for_workspace_and_tab() {
         assert!(state.pending_requests.contains_key(&request.id));
         assert_eq!(state.mode, ClientShellMode::Terminal);
         assert!(state.navigate_workspace_id.is_none());
-        assert!(state.visible_endpoint_notice.is_none());
+        assert!(state.visible_notice.is_none());
     }
 }

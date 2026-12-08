@@ -151,49 +151,6 @@ impl ClientShellState {
         self.push_endpoint_method_with_kind(method, PendingEndpointKind::Generic, outcome);
     }
 
-    pub(super) fn push_endpoint_notice(
-        &mut self,
-        kind: ClientEndpointNoticeKind,
-        code: impl Into<String>,
-        title: impl Into<String>,
-        body: impl Into<String>,
-    ) -> bool {
-        let key = ClientEndpointNoticeKey {
-            boot_id: self
-                .endpoint
-                .snapshot
-                .as_deref()
-                .map(|snapshot| snapshot.boot_id.clone())
-                .unwrap_or_else(|| "disconnected".to_owned()),
-            kind,
-            code: code.into(),
-        };
-        let body = body.into();
-        if matches!(kind, ClientEndpointNoticeKind::Rejected) {
-            if self
-                .visible_endpoint_notice
-                .as_ref()
-                .is_some_and(|notice| notice.key == key && notice.body == body)
-            {
-                return false;
-            }
-        } else if !self.endpoint_notice_seen.insert(key.clone()) {
-            return false;
-        }
-        let duration_seconds = if kind == ClientEndpointNoticeKind::Rejected {
-            3
-        } else {
-            8
-        };
-        self.visible_endpoint_notice = Some(ClientVisibleEndpointNotice {
-            key,
-            title: title.into(),
-            body,
-            deadline: std::time::Instant::now() + std::time::Duration::from_secs(duration_seconds),
-        });
-        true
-    }
-
     pub(super) fn push_endpoint_method_with_kind(
         &mut self,
         method: crate::actions::Action,
@@ -244,12 +201,12 @@ impl ClientShellState {
         } else {
             ("input_rejected", "Input rejected")
         };
-        self.push_endpoint_notice(ClientEndpointNoticeKind::Rejected, code, title, message)
+        self.push_notice(NoticeKind::Rejected, code, title, message)
     }
 
     pub(crate) fn receive_endpoint_unavailable(&mut self, message: String) -> bool {
-        self.push_endpoint_notice(
-            ClientEndpointNoticeKind::Unavailable,
+        self.push_notice(
+            NoticeKind::Unavailable,
             message.clone(),
             "Endpoint unavailable",
             message,
@@ -296,12 +253,12 @@ impl ClientShellState {
             return (false, Vec::new());
         }
         if result.is_ok() {
-            let timeout_key = ClientEndpointNoticeKey {
+            let timeout_key = NoticeKey {
                 boot_id: boot_id.to_owned(),
-                kind: ClientEndpointNoticeKind::Timeout,
+                kind: NoticeKind::Timeout,
                 code: pending.method_name.clone(),
             };
-            self.endpoint_notice_seen.remove(&timeout_key);
+            self.seen_notices.remove(&timeout_key);
         }
         if let Err(error) = &result {
             if self
@@ -318,31 +275,31 @@ impl ClientShellState {
             ) {
                 let (kind, notice_code, title, body) = match code {
                     "endpoint_timeout" => (
-                        ClientEndpointNoticeKind::Timeout,
+                        NoticeKind::Timeout,
                         pending.method_name.clone(),
                         "Server timed out",
                         format!("This server did not respond to {}.", pending.method_name),
                     ),
                     "endpoint_cancelled" => (
-                        ClientEndpointNoticeKind::Unavailable,
+                        NoticeKind::Unavailable,
                         "cancelled".to_owned(),
                         "Action interrupted",
                         error.message.clone(),
                     ),
                     "server_unavailable" => (
-                        ClientEndpointNoticeKind::Unavailable,
+                        NoticeKind::Unavailable,
                         "server".to_owned(),
                         "Server unavailable",
                         error.message.clone(),
                     ),
                     _ => (
-                        ClientEndpointNoticeKind::Rejected,
+                        NoticeKind::Rejected,
                         format!("{}:{code}", pending.method_name),
                         "Action rejected",
                         error.message.clone(),
                     ),
                 };
-                self.push_endpoint_notice(kind, notice_code, title, body);
+                self.push_notice(kind, notice_code, title, body);
             }
         }
         match pending.kind {
@@ -363,10 +320,15 @@ impl ClientShellState {
                         )
                     }
                     Ok(crate::actions::ActionResult::PaneSelection { .. }) => (false, Vec::new()),
-                    Ok(_) => {
-                        self.set_endpoint_error("endpoint returned an unexpected selection result");
-                        (true, Vec::new())
-                    }
+                    Ok(_) => (
+                        self.push_notice(
+                            NoticeKind::Rejected,
+                            "selection_copy:unexpected_result",
+                            "Copy failed",
+                            "Unexpected response from Core.",
+                        ),
+                        Vec::new(),
+                    ),
                     Err(_) => (true, Vec::new()),
                 };
             }
@@ -399,12 +361,15 @@ impl ClientShellState {
                         true,
                     ),
                     Ok(crate::actions::ActionResult::PaneCopyMotion { .. }) => (false, false),
-                    Ok(_) => {
-                        self.set_endpoint_error(
-                            "endpoint returned an unexpected copy-motion result",
-                        );
-                        (true, false)
-                    }
+                    Ok(_) => (
+                        self.push_notice(
+                            NoticeKind::Rejected,
+                            "copy_motion:unexpected_result",
+                            "Copy motion failed",
+                            "Unexpected response from Core.",
+                        ),
+                        false,
+                    ),
                     Err(_) => (true, false),
                 };
                 self.complete_copy_operation(session_generation, continue_queue, &mut outcome);
@@ -456,10 +421,15 @@ impl ClientShellState {
                     }
                     Ok(_) => {
                         self.cancel_deferred_copy_after_search(generation);
-                        self.set_endpoint_error(
-                            "endpoint returned an unexpected copy-search result",
-                        );
-                        (true, false)
+                        (
+                            self.push_notice(
+                                NoticeKind::Rejected,
+                                "copy_search:unexpected_result",
+                                "Search failed",
+                                "Unexpected response from Core.",
+                            ),
+                            false,
+                        )
                     }
                     Err(_) => {
                         self.cancel_deferred_copy_after_search(generation);

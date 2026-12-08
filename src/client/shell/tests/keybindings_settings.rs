@@ -229,7 +229,7 @@ fn an_unavailable_notice_is_deduplicated_and_can_be_dismissed() {
     assert!(!state.hits.notification_toast.is_empty());
 
     state.handle_input_bytes(b"x");
-    assert!(state.visible_endpoint_notice.is_some());
+    assert!(state.visible_notice.is_some());
 
     let hit = state.hits.notification_toast;
     let dismissed =
@@ -240,21 +240,56 @@ fn an_unavailable_notice_is_deduplicated_and_can_be_dismissed() {
             modifiers: KeyModifiers::empty(),
         })]);
     assert!(dismissed.repaint);
-    assert!(state.visible_endpoint_notice.is_none());
+    assert!(state.visible_notice.is_none());
 }
 
 #[test]
-fn endpoint_notice_expires_at_its_deadline_without_clearing_copy_feedback() {
+fn reloaded_toast_settings_apply_to_all_notices_on_desktop_and_mobile() {
+    let mut state = state_with_snapshot(snapshot());
+    state.set_pane_surface(surface());
+    let config: Config = toml::from_str(
+        r#"
+[ui.toast]
+position = "top-left"
+duration_seconds = 7
+"#,
+    )
+    .unwrap();
+    state.config.apply_live_config(&config, &[], &[]);
+    for kind in [
+        NoticeKind::Clipboard,
+        NoticeKind::Rejected,
+        NoticeKind::Timeout,
+        NoticeKind::Unavailable,
+    ] {
+        let before = std::time::Instant::now();
+        assert!(state.push_notice(kind, "test", "Test notice", ""));
+        let deadline = state.visible_notice.as_ref().unwrap().deadline;
+        let duration = std::time::Duration::from_secs(7);
+        assert!(deadline >= before + duration && deadline <= std::time::Instant::now() + duration);
+        for cols in [40, 106] {
+            let area = state.layout(cols, 24).pane_surface;
+            state.compose(cols, 24).unwrap();
+            let hit = state.hits.notification_toast;
+            assert_eq!((hit.x, hit.y), (area.x, area.y));
+        }
+        assert!(state.tick_notice(deadline));
+    }
+}
+
+#[test]
+fn a_new_notice_replaces_the_old_one_and_expires_at_its_own_deadline() {
     let mut state = state_with_snapshot(snapshot());
     assert!(state.receive_endpoint_error("Input rejected".into()));
-    let deadline = state.visible_endpoint_notice.as_ref().unwrap().deadline;
+    assert!(state.show_copy_notice());
+    let notice = state.visible_notice.as_ref().unwrap();
+    assert_eq!(notice.key.kind, NoticeKind::Clipboard);
+    let deadline = notice.deadline;
     let before = deadline - std::time::Duration::from_millis(1);
-    assert!(state.show_copy_feedback(before));
-    assert!(!state.tick_endpoint_notice(before));
-    assert!(state.tick_endpoint_notice(deadline));
-    assert!(state.visible_endpoint_notice.is_none());
-    assert!(state.copy_feedback.is_some());
-    assert!(!state.tick_endpoint_notice(deadline));
+    assert!(!state.tick_notice(before));
+    assert!(state.tick_notice(deadline));
+    assert!(state.visible_notice.is_none());
+    assert!(!state.tick_notice(deadline));
 }
 
 #[test]
@@ -283,29 +318,28 @@ fn generic_endpoint_failures_and_control_errors_are_visible() {
     assert!(repaint);
     assert!(actions.is_empty());
     let notice = state
-        .visible_endpoint_notice
+        .visible_notice
         .as_ref()
         .expect("rejected action notice");
-    assert_eq!(notice.key.kind, ClientEndpointNoticeKind::Rejected);
+    assert_eq!(notice.key.kind, NoticeKind::Rejected);
     assert_eq!(notice.key.code, "workspace.focus:not_found");
     assert_eq!(notice.body, "workspace no longer exists");
     let observed_at = std::time::Instant::now();
     assert!(notice.deadline >= rejected_at + std::time::Duration::from_secs(3));
     assert!(notice.deadline <= observed_at + std::time::Duration::from_secs(3));
-    assert!(state.endpoint_error.is_none());
 
     assert!(state.receive_endpoint_error("Paste rejected: too large".into()));
     let notice = state
-        .visible_endpoint_notice
+        .visible_notice
         .as_ref()
         .expect("paste rejection notice");
-    assert_eq!(notice.key.kind, ClientEndpointNoticeKind::Rejected);
+    assert_eq!(notice.key.kind, NoticeKind::Rejected);
     assert_eq!(notice.key.code, "paste_rejected");
     assert_eq!(notice.body, "Paste rejected: too large");
     assert!(state.receive_endpoint_error("Paste rejected again".into()));
     assert_eq!(
         state
-            .visible_endpoint_notice
+            .visible_notice
             .as_ref()
             .map(|notice| notice.body.as_str()),
         Some("Paste rejected again")
@@ -317,12 +351,12 @@ fn non_paste_input_errors_are_not_labeled_as_paste_rejections() {
     let mut state = state_with_snapshot(snapshot());
     assert!(state.receive_endpoint_error("Input rejected: Core pane not found".into()));
     assert_eq!(
-        state.visible_endpoint_notice.as_ref().unwrap().key.code,
+        state.visible_notice.as_ref().unwrap().key.code,
         "input_rejected"
     );
     assert!(state.receive_endpoint_error("Paste rejected: too large".into()));
     assert_eq!(
-        state.visible_endpoint_notice.as_ref().unwrap().key.code,
+        state.visible_notice.as_ref().unwrap().key.code,
         "paste_rejected"
     );
 }
@@ -353,14 +387,10 @@ fn endpoint_timeout_is_a_deduplicated_server_notice() {
 
     assert!(repaint);
     assert!(actions.is_empty());
-    let notice = state
-        .visible_endpoint_notice
-        .as_ref()
-        .expect("timeout notice");
-    assert_eq!(notice.key.kind, ClientEndpointNoticeKind::Timeout);
+    let notice = state.visible_notice.as_ref().expect("timeout notice");
+    assert_eq!(notice.key.kind, NoticeKind::Timeout);
     assert_eq!(notice.key.code, "workspace.focus");
     assert!(notice.body.contains("workspace.focus"));
-    assert!(state.endpoint_error.is_none());
 }
 
 #[test]
@@ -374,7 +404,7 @@ fn endpoint_notice_dedupe_resets_for_a_new_server_boot() {
     assert!(state.receive_endpoint_unavailable("Core is unavailable".into()));
     assert_eq!(
         state
-            .visible_endpoint_notice
+            .visible_notice
             .as_ref()
             .map(|notice| notice.key.boot_id.as_str()),
         Some("boot-2")

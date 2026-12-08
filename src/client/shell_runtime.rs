@@ -1,5 +1,4 @@
 use super::*;
-use std::time::Instant;
 
 pub(super) fn dispatch_client_shell_actions(
     actions: Vec<shell::ClientShellAction>,
@@ -20,7 +19,7 @@ pub(super) fn dispatch_client_shell_actions(
             }
             shell::ClientShellAction::ClipboardWrite(bytes) => {
                 if crate::selection::write_osc52_bytes(&bytes) {
-                    repaint |= shell.show_copy_feedback(Instant::now());
+                    repaint |= shell.show_copy_notice();
                 }
             }
             shell::ClientShellAction::OpenSafeWebUrl(url) => {

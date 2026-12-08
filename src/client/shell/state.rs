@@ -3,14 +3,12 @@ use super::*;
 
 pub(super) const MIN_TAB_WIDTH: u16 = 8;
 pub(super) const NEW_TAB_WIDTH: u16 = 3;
-const ENDPOINT_ERROR_TIMEOUT_SECS: u64 = 5;
 
 pub(crate) struct ClientShellConfig {
     pub(super) mobile_width_threshold: u16,
     pub(super) tab_bar_position: TabBarPositionConfig,
     pub(super) status_indicators: crate::config::StatusIndicatorStyle,
-    pub(super) clipboard_toast_enabled: bool,
-    pub(super) clipboard_toast_position: crate::config::ToastClipboardPosition,
+    pub(super) toast: crate::config::ToastConfig,
     pub(super) palette: Palette,
     pub(super) keybinds: LiveKeybindConfig,
     pub(super) mouse_scroll_lines: usize,
@@ -312,27 +310,6 @@ pub(super) struct PendingEndpointRequest {
     pub(super) kind: PendingEndpointKind,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum ClientEndpointNoticeKind {
-    Rejected,
-    Timeout,
-    Unavailable,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(super) struct ClientEndpointNoticeKey {
-    pub(super) boot_id: String,
-    pub(super) kind: ClientEndpointNoticeKind,
-    pub(super) code: String,
-}
-
-pub(super) struct ClientVisibleEndpointNotice {
-    pub(super) key: ClientEndpointNoticeKey,
-    pub(super) title: String,
-    pub(super) body: String,
-    pub(super) deadline: std::time::Instant,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ClientInputContext {
     pub(super) mode: ClientShellMode,
@@ -457,19 +434,15 @@ pub(crate) struct ClientShellState {
     pub(super) copy_mode: Option<ClientCopyModeState>,
     pub(super) copy_pipeline: copy_mode::CopyPipeline,
     pub(super) pane_scroll: pane_scroll::PaneScrollTracker,
-    pub(super) copy_feedback: Option<String>,
-    pub(super) copy_feedback_deadline: Option<std::time::Instant>,
     pub(super) host_mouse_pixels: Option<crate::client::host_terminal::HostPixels>,
     pub(super) input_leases: ClientInputLeases,
     pub(super) next_request_id: u64,
     pub(super) pending_requests: HashMap<String, PendingEndpointRequest>,
-    pub(super) endpoint_notice_seen: HashSet<ClientEndpointNoticeKey>,
-    pub(super) visible_endpoint_notice: Option<ClientVisibleEndpointNotice>,
+    pub(super) seen_notices: HashSet<NoticeKey>,
+    pub(super) visible_notice: Option<VisibleNotice>,
     pub(super) outer_focused: Option<bool>,
     pub(super) host_background: Option<crate::terminal::RgbColor>,
     pub(super) config_diagnostic: Option<String>,
-    pub(super) endpoint_error: Option<String>,
-    pub(super) endpoint_error_deadline: Option<std::time::Instant>,
 }
 
 impl ClientShellState {
@@ -507,19 +480,15 @@ impl ClientShellState {
             copy_mode: None,
             copy_pipeline: Default::default(),
             pane_scroll: Default::default(),
-            copy_feedback: None,
-            copy_feedback_deadline: None,
             host_mouse_pixels: None,
             input_leases: ClientInputLeases::default(),
             next_request_id: 1,
             pending_requests: HashMap::new(),
-            endpoint_notice_seen: HashSet::new(),
-            visible_endpoint_notice: None,
+            seen_notices: HashSet::new(),
+            visible_notice: None,
             outer_focused: None,
             host_background: None,
             config_diagnostic,
-            endpoint_error: None,
-            endpoint_error_deadline: None,
         }
     }
 
@@ -574,10 +543,8 @@ impl ClientShellState {
         self.last_composed_at = None;
         self.pending_requests.clear();
         self.pane_scroll.clear();
-        self.endpoint_notice_seen.clear();
-        self.visible_endpoint_notice = None;
-        self.endpoint_error = None;
-        self.endpoint_error_deadline = None;
+        self.seen_notices.clear();
+        self.visible_notice = None;
         // Keep an open preview bound to its original boot, never to a reused workspace ID.
         if self.mode != ClientShellMode::Navigate {
             self.navigate_workspace_id = None;
@@ -593,8 +560,6 @@ impl ClientShellState {
             self.mode = ClientShellMode::Terminal;
         }
         self.copy_pipeline.reset();
-        self.copy_feedback = None;
-        self.copy_feedback_deadline = None;
         self.host_mouse_pixels = None;
     }
 
@@ -738,56 +703,6 @@ impl ClientShellState {
         self.pane_surface = Some(surface);
         self.invalidate_link_hover();
         self.resume_mobile_switcher_if_ready();
-    }
-
-    pub(crate) fn show_copy_feedback(&mut self, now: std::time::Instant) -> bool {
-        if !self.config.clipboard_toast_enabled {
-            return false;
-        }
-        self.copy_feedback = Some("copied to clipboard".to_owned());
-        self.copy_feedback_deadline = Some(now + std::time::Duration::from_secs(2));
-        true
-    }
-
-    pub(crate) fn tick_copy_feedback(&mut self, now: std::time::Instant) -> bool {
-        let mut repaint = false;
-        if self
-            .copy_feedback_deadline
-            .is_some_and(|deadline| now >= deadline)
-        {
-            self.copy_feedback = None;
-            self.copy_feedback_deadline = None;
-            repaint = true;
-        }
-        repaint |= self.selection.expire_highlight(now);
-        repaint
-    }
-
-    /// Show a transient client-side action error, restarting its lifetime.
-    ///
-    /// Every assignment must go through this setter so a repeated identical
-    /// message gets a fresh deadline instead of inheriting the previous one.
-    pub(super) fn set_endpoint_error(&mut self, message: impl Into<String>) {
-        self.endpoint_error = Some(message.into());
-        self.endpoint_error_deadline = Some(
-            std::time::Instant::now() + std::time::Duration::from_secs(ENDPOINT_ERROR_TIMEOUT_SECS),
-        );
-    }
-
-    pub(crate) fn tick_endpoint_error(&mut self, now: std::time::Instant) -> bool {
-        if self.endpoint_error.is_none() {
-            self.endpoint_error_deadline = None;
-            return false;
-        }
-        if self
-            .endpoint_error_deadline
-            .is_some_and(|deadline| now >= deadline)
-        {
-            self.endpoint_error = None;
-            self.endpoint_error_deadline = None;
-            return true;
-        }
-        false
     }
 
     /// How long until this shell needs another tick, or `None` when nothing is

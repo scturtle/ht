@@ -271,8 +271,7 @@ async fn run_client_loop(
     let mut client_timer = timer::ClientLoopTimer::new();
     loop {
         {
-            let shell = &mut state.shell;
-            let cleanup = shell.take_pending_graphics_cleanup();
+            let cleanup = state.shell.take_pending_graphics_cleanup();
             state.present_graphics(&cleanup);
         }
         let event = if let Some(event) = connection.take_send_failure() {
@@ -296,13 +295,12 @@ async fn run_client_loop(
 
         match event {
             ClientLoopEvent::StdinInput(data) => {
+                let events = crate::raw_input::parse_framed_input(&data);
                 if will_query_host_cell_size {
-                    let events = crate::raw_input::parse_framed_input(&data);
                     if let Some((width_px, height_px)) = reported_cell_size_from_events(&events) {
                         store_reported_cell_size(&reported_cell_size, width_px, height_px);
                     }
                 }
-                let events = crate::raw_input::parse_framed_input(&data);
                 if crate::raw_input::events_require_host_mode_refresh(&events) {
                     refresh_host_mouse_capture(
                         state.mouse_capture_active,
@@ -452,7 +450,7 @@ async fn run_client_loop(
                             let (width, height) = state.reported_size;
                             let frame = state
                                 .shell
-                                .show_copy_feedback(std::time::Instant::now())
+                                .show_copy_notice()
                                 .then(|| state.shell.compose(width, height))
                                 .flatten();
                             if let Some(frame) = frame {
@@ -503,7 +501,7 @@ async fn run_client_loop(
                     .retain_mut(|child| child.try_wait().ok().flatten().is_none());
                 let expired_endpoint = endpoint_commands.expire(now);
                 let shell = &mut state.shell;
-                let mut outcome = shell.tick_selection_autoscroll(now);
+                let mut outcome = shell.tick_selection(now);
                 if let Some(expired) = expired_endpoint {
                     let (repaint, actions) = shell.handle_endpoint_result(
                         &expired.boot_id,
@@ -513,10 +511,7 @@ async fn run_client_loop(
                     outcome.repaint |= repaint;
                     outcome.actions.extend(actions);
                 }
-                outcome.repaint |= shell.tick_endpoint_notice(now)
-                    | shell.tick_copy_feedback(now)
-                    | shell.tick_workspace_highlight(now)
-                    | shell.tick_endpoint_error(now);
+                outcome.repaint |= shell.tick_notice(now) | shell.tick_workspace_highlight(now);
                 if finish_client_shell_input(
                     &mut state,
                     outcome,

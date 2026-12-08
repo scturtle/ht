@@ -47,13 +47,8 @@ impl ClientShellState {
         layout: ClientShellLayout,
         occlusion: &crate::kitty_graphics::surface::Occlusion,
     ) -> crate::kitty_graphics::GraphicsOutput {
-        let visibility = if self.endpoint_error.is_some() {
-            crate::kitty_graphics::surface::Visibility::Hidden
-        } else {
-            crate::kitty_graphics::surface::Visibility::Main
-        };
         self.graphics.encode_output(
-            visibility,
+            crate::kitty_graphics::surface::Visibility::Main,
             (layout.pane_surface.x, layout.pane_surface.y),
             self.graphics_cell_size,
             occlusion,

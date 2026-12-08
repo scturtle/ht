@@ -189,7 +189,7 @@ fn ctrl_hover_clears_on_unlinked_cells_without_making_requests() {
     assert!(state.link_hover.is_none());
     let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(plain_text)]);
     assert!(outcome.actions.is_empty() && !outcome.repaint);
-    assert!(state.visible_endpoint_notice.is_none());
+    assert!(state.visible_notice.is_none());
 }
 
 #[test]

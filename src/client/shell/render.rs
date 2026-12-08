@@ -228,11 +228,10 @@ pub(super) fn render_mode_bar(
     pane_area: Rect,
     mode: ClientShellMode,
     copy_mode: Option<&ClientCopyModeState>,
-    endpoint_error: Option<&str>,
     keybinds: &LiveKeybindConfig,
     palette: &Palette,
 ) -> Option<Rect> {
-    if (mode == ClientShellMode::Terminal && endpoint_error.is_none()) || pane_area.is_empty() {
+    if mode == ClientShellMode::Terminal || pane_area.is_empty() {
         return None;
     }
 
@@ -250,34 +249,24 @@ pub(super) fn render_mode_bar(
         buffer[(x, bar.y)].set_symbol(" ").set_style(base);
     }
 
-    if let Some(error) = endpoint_error {
-        put_mode_segments(
+    match mode {
+        ClientShellMode::Prefix => ModeHint::Prefix.render(buffer, bar, keybinds, styles),
+        ClientShellMode::Navigate => put_mode_segments(
             buffer,
             bar,
-            [(" ERROR ", badge), (&format!(" {error}"), base)],
-        );
-    } else {
-        match mode {
-            ClientShellMode::Prefix => ModeHint::Prefix.render(buffer, bar, keybinds, styles),
-            ClientShellMode::Navigate => put_mode_segments(
-                buffer,
-                bar,
-                [
-                    (" NAVIGATE ", badge),
-                    (" esc back  ", base),
-                    ("↑/↓", key),
-                    (" workspace  ", base),
-                    ("tab", key),
-                    (" pane  ", base),
-                    (&prefix_rhs(&keybinds.keybinds.help), key),
-                    (" keybinds", base),
-                ],
-            ),
-            ClientShellMode::Copy => {
-                ModeHint::Copy(copy_mode?).render(buffer, bar, keybinds, styles)
-            }
-            ClientShellMode::Terminal => unreachable!(),
-        }
+            [
+                (" NAVIGATE ", badge),
+                (" esc back  ", base),
+                ("↑/↓", key),
+                (" workspace  ", base),
+                ("tab", key),
+                (" pane  ", base),
+                (&prefix_rhs(&keybinds.keybinds.help), key),
+                (" keybinds", base),
+            ],
+        ),
+        ClientShellMode::Copy => ModeHint::Copy(copy_mode?).render(buffer, bar, keybinds, styles),
+        ClientShellMode::Terminal => unreachable!(),
     }
     Some(bar)
 }

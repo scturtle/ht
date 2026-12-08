@@ -186,11 +186,15 @@ impl ClientShellState {
                 text,
             }) if returned_pane_id == pane_id => text,
             other => {
-                if matches!(other, Ok(value) if !matches!(value, crate::actions::ActionResult::PaneSelection { .. }))
-                {
-                    self.set_endpoint_error(
-                        "endpoint returned an unexpected word-selection result",
-                    );
+                if let Ok(value) = other {
+                    if !matches!(value, crate::actions::ActionResult::PaneSelection { .. }) {
+                        self.push_notice(
+                            NoticeKind::Rejected,
+                            "word_selection:unexpected_result",
+                            "Word selection failed",
+                            "Unexpected response from Core.",
+                        );
+                    }
                 }
                 self.cancel_word_selection();
                 return (true, Vec::new());

@@ -112,7 +112,7 @@ fn active_preview_is_not_retargeted_by_deletion_or_reboot() {
         assert_eq!(state.navigate_workspace_id, selected);
         preview_key(&mut state, b"\r");
         assert_eq!(state.mode, ClientShellMode::Navigate);
-        assert!(state.visible_endpoint_notice.is_some());
+        assert!(state.visible_notice.is_some());
         for key in [b"W", b"D"] {
             preview_key(&mut state, key);
         }

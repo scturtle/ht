@@ -11,10 +11,10 @@ fn selection_repaint_cadence_keeps_one_deadline_and_flushes_when_input_stops() {
         assert_eq!(state.selection.repaint_deadline, Some(now + ms(16)));
     }
     assert_eq!(state.timer_delay(now + ms(8)), Some(ms(8)));
-    assert!(!state.tick_selection_autoscroll(now + ms(15)).repaint);
-    assert!(state.tick_selection_autoscroll(now + ms(16)).repaint);
+    assert!(!state.tick_selection(now + ms(15)).repaint);
+    assert!(state.tick_selection(now + ms(16)).repaint);
     assert!(state.selection.repaint_deadline.is_none());
-    assert!(!state.tick_selection_autoscroll(now + ms(17)).repaint);
+    assert!(!state.tick_selection(now + ms(17)).repaint);
 }
 
 #[test]
@@ -44,7 +44,7 @@ fn selection_repaint_cadence_does_not_leave_work_after_another_composition() {
     state.selection.repaint_deadline = Some(now);
     state.compose(106, 20).expect("frame");
     assert!(state.selection.repaint_deadline.is_none());
-    assert!(!state.tick_selection_autoscroll(now).repaint);
+    assert!(!state.tick_selection(now).repaint);
 }
 
 #[test]
@@ -193,9 +193,9 @@ fn client_double_click_selects_word_and_copies_only_after_release() {
         if !release_before_response {
             assert!(actions.is_empty(), "holding the second press must not copy");
             assert!(state.selection.range.as_ref().unwrap().is_in_progress());
-            state.tick_copy_feedback(std::time::Instant::now() + std::time::Duration::from_secs(1));
+            state.tick_selection(std::time::Instant::now() + std::time::Duration::from_secs(1));
             assert!(state.selection.range.as_ref().unwrap().is_visible());
-            assert!(state.copy_feedback.is_none());
+            assert!(state.visible_notice.is_none());
             actions = word_drag_mouse(&mut state, release, 0, 8).actions;
         }
         assert!(state.selection.range.as_ref().unwrap().is_finalized());
@@ -218,7 +218,11 @@ fn client_double_click_selects_word_and_copies_only_after_release() {
         assert!(
             matches!(&copied[..], [ClientShellAction::ClipboardWrite(bytes)] if bytes == b"bravo")
         );
-        assert!(state.tick_copy_feedback(state.selection.highlight_clear_deadline.unwrap()));
+        assert!(
+            state
+                .tick_selection(state.selection.highlight_clear_deadline.unwrap())
+                .repaint
+        );
         assert!(state.selection.range.is_none());
     }
 }
@@ -539,7 +543,7 @@ fn double_click_drag_autoscroll_keeps_absolute_word_anchor() {
     let initial = start_word_drag(&mut state);
     word_row_reply(&mut state, &initial, "alpha bravo charlie");
     word_drag_mouse(&mut state, MouseEventKind::Drag(MouseButton::Left), 0, 14);
-    let tick = state.tick_selection_autoscroll(state.selection.autoscroll_deadline.unwrap());
+    let tick = state.tick_selection(state.selection.autoscroll_deadline.unwrap());
     word_row_reply(
         &mut state,
         &word_read_id(&tick.actions),

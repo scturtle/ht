@@ -230,11 +230,11 @@ impl ClientShellState {
         self.selection.repaint_deadline.is_none()
     }
 
-    pub(crate) fn tick_selection_autoscroll(
-        &mut self,
-        now: std::time::Instant,
-    ) -> ClientShellInput {
-        let mut outcome = ClientShellInput::default();
+    pub(crate) fn tick_selection(&mut self, now: std::time::Instant) -> ClientShellInput {
+        let mut outcome = ClientShellInput {
+            repaint: self.selection.expire_highlight(now),
+            ..Default::default()
+        };
         if self
             .selection
             .repaint_deadline
@@ -436,11 +436,11 @@ impl ClientShellState {
         {
             return;
         }
-        if self.visible_endpoint_notice.is_some()
+        if self.visible_notice.is_some()
             && mouse.kind == MouseEventKind::Down(MouseButton::Left)
             && super::contains(self.hits.notification_toast, point)
         {
-            self.visible_endpoint_notice = None;
+            self.visible_notice = None;
             outcome.repaint = true;
             return;
         }

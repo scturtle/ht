@@ -16,7 +16,8 @@ pub use self::{
         BindingConfig, IndexedKeybind, KeyCombo, Keybinds, LiveKeybindConfig,
     },
     model::{
-        AdvancedConfig, Config, StatusIndicatorStyle, TabBarPositionConfig, ToastClipboardPosition,
+        AdvancedConfig, Config, StatusIndicatorStyle, TabBarPositionConfig, ToastConfig,
+        ToastPosition,
     },
     theme::{parse_color, CustomThemeColors, ThemeConfig},
 };

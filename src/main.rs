@@ -30,11 +30,9 @@ mod terminal;
 mod terminal_effects;
 mod ui;
 
-const DEFAULT_CONFIG: &str = r##"# herdr configuration
-# Place this file at ~/.config/herdr/config.toml
+const DEFAULT_CONFIG: &str = r##"# ~/.config/herdr/config.toml — uncomment settings to override defaults.
 
-# UI colors follow the host terminal. Optional single-layer overrides:
-# Accepts hex (#rrggbb), named ANSI colors, rgb(r,g,b), or "reset".
+# Colors follow the terminal unless overridden.
 # [theme.custom]
 # panel_bg = "reset"
 # accent = "#f5c2e7"
@@ -42,22 +40,11 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # green = "#a6e3a1"
 
 [terminal]
-# Executable used for new interactive panes (TERM defaults to xterm-kitty).
-# Empty means $SHELL, then /bin/sh.
-# default_shell = ""
+# default_shell = ""  # empty: use $SHELL, then /bin/sh
 
 [keys]
-# Prefix key to enter prefix mode (default: "ctrl+a")
-# Examples: "ctrl+a", "f12", "esc", "-"
-# Action bindings use explicit syntax: "prefix+n" requires the prefix;
-# "ctrl+alt+n" is a direct terminal-mode shortcut.
-# Accepted key syntax: plain keys, ctrl/shift/alt/cmd/super modifiers, and special keys like enter/tab/esc/left/right/up/down.
-# Named punctuation such as minus, comma, ampersand, plus, and backtick is also accepted.
-# Most reliable direct bindings are ctrl+letter, function keys, and explicit modified chords.
-# alt+..., cmd/super, and punctuation-with-modifiers may depend on your terminal/tmux setup.
+# "prefix+n" requires the prefix; "ctrl+alt+n" is a direct shortcut.
 # prefix = "ctrl+a"
-
-# Actions
 # help = "prefix+?"
 # detach = "prefix+d"
 # reload_config = "prefix+shift+r"
@@ -76,46 +63,23 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # rename_pane = "prefix+shift+p"
 # edit_scrollback = "prefix+e"
 # copy_mode = "prefix+["
-# last_pane = ""          # optional, unset by default; bind e.g. "prefix+tab" for global back-and-forth
+# last_pane = ""  # e.g. "prefix+tab"
 # close_pane = "prefix+x"
 
 [ui]
-# Mouse capture and automatic selection copying are always enabled.
-# The cursor is native. Creation and closing are immediate, without prompts.
-# Show one pane at a time. Panes in the same tab sit together in the tab bar.
-# The desktop tab bar stays visible even with a single tab.
-
-# Terminal width at or below which Herdr uses the mobile single-column layout.
-# Increase this for foldables, tablets, or wide phone terminals.
-# mobile_width_threshold = 64
-
-# Optional modifier that forwards right-click hold/drag gestures to pane apps instead of opening Herdr's pane menu.
-# Empty/off disables this. Shift is intentionally unsupported because terminals commonly reserve Shift+mouse.
-
-# Force a full redraw when the outer terminal regains focus.
-# Set false to reduce visible flashing when switching back to Herdr.
-# Trade-off: rare host terminal surface corruption may persist until the next full redraw.
+# mobile_width_threshold = 64  # use mobile layout at or below this width
 # redraw_on_focus_gained = true
-
-# Pane scrollback lines to scroll per mouse wheel notch.
 # mouse_scroll_lines = 3
+# tab_bar_position = "bottom"  # top or bottom
+# status_indicators = "dots"   # dots or symbols
 
-# Desktop tab row placement: "top" or "bottom".
-# tab_bar_position = "bottom"
-
-# Agent status indicators: "dots" preserves the compact color marks; "symbols" uses
-# distinct static glyphs for blocked, working, done, idle, and unknown states.
-# status_indicators = "dots"
-
-[ui.toast.clipboard]
-# enabled = true
-# position = "bottom-center"
+[ui.toast]
+# position = "bottom-center"  # top/bottom + left/center/right
+# duration_seconds = 3        # 1..65535
+# clipboard_enabled = true    # copy-success notices only
 
 [advanced]
-# Physical scrollback rows retained per client pane (default: 1000; 0 disables).
-# Applied on client startup; Ghostty prunes whole pages, so counts are approximate.
-# Attach/reconnect requests this many rows; Core may retain less.
-# scrollback_limit_lines = 1000
+# scrollback_limit_lines = 1000  # rows per pane at startup; 0 disables history
 "##;
 
 // Bundled at build time so the printed skill always matches this binary's release.

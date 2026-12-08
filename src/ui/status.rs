@@ -2,86 +2,47 @@ use ratatui::{
     buffer::Buffer,
     layout::Rect,
     style::{Modifier, Style},
-    text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph, Widget},
+    text::Span,
+    widgets::{Clear, Paragraph, Widget},
 };
 
 use super::widgets::panel_contrast_fg;
-use crate::{config::ToastClipboardPosition, ui::Palette};
+use crate::{config::ToastPosition, ui::Palette};
 
-pub(crate) fn copy_feedback_rect(
+pub(crate) fn toast_rect(
     area: Rect,
-    feedback: &str,
+    width: u16,
+    height: u16,
     offset_rows: u16,
-    position: ToastClipboardPosition,
+    position: ToastPosition,
 ) -> Rect {
     if area.is_empty() {
         return Rect::default();
     }
 
-    let content_width = feedback.len() as u16 + 4;
-    let width = content_width.min(area.width);
-    let height = 3u16.min(area.height);
+    let width = width.min(area.width);
+    let height = height.min(area.height);
     let x = match position {
-        ToastClipboardPosition::TopLeft | ToastClipboardPosition::BottomLeft => area.x,
-        ToastClipboardPosition::TopCenter | ToastClipboardPosition::BottomCenter => {
+        ToastPosition::TopLeft | ToastPosition::BottomLeft => area.x,
+        ToastPosition::TopCenter | ToastPosition::BottomCenter => {
             area.x + area.width.saturating_sub(width) / 2
         }
-        ToastClipboardPosition::TopRight | ToastClipboardPosition::BottomRight => {
+        ToastPosition::TopRight | ToastPosition::BottomRight => {
             area.x + area.width.saturating_sub(width)
         }
     };
     let y = match position {
-        ToastClipboardPosition::TopLeft
-        | ToastClipboardPosition::TopCenter
-        | ToastClipboardPosition::TopRight => area.y + offset_rows.min(area.height),
-        ToastClipboardPosition::BottomLeft
-        | ToastClipboardPosition::BottomCenter
-        | ToastClipboardPosition::BottomRight => {
-            area.y + area.height.saturating_sub(height + offset_rows)
+        ToastPosition::TopLeft | ToastPosition::TopCenter | ToastPosition::TopRight => {
+            area.y + offset_rows.min(area.height - height)
+        }
+        ToastPosition::BottomLeft | ToastPosition::BottomCenter | ToastPosition::BottomRight => {
+            area.y
+                + area
+                    .height
+                    .saturating_sub(height.saturating_add(offset_rows))
         }
     };
     Rect::new(x, y, width, height)
-}
-
-pub(crate) fn render_copy_feedback_buffer(
-    buffer: &mut Buffer,
-    area: Rect,
-    feedback: &str,
-    offset_rows: u16,
-    position: ToastClipboardPosition,
-    palette: &Palette,
-) -> Rect {
-    let feedback_area = copy_feedback_rect(area, feedback, offset_rows, position);
-    if feedback_area.is_empty() {
-        return feedback_area;
-    }
-
-    Clear.render(feedback_area, buffer);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(palette.green))
-        .style(Style::default().bg(palette.panel_bg));
-    let inner = block.inner(feedback_area);
-    block.render(feedback_area, buffer);
-
-    if inner.height == 0 {
-        return feedback_area;
-    }
-
-    let text = Line::from(vec![
-        Span::styled("●", Style::default().fg(palette.green).bg(palette.panel_bg)),
-        Span::raw(" "),
-        Span::styled(
-            feedback,
-            Style::default()
-                .fg(palette.text)
-                .bg(palette.panel_bg)
-                .add_modifier(Modifier::BOLD),
-        ),
-    ]);
-    Paragraph::new(text).render(inner, buffer);
-    feedback_area
 }
 
 pub(crate) fn render_config_diagnostic_buffer(
@@ -126,15 +87,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn copy_feedback_rect_uses_configured_position() {
+    fn toast_rect_uses_configured_position() {
         let area = Rect::new(10, 20, 100, 40);
-        let feedback = "copied to clipboard";
 
-        let top = copy_feedback_rect(area, feedback, 0, ToastClipboardPosition::TopCenter);
+        let top = toast_rect(area, 23, 3, 0, ToastPosition::TopCenter);
         assert_eq!(top.y, area.y);
         assert_eq!(top.x, area.x + area.width.saturating_sub(top.width) / 2);
 
-        let bottom = copy_feedback_rect(area, feedback, 0, ToastClipboardPosition::BottomCenter);
+        let bottom = toast_rect(area, 23, 3, 0, ToastPosition::BottomCenter);
         assert_eq!(bottom.bottom(), area.bottom());
         assert_eq!(
             bottom.x,

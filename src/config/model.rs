@@ -1,4 +1,7 @@
-use std::{collections::BTreeSet, num::NonZeroUsize};
+use std::{
+    collections::BTreeSet,
+    num::{NonZeroU16, NonZeroUsize},
+};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -11,7 +14,7 @@ use super::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
 #[serde(rename_all = "kebab-case")]
-pub enum ToastClipboardPosition {
+pub enum ToastPosition {
     TopLeft,
     TopCenter,
     TopRight,
@@ -38,17 +41,12 @@ impl StatusIndicatorStyle {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(default)]
 pub struct ToastConfig {
-    pub clipboard: ClipboardToastConfig,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default)]
-pub struct ClipboardToastConfig {
-    pub enabled: bool,
-    pub position: ToastClipboardPosition,
+    pub position: ToastPosition,
+    pub duration_seconds: NonZeroU16,
+    pub clipboard_enabled: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -181,7 +179,7 @@ pub struct UiConfig {
     pub tab_bar_position: TabBarPositionConfig,
     /// Agent status indicator style. Saved values are "dots" or "symbols". Default: "dots".
     pub status_indicators: StatusIndicatorStyle,
-    /// Local clipboard feedback settings.
+    /// Presentation of transient client notices.
     pub toast: ToastConfig,
 }
 
@@ -214,11 +212,18 @@ impl UiConfig {
     }
 }
 
-impl Default for ClipboardToastConfig {
+impl ToastConfig {
+    pub fn duration(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.duration_seconds.get().into())
+    }
+}
+
+impl Default for ToastConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
-            position: ToastClipboardPosition::BottomCenter,
+            position: ToastPosition::default(),
+            duration_seconds: NonZeroU16::new(3).expect("three is nonzero"),
+            clipboard_enabled: true,
         }
     }
 }
