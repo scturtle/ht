@@ -157,7 +157,12 @@ pub(in crate::client) fn encode(view: &View, events: &[ClientPaneInputEvent]) ->
                         }
                     }
                 } else {
-                    terminal.scroll_reset();
+                    // Releases (including focus-loss cleanup) finish earlier
+                    // input; they must not pull a copy/scrollback viewport live.
+                    // Still encode them for programs that request key releases.
+                    if key.kind != KeyEventKind::Release {
+                        terminal.scroll_reset();
+                    }
                     output.extend(terminal.encode_terminal_key(key));
                 }
             }
@@ -205,6 +210,61 @@ mod tests {
             b"\x1b[200~hello\x1b[201~"
         );
     }
+    #[test]
+    fn key_releases_preserve_scrollback_with_and_without_encoded_output() {
+        for kitty in [false, true] {
+            let mut view = View::new(20, 4, 1).unwrap();
+            let id = PaneId::alloc();
+            view.process_output(id, "history\r\n".repeat(40).as_bytes());
+            if kitty {
+                view.process_output(id, b"\x1b[>31u");
+            }
+            view.terminal.scroll_up(15);
+            let before = view.terminal.scroll_metrics().unwrap();
+            assert_eq!(before.offset_from_bottom, 15);
+            for (code, expected) in [
+                (KeyCode::Enter, b"\x1b[13;1:3u".as_slice()),
+                (KeyCode::Char('a'), b"\x1b[97;1:3u".as_slice()),
+            ] {
+                let release = ClientPaneInputEvent::from_terminal_key(
+                    crate::input::TerminalKey::new(code, KeyModifiers::empty())
+                        .with_kind(KeyEventKind::Release),
+                )
+                .unwrap();
+                let encoded = encode(&view, &[release]);
+                assert_eq!(encoded, if kitty { expected } else { b"" });
+                assert_eq!(
+                    view.terminal.scroll_metrics().unwrap(),
+                    before,
+                    "{code:?} release changed viewport (kitty={kitty})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn key_presses_and_repeats_still_return_to_live_output() {
+        let mut view = View::new(20, 4, 1).unwrap();
+        view.process_output(PaneId::alloc(), "history\r\n".repeat(40).as_bytes());
+        for kind in [KeyEventKind::Press, KeyEventKind::Repeat] {
+            view.terminal.scroll_up(15);
+            assert_eq!(
+                view.terminal.scroll_metrics().unwrap().offset_from_bottom,
+                15
+            );
+            let key = ClientPaneInputEvent::from_terminal_key(
+                crate::input::TerminalKey::new(KeyCode::Enter, KeyModifiers::empty())
+                    .with_kind(kind),
+            )
+            .unwrap();
+            assert_eq!(encode(&view, &[key]), b"\r");
+            assert_eq!(
+                view.terminal.scroll_metrics().unwrap().offset_from_bottom,
+                0
+            );
+        }
+    }
+
     #[test]
     fn closed_target_continuations_are_noops_but_new_input_is_not_redirected() {
         use crate::protocol::{ClientKeyKind, ClientMouseButton, ClientMouseKind};

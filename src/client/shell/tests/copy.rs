@@ -470,6 +470,92 @@ fn press_copy_scroll(state: &mut ClientShellState, key: &[u8], offset: u64) {
 }
 
 #[test]
+fn host_focus_cleanup_preserves_copy_viewport_while_output_continues() {
+    use crate::client::core::{input::encode, view::View};
+    use crate::protocol::{ClientKeyCode, ClientKeyKind, ClientPaneInputEvent};
+
+    let mut state = state_with_snapshot(snapshot());
+    state.set_host_reports_key_releases(true);
+    // A legacy CR before entering copy mode leaves a forwarded Enter lease.
+    state.handle_input_bytes(b"\r");
+    let id = crate::layout::PaneId::alloc();
+    let mut view = View::new(4, 10, 1).unwrap();
+    for line in 0..30 {
+        view.process_output(id, format!("{line}\r\n").as_bytes());
+    }
+    view.terminal.scroll_up(12);
+    let before = view.terminal.scroll_metrics().unwrap();
+    let text_before = view.terminal.visible_text();
+    let mut frame = surface();
+    frame.panes[0].rect.height = 10;
+    frame.panes[0].inner_rect.height = 10;
+    frame.panes[0].scroll = Some(crate::protocol::PaneSurfaceScrollMetrics {
+        offset_from_bottom: before.offset_from_bottom as u64,
+        max_offset_from_bottom: before.max_offset_from_bottom as u64,
+        viewport_rows: 10,
+    });
+    frame.frame = FrameData::from_ratatui_buffer_with_hyperlinks(
+        &Buffer::empty(Rect::new(0, 0, 4, 10)),
+        None,
+        &[],
+    );
+    state.set_pane_surface(frame.clone());
+    state.compose(106, 11).expect("composed viewport");
+    state.handle_input_bytes(b"\x01[");
+    assert_eq!(state.mode, ClientShellMode::Copy);
+    let cursor = state.copy_mode.as_ref().unwrap().cursor;
+
+    let blur = state.handle_input_bytes(b"\x1b[O");
+    let mut releases = 0;
+    for request in &blur.requests {
+        if let CoreCommand::PaneInput { pane_id, events } = request {
+            assert_eq!(pane_id, "pane_1");
+            assert!(matches!(
+                events.as_slice(),
+                [ClientPaneInputEvent::Key {
+                    code: ClientKeyCode::Enter,
+                    kind: ClientKeyKind::Release,
+                    ..
+                }]
+            ));
+            releases += 1;
+            assert!(encode(&view, events).is_empty());
+        }
+    }
+    assert_eq!(releases, 1, "exercise the first-blur synthetic release");
+    assert_eq!(view.terminal.scroll_metrics().unwrap(), before);
+
+    for line in 30..35 {
+        view.process_output(id, format!("{line}\r\n").as_bytes());
+    }
+    assert_eq!(view.terminal.visible_text(), text_before);
+    let after = view.terminal.scroll_metrics().unwrap();
+    assert_eq!(
+        after.max_offset_from_bottom - after.offset_from_bottom,
+        before.max_offset_from_bottom - before.offset_from_bottom
+    );
+    frame.surface_revision += 1;
+    frame.panes[0].content_revision = view.revision;
+    frame.panes[0].scroll = Some(crate::protocol::PaneSurfaceScrollMetrics {
+        offset_from_bottom: after.offset_from_bottom as u64,
+        max_offset_from_bottom: after.max_offset_from_bottom as u64,
+        viewport_rows: 10,
+    });
+    state.set_pane_surface(frame);
+    state.handle_input_bytes(b"\x1b[I");
+    assert_eq!(state.mode, ClientShellMode::Copy);
+    let copy = state.copy_mode.as_ref().unwrap();
+    assert_eq!(copy.cursor, cursor);
+    assert_eq!(copy.offset_from_bottom, after.offset_from_bottom);
+    // A second blur has no release left to forward.
+    let blur = state.handle_input_bytes(b"\x1b[O");
+    assert!(!blur
+        .requests
+        .iter()
+        .any(|request| matches!(request, CoreCommand::PaneInput { .. })));
+}
+
+#[test]
 fn copy_exit_overrides_queued_page_scroll_to_return_to_live_output() {
     for (entry_offset, key) in [
         (0, b"\r"),
