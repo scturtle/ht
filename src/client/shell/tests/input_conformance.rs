@@ -10,10 +10,6 @@
 //! Keystrokes whose host bytes cannot distinguish keys the pane would see
 //! differently are counted as host-lossy, not as Herdr failures.
 
-// The Unix-host checks are compiled out on Windows, leaving helpers that only
-// they use.
-#![cfg_attr(windows, allow(dead_code))]
-
 use std::collections::{BTreeMap, HashMap};
 
 use super::*;
@@ -122,7 +118,8 @@ const KEYS: &[KeyDef] = &[
     func("f12", ffi::GhosttyKey_GHOSTTY_KEY_F12),
 ];
 
-/// Modes an application can request by writing to its terminal.
+/// Inner application modes, independent of the outer host's keyboard protocol.
+/// An ordinary shell requests no enhancement (legacy); DECCKM changes cursor keys.
 const PANE_MODES: &[(&str, &[u8])] = &[
     ("legacy", b""),
     ("legacy+decckm", b"\x1b[?1h"),
@@ -136,32 +133,8 @@ const PANE_MODES: &[(&str, &[u8])] = &[
     ("kitty31", b"\x1b[>31u"),
 ];
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum HostProfile {
-    /// Kitty keyboard host (Ghostty, kitty, WezTerm, foot...). Herdr pushes 7,
-    /// or 31 while the pane wants all keys reported.
-    Kitty,
-    /// Host without an enhanced keyboard protocol.
-    Legacy,
-}
-
-impl HostProfile {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Kitty => "kitty-host",
-            Self::Legacy => "legacy-host",
-        }
-    }
-
-    fn setup(self, pane_mode: &[u8]) -> &'static [u8] {
-        match self {
-            Self::Kitty if pane_mode == b"\x1b[>11u" || pane_mode == b"\x1b[>15u" => b"\x1b[>31u",
-            Self::Kitty if pane_mode == b"\x1b[>31u" => b"\x1b[>31u",
-            Self::Kitty => b"\x1b[>7u",
-            Self::Legacy => b"",
-        }
-    }
-}
+/// The outer terminal is always a Kitty host with report-all and associated text.
+const HOST_KEYBOARD_SETUP: &[u8] = b"\x1b[>31u";
 
 const MODS: [(u16, &str); 4] = [
     (ghostty::MOD_CTRL, "ctrl"),
@@ -241,7 +214,7 @@ fn is_legacy_pane(pane_mode: &[u8]) -> bool {
 
 /// Agreed exception table: panes that negotiated no keyboard protocol keep the
 /// classic bytes for keys where Ghostty's escape sequences break shells, and
-/// get no Super chords (see `is_legacy_pane` use above).
+/// get no Super chords.
 fn legacy_shell_exception(pane_mode: &[u8], key: &str, mods: u16) -> Option<Vec<u8>> {
     if !is_legacy_pane(pane_mode) {
         return None;
@@ -279,40 +252,31 @@ struct HerdrPath {
     state: ClientShellState,
     framer: crate::raw_input::RawInputByteFramer,
     view: crate::client::core::view::View,
-    host: HostProfile,
-    host_reports_all: bool,
 }
 
 impl HerdrPath {
-    fn new(host: HostProfile, app_output: &[u8]) -> Self {
-        // Mirrors the client: report-all is pushed to the host while the pane
-        // asks for it (`HostProfile::setup` picks 31 for those panes).
-        let host_reports_all = matches!(app_output, b"\x1b[>11u" | b"\x1b[>15u" | b"\x1b[>31u");
+    fn new(app_output: &[u8]) -> Self {
         let mut view = crate::client::core::view::View::new(80, 24, 1).unwrap();
         view.process_output(crate::layout::PaneId::from_raw(1), app_output);
         Self {
-            state: Self::fresh_state(host, host_reports_all),
-            framer: Self::fresh_framer(host),
+            state: Self::fresh_state(),
+            framer: Self::fresh_framer(),
             view,
-            host,
-            host_reports_all,
         }
     }
 
-    fn fresh_state(host: HostProfile, host_reports_all: bool) -> ClientShellState {
+    fn fresh_state() -> ClientShellState {
         let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
         // Mirrors the client: Herdr pushes Kitty event types on Kitty hosts.
-        state.set_host_reports_key_releases(host == HostProfile::Kitty);
-        state.set_host_reports_all_keys(host_reports_all);
+        state.set_host_reports_key_releases(true);
         state.set_snapshot(Box::new(snapshot()));
         state.set_pane_surface(surface());
         state
     }
 
-    fn fresh_framer(host: HostProfile) -> crate::raw_input::RawInputByteFramer {
-        #[allow(unused_mut)] // only mutated on unix
-        let mut framer = crate::raw_input::RawInputByteFramer::for_host_input();
-        framer.set_host_escape_disambiguation_active(host == HostProfile::Kitty);
+    fn fresh_framer() -> crate::raw_input::RawInputByteFramer {
+        let mut framer = crate::raw_input::RawInputByteFramer::default();
+        framer.set_host_escape_disambiguation_active(true);
         framer
     }
 
@@ -332,8 +296,8 @@ impl HerdrPath {
     }
 
     fn reset_client(&mut self) {
-        self.state = Self::fresh_state(self.host, self.host_reports_all);
-        self.framer = Self::fresh_framer(self.host);
+        self.state = Self::fresh_state();
+        self.framer = Self::fresh_framer();
     }
 
     /// Feed one host write, then let idle flushes run. Returns None when Herdr
@@ -439,115 +403,93 @@ fn run_keyboard_conformance() -> Report {
         failures: Vec::new(),
         owned: Vec::new(),
     };
-    for host in [HostProfile::Kitty, HostProfile::Legacy] {
-        for &(pane_name, pane_mode) in PANE_MODES {
-            let mut host_oracle = Oracle::new(host.setup(pane_mode));
-            let mut direct_oracle = Oracle::new(pane_mode);
+    for &(pane_name, pane_mode) in PANE_MODES {
+        let mut host_oracle = Oracle::new(HOST_KEYBOARD_SETUP);
+        let mut direct_oracle = Oracle::new(pane_mode);
 
-            let mut cases = Vec::new();
-            for def in KEYS {
-                for mods in 0u16..16 {
-                    let mods = MODS
-                        .iter()
-                        .enumerate()
-                        .filter(|(i, _)| mods & (1 << i) != 0)
-                        .fold(0, |acc, (_, (bit, _))| acc | bit);
-                    let host_bytes = host_oracle.keystroke(*def, mods);
-                    let (mut press, release) = direct_oracle.keystroke(*def, mods);
-                    if is_legacy_pane(pane_mode) && mods & ghostty::MOD_SUPER != 0 {
-                        press = Vec::new();
-                    } else if let Some(classic) = legacy_shell_exception(pane_mode, def.name, mods)
-                    {
-                        press = classic;
-                    }
-                    // A host that never reports releases gives nobody a release to forward.
-                    let expected = if host_bytes.1.is_empty() {
-                        press
-                    } else {
-                        [press, release].concat()
-                    };
-                    cases.push((*def, mods, host_bytes, expected));
+        let mut cases = Vec::new();
+        for def in KEYS {
+            for mods in 0u16..16 {
+                let mods = MODS
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| mods & (1 << i) != 0)
+                    .fold(0, |acc, (_, (bit, _))| acc | bit);
+                let host_bytes = host_oracle.keystroke(*def, mods);
+                let (mut press, release) = direct_oracle.keystroke(*def, mods);
+                if is_legacy_pane(pane_mode) && mods & ghostty::MOD_SUPER != 0 {
+                    press = Vec::new();
+                } else if let Some(classic) = legacy_shell_exception(pane_mode, def.name, mods) {
+                    press = classic;
                 }
-            }
-
-            let mut expected_by_host_bytes: HashMap<&HostKeystroke, Vec<&Vec<u8>>> = HashMap::new();
-            for (_, mods, host_bytes, expected) in &cases {
-                if host == HostProfile::Legacy && mods & ghostty::MOD_SUPER != 0 {
-                    continue;
-                }
-                expected_by_host_bytes
-                    .entry(host_bytes)
-                    .or_default()
-                    .push(expected);
-            }
-
-            let mut herdr = HerdrPath::new(host, pane_mode);
-            for (def, mods, host_bytes, expected) in &cases {
-                let group = if mods & ghostty::MOD_SUPER != 0 {
-                    "super"
+                // A host that never reports releases gives nobody a release to forward.
+                let expected = if host_bytes.1.is_empty() {
+                    press
                 } else {
-                    "core"
+                    [press, release].concat()
                 };
-                let tally = report
-                    .by_cell
-                    .entry((host.name(), pane_name, group))
-                    .or_default();
-                // Legacy hosts cannot report Super at all (they drop it or send
-                // the chord without it), so nothing downstream can recover it.
-                let super_unreportable =
-                    host == HostProfile::Legacy && mods & ghostty::MOD_SUPER != 0;
-                // Plain text names a character, not a key: which key and Shift state
-                // produced punctuation depends on the layout. Only a letter's Shift
-                // is layout independent (its case). Legacy hosts never report
-                // Shift for non-letters; Kitty hosts send unmodified punctuation
-                // presses as plain text.
-                let non_letter_text = def.text.is_some_and(|(base, _)| !base.is_alphabetic());
-                let plain_text_press =
-                    host_bytes.0.len() == 1 && host_bytes.0[0].is_ascii_graphic();
-                let layout_unreportable = non_letter_text
-                    && mods & ghostty::MOD_SHIFT != 0
-                    && (host == HostProfile::Legacy || plain_text_press);
-                let ambiguous = expected_by_host_bytes
-                    .get(host_bytes)
-                    .is_some_and(|distinct| distinct.iter().any(|other| *other != expected));
-                if super_unreportable || layout_unreportable || ambiguous {
-                    tally.host_lossy += 1;
-                    continue;
-                }
-                let press = herdr.feed(&host_bytes.0);
-                let release = herdr.feed(&host_bytes.1);
-                let page_key_scrolls_herdr = *mods == 0
-                    && matches!(def.name, "pageup" | "pagedown")
-                    && herdr.view.terminal.plain_page_keys_use_host_scrollback() == Some(true);
-                let (Some(press), Some(release), false) = (press, release, page_key_scrolls_herdr)
-                else {
-                    report.owned.push(format!(
-                        "{}\t{}\t{}+{}",
-                        host.name(),
-                        pane_name,
-                        mods_name(*mods),
-                        def.name
-                    ));
-                    tally.herdr_owned += 1;
-                    herdr.reset_client();
-                    continue;
-                };
-                let actual = [press, release].concat();
-                tally.scored += 1;
-                if &actual == expected {
-                    tally.passed += 1;
-                } else if normalize_kitty_press(&actual) == normalize_kitty_press(expected) {
-                    tally.passed += 1;
-                    tally.equivalent += 1;
-                } else {
-                    report.failures.push(Failure {
-                        host: host.name(),
-                        pane: pane_name,
-                        keystroke: format!("{}+{}", mods_name(*mods), def.name),
-                        expected: expected.clone(),
-                        actual,
-                    });
-                }
+                cases.push((*def, mods, host_bytes, expected));
+            }
+        }
+
+        let mut expected_by_host_bytes: HashMap<&HostKeystroke, Vec<&Vec<u8>>> = HashMap::new();
+        for (_, _, host_bytes, expected) in &cases {
+            expected_by_host_bytes
+                .entry(host_bytes)
+                .or_default()
+                .push(expected);
+        }
+
+        let mut herdr = HerdrPath::new(pane_mode);
+        for (def, mods, host_bytes, expected) in &cases {
+            let group = if mods & ghostty::MOD_SUPER != 0 {
+                "super"
+            } else {
+                "core"
+            };
+            let tally = report
+                .by_cell
+                .entry(("kitty-host", pane_name, group))
+                .or_default();
+            let ambiguous = expected_by_host_bytes
+                .get(host_bytes)
+                .is_some_and(|distinct| distinct.iter().any(|other| *other != expected));
+            if ambiguous {
+                tally.host_lossy += 1;
+                continue;
+            }
+            let press = herdr.feed(&host_bytes.0);
+            let release = herdr.feed(&host_bytes.1);
+            let page_key_scrolls_herdr = *mods == 0
+                && matches!(def.name, "pageup" | "pagedown")
+                && herdr.view.terminal.plain_page_keys_use_host_scrollback() == Some(true);
+            let (Some(press), Some(release), false) = (press, release, page_key_scrolls_herdr)
+            else {
+                report.owned.push(format!(
+                    "kitty-host\t{}\t{}+{}",
+                    pane_name,
+                    mods_name(*mods),
+                    def.name
+                ));
+                tally.herdr_owned += 1;
+                herdr.reset_client();
+                continue;
+            };
+            let actual = [press, release].concat();
+            tally.scored += 1;
+            if &actual == expected {
+                tally.passed += 1;
+            } else if normalize_kitty_press(&actual) == normalize_kitty_press(expected) {
+                tally.passed += 1;
+                tally.equivalent += 1;
+            } else {
+                report.failures.push(Failure {
+                    host: "kitty-host",
+                    pane: pane_name,
+                    keystroke: format!("{}+{}", mods_name(*mods), def.name),
+                    expected: expected.clone(),
+                    actual,
+                });
             }
         }
     }
@@ -612,13 +554,7 @@ fn print_report(report: &Report) {
 
 // Ratchet: failure counts may only go down. Lower them when a change fixes
 // cases; a rise means a regression in Herdr's input transparency.
-// Remaining: Alt+], Alt+Shift+P/X, Alt+^, Alt+_ behind legacy hosts. Their bytes
-// also start host replies, so they are never forwarded and the reply-tail
-// discard can swallow the next keystroke (#344).
-const KEYBOARD_FAILURES_BASELINE: usize = 60;
 const MOUSE_FAILURES_BASELINE: usize = 96;
-// Remaining: legacy hosts split right after ESC[, which is also Alt+[.
-const SPLIT_IDLE_MISMATCH_BASELINE: usize = 207;
 
 // ---------------------------------------------------------------------------
 // Mouse
@@ -859,7 +795,7 @@ fn run_mouse_conformance() -> Report {
                 .entry(("kitty-host", pane_name, "mouse"))
                 .or_default();
 
-            let mut herdr = HerdrPath::new(HostProfile::Kitty, &pane_mode);
+            let mut herdr = HerdrPath::new(&pane_mode);
             herdr
                 .state
                 .set_pane_surface(mouse_surface(!tracking.is_empty()));
@@ -927,28 +863,22 @@ fn run_mouse_conformance() -> Report {
 // Split reads
 // ---------------------------------------------------------------------------
 
-fn host_input_corpus() -> Vec<(HostProfile, Vec<u8>)> {
+fn host_input_corpus() -> Vec<Vec<u8>> {
     let mut corpus = Vec::new();
-    for (host, setup) in [
-        (HostProfile::Kitty, &b"\x1b[>7u"[..]),
-        (HostProfile::Kitty, &b"\x1b[>31u"[..]),
-        (HostProfile::Legacy, &b""[..]),
-    ] {
-        let mut oracle = Oracle::new(setup);
-        for def in KEYS {
-            for mods in [
-                0,
-                ghostty::MOD_SHIFT,
-                ghostty::MOD_CTRL,
-                ghostty::MOD_ALT,
-                ghostty::MOD_CTRL | ghostty::MOD_SHIFT,
-                ghostty::MOD_CTRL | ghostty::MOD_ALT,
-            ] {
-                let (press, release) = oracle.keystroke(*def, mods);
-                corpus.push((host, press));
-                if !release.is_empty() {
-                    corpus.push((host, release));
-                }
+    let mut oracle = Oracle::new(HOST_KEYBOARD_SETUP);
+    for def in KEYS {
+        for mods in [
+            0,
+            ghostty::MOD_SHIFT,
+            ghostty::MOD_CTRL,
+            ghostty::MOD_ALT,
+            ghostty::MOD_CTRL | ghostty::MOD_SHIFT,
+            ghostty::MOD_CTRL | ghostty::MOD_ALT,
+        ] {
+            let (press, release) = oracle.keystroke(*def, mods);
+            corpus.push(press);
+            if !release.is_empty() {
+                corpus.push(release);
             }
         }
     }
@@ -956,14 +886,14 @@ fn host_input_corpus() -> Vec<(HostProfile, Vec<u8>)> {
     for &(_, steps) in GESTURES {
         for &(mods, _) in &MOUSE_MODS {
             for step in steps {
-                corpus.push((HostProfile::Kitty, mouse.encode(*step, mods, 7, 3)));
-                corpus.push((HostProfile::Kitty, mouse.encode(*step, mods, 150, 42)));
+                corpus.push(mouse.encode(*step, mods, 7, 3));
+                corpus.push(mouse.encode(*step, mods, 150, 42));
             }
         }
     }
     corpus.sort();
     corpus.dedup();
-    corpus.retain(|(_, bytes)| bytes.len() > 1);
+    corpus.retain(|bytes| bytes.len() > 1);
     corpus
 }
 
@@ -980,20 +910,15 @@ const HOST_REPLIES: &[&[u8]] = &[
 /// A network hiccup between two reads of one sequence (SSH, slow links).
 const SPLIT_PAUSE_MS: i32 = 50;
 
-fn framed_events(host: HostProfile, pieces: &[&[u8]], pause_ms: Option<i32>) -> String {
-    framed_events_with(host, pieces, pause_ms, false)
+fn framed_events(pieces: &[&[u8]], pause_ms: Option<i32>) -> String {
+    framed_events_with(pieces, pause_ms, false)
 }
 
 /// Feed `pieces` as separate reads. With `pause_ms`, the reads are that far
 /// apart: like the client loop, the framer is flushed only when the pause
 /// outlasts the wait it asked for.
-fn framed_events_with(
-    host: HostProfile,
-    pieces: &[&[u8]],
-    pause_ms: Option<i32>,
-    awaiting_replies: bool,
-) -> String {
-    let mut framer = HerdrPath::fresh_framer(host);
+fn framed_events_with(pieces: &[&[u8]], pause_ms: Option<i32>, awaiting_replies: bool) -> String {
+    let mut framer = HerdrPath::fresh_framer();
     if awaiting_replies {
         // Mirrors the Unix client right after it sent its host queries.
         framer.host_color_query_sent(258);
@@ -1029,30 +954,28 @@ fn framed_events_with(
 }
 
 // The keyboard, mouse and split-read checks model a Unix host sending terminal
-// bytes. Windows input arrives as native records; see `windows_records`.
+// bytes.
 #[test]
 fn split_read_robustness() {
     let corpus = host_input_corpus();
     let mut splits = 0usize;
     let mut burst_mismatch = Vec::new();
     let mut idle_mismatch = Vec::new();
-    for (host, bytes) in &corpus {
-        let whole = framed_events(*host, &[bytes], None);
+    for bytes in &corpus {
+        let whole = framed_events(&[bytes], None);
         for cut in 1..bytes.len() {
             splits += 1;
             let pieces = [&bytes[..cut], &bytes[cut..]];
-            if framed_events(*host, &pieces, None) != whole {
+            if framed_events(&pieces, None) != whole {
                 burst_mismatch.push(format!(
-                    "{}\t{}|{}",
-                    host.name(),
+                    "kitty-host\t{}|{}",
                     show(pieces[0]),
                     show(pieces[1])
                 ));
             }
-            if framed_events(*host, &pieces, Some(SPLIT_PAUSE_MS)) != whole {
+            if framed_events(&pieces, Some(SPLIT_PAUSE_MS)) != whole {
                 idle_mismatch.push(format!(
-                    "{}\t{}|{}",
-                    host.name(),
+                    "kitty-host\t{}|{}",
                     show(pieces[0]),
                     show(pieces[1])
                 ));
@@ -1063,16 +986,15 @@ fn split_read_robustness() {
     let mut reply_burst_mismatch = Vec::new();
     let mut reply_idle_mismatch = Vec::new();
     for reply in HOST_REPLIES {
-        let whole = framed_events_with(HostProfile::Kitty, &[reply], None, true);
+        let whole = framed_events_with(&[reply], None, true);
         for cut in 1..reply.len() {
             reply_splits += 1;
             let pieces = [&reply[..cut], &reply[cut..]];
             let line = format!("reply\t{}|{}", show(pieces[0]), show(pieces[1]));
-            if framed_events_with(HostProfile::Kitty, &pieces, None, true) != whole {
+            if framed_events_with(&pieces, None, true) != whole {
                 reply_burst_mismatch.push(line.clone());
             }
-            if framed_events_with(HostProfile::Kitty, &pieces, Some(SPLIT_PAUSE_MS), true) != whole
-            {
+            if framed_events_with(&pieces, Some(SPLIT_PAUSE_MS), true) != whole {
                 reply_idle_mismatch.push(line);
             }
         }
@@ -1114,9 +1036,8 @@ fn split_read_robustness() {
         "split reads without a pause changed the decoded input"
     );
     assert!(
-        idle_mismatch.len() <= SPLIT_IDLE_MISMATCH_BASELINE,
-        "split-read robustness regressed: {} > {SPLIT_IDLE_MISMATCH_BASELINE}",
-        idle_mismatch.len()
+        idle_mismatch.is_empty(),
+        "split reads changed input after a {SPLIT_PAUSE_MS}ms pause: {idle_mismatch:?}"
     );
     assert!(
         reply_idle_mismatch.is_empty(),
@@ -1128,49 +1049,35 @@ fn split_read_robustness() {
 // Reporter captures: exact bytes and timing from real terminals in issues.
 // ---------------------------------------------------------------------------
 
-/// (issue, host, reads, gap between reads in ms, Herdr awaiting host replies)
-type SplitCapture = (
-    &'static str,
-    HostProfile,
-    &'static [&'static [u8]],
-    i32,
-    bool,
-);
+/// (issue, reads, gap between reads in ms, Herdr awaiting host replies)
+type SplitCapture = (&'static str, &'static [&'static [u8]], i32, bool);
 
 #[test]
 fn reporter_split_captures_decode_like_the_unsplit_input() {
     let captures: &[SplitCapture] = &[
         // Alacritty 0.17 on Windows over SSH: the space release split after
         // `ESC[32;1`, the tail arrived 36 ms later (client log in the issue).
-        (
-            "#4856",
-            HostProfile::Kitty,
-            &[b"\x1b[115;1:3u\x1b[32;1", b":3u"],
-            36,
-            false,
-        ),
+        ("#4856", &[b"\x1b[115;1:3u\x1b[32;1", b":3u"], 36, false),
         // tmux 3.6 relays each OSC 4 palette reply from the outer terminal
         // with arbitrary gaps; the tail of `e4e4` gray entries leaked.
         (
             "#4025",
-            HostProfile::Kitty,
             &[b"\x1b]4;254;rgb:e4", b"e4/e4e4/e4e4\x1b\\"],
             200,
             true,
         ),
         (
             "#4025",
-            HostProfile::Legacy,
             &[b"\x1b", b"]4;254;rgb:e4e4/e4e4/e4e4\x07"],
             200,
             true,
         ),
     ];
-    for &(issue, host, reads, gap_ms, awaiting) in captures {
+    for &(issue, reads, gap_ms, awaiting) in captures {
         let whole = reads.concat();
         assert_eq!(
-            framed_events_with(host, reads, Some(gap_ms), awaiting),
-            framed_events_with(host, &[&whole], None, awaiting),
+            framed_events_with(reads, Some(gap_ms), awaiting),
+            framed_events_with(&[&whole], None, awaiting),
             "{issue}: {} read(s) {gap_ms}ms apart",
             reads.len()
         );
@@ -1184,41 +1091,37 @@ async fn ime_committed_text_reaches_every_pane_mode_exactly_once() {
     // (Spaces between words are the space key, not part of a commit.)
     let text = "日本語한국어中文";
     let bytes = text.as_bytes();
-    for host in [HostProfile::Kitty, HostProfile::Legacy] {
-        for &(pane_name, pane_mode) in PANE_MODES {
-            for cut in [None, Some(1), Some(4), Some(bytes.len() - 2)] {
-                let mut herdr = HerdrPath::new(host, pane_mode);
-                let got = match cut {
-                    None => herdr.feed(bytes),
-                    Some(cut) => {
-                        let mut chunks = herdr.framer.push(&bytes[..cut]);
-                        chunks.extend(herdr.framer.push(&bytes[cut..]));
-                        for _ in 0..3 {
-                            chunks.extend(herdr.framer.flush_timeout());
-                        }
-                        let outcomes = chunks
-                            .iter()
-                            .map(|chunk| herdr.state.handle_input_bytes(chunk))
-                            .collect();
-                        herdr.deliver(outcomes)
+    for &(pane_name, pane_mode) in PANE_MODES {
+        for cut in [None, Some(1), Some(4), Some(bytes.len() - 2)] {
+            let mut herdr = HerdrPath::new(pane_mode);
+            let got = match cut {
+                None => herdr.feed(bytes),
+                Some(cut) => {
+                    let mut chunks = herdr.framer.push(&bytes[..cut]);
+                    chunks.extend(herdr.framer.push(&bytes[cut..]));
+                    for _ in 0..3 {
+                        chunks.extend(herdr.framer.flush_timeout());
                     }
+                    let outcomes = chunks
+                        .iter()
+                        .map(|chunk| herdr.state.handle_input_bytes(chunk))
+                        .collect();
+                    herdr.deliver(outcomes)
                 }
-                .expect("text reaches the pane");
-                assert_eq!(
-                    String::from_utf8_lossy(&got),
-                    text,
-                    "{} {pane_name} cut {cut:?}",
-                    host.name()
-                );
-                // Losing focus must not replay releases for committed text.
-                let after = herdr.feed(b"\x1b[O").unwrap_or_default();
-                assert!(
-                    !String::from_utf8_lossy(&after).contains(":3u"),
-                    "{} {pane_name}: focus loss sent {}",
-                    host.name(),
-                    show(&after)
-                );
             }
+            .expect("text reaches the pane");
+            assert_eq!(
+                String::from_utf8_lossy(&got),
+                text,
+                "{pane_name} cut {cut:?}"
+            );
+            // Losing focus must not replay releases for committed text.
+            let after = herdr.feed(b"\x1b[O").unwrap_or_default();
+            assert!(
+                !String::from_utf8_lossy(&after).contains(":3u"),
+                "{pane_name}: focus loss sent {}",
+                show(&after)
+            );
         }
     }
 }
@@ -1233,7 +1136,7 @@ async fn lab_kitty_function_keys_reach_the_pane() {
         (b"\x1b[13~", b"\x1bOR"),
         (b"\x1b[S", b"\x1bOS"),
     ] {
-        let mut herdr = HerdrPath::new(HostProfile::Kitty, b"");
+        let mut herdr = HerdrPath::new(b"");
         let got = herdr
             .feed(host_bytes)
             .expect("function key reaches the pane");
@@ -1246,14 +1149,15 @@ async fn reporter_text_key_release_reaches_kitty_event_pane() {
     // #4184: an app asking for event types gets typed-letter releases.
     // (pane mode, kitty host bytes for `a` press then release, pane bytes)
     for (pane_mode, press, want) in [
-        // Event types only: Herdr keeps the host at flags 7, so the press
-        // arrives as text and its release as a report (the reporter's capture).
-        (&b"\x1b[>3u"[..], &b"a"[..], &b"a\x1b[97;1:3u"[..]),
-        // All keys too: Herdr switches the host to report-all (31), so kitty
-        // reports the press with its text.
+        // Same reported press, but only the pane requesting all keys gets CSI-u for it.
+        (
+            &b"\x1b[>3u"[..],
+            &b"\x1b[97;;97u"[..],
+            &b"a\x1b[97;1:3u"[..],
+        ),
         (b"\x1b[>11u", b"\x1b[97;;97u", b"\x1b[97u\x1b[97;1:3u"),
     ] {
-        let mut herdr = HerdrPath::new(HostProfile::Kitty, pane_mode);
+        let mut herdr = HerdrPath::new(pane_mode);
         let press = herdr.feed(press).expect("press reaches the pane");
         let release = herdr
             .feed(b"\x1b[97;1:3u")
@@ -1274,19 +1178,18 @@ const fn layout_key(key: ffi::GhosttyKey, base: char, shifted: char) -> KeyDef {
 }
 
 fn layout_keystroke_through_herdr(
-    host: HostProfile,
     pane_mode: &[u8],
     def: KeyDef,
     mods: u16,
 ) -> (HostKeystroke, String, String) {
-    let keystroke = Oracle::new(host.setup(pane_mode)).keystroke(def, mods);
+    let keystroke = Oracle::new(HOST_KEYBOARD_SETUP).keystroke(def, mods);
     let (press, release) = Oracle::new(pane_mode).keystroke(def, mods);
     let direct = if keystroke.1.is_empty() {
         press
     } else {
         [press, release].concat()
     };
-    let mut herdr = HerdrPath::new(host, pane_mode);
+    let mut herdr = HerdrPath::new(pane_mode);
     let pane_press = herdr.feed(&keystroke.0).expect("press reaches the pane");
     let pane_release = herdr.feed(&keystroke.1).expect("release reaches the pane");
     (
@@ -1419,8 +1322,7 @@ async fn layout_ctrl_chords_match_ghostty_direct() {
     .collect();
     for &(pane, name, ghostty, want) in table {
         let &(_, def, mods) = keys.iter().find(|(key, ..)| *key == name).unwrap();
-        let (host, direct, got) =
-            layout_keystroke_through_herdr(HostProfile::Kitty, panes[pane], def, mods);
+        let (host, direct, got) = layout_keystroke_through_herdr(panes[pane], def, mods);
         assert_eq!(direct, ghostty, "{pane} {name}: Ghostty direct");
         assert_eq!(got, want, "{pane} {name}: host sent {}", show(&host.0));
     }
@@ -1434,15 +1336,6 @@ async fn layout_ctrl_chords_match_ghostty_direct() {
         }
     }
 
-    // Plain Cyrillic typing from a host without the Kitty protocol.
-    for (pane, pane_mode) in [("legacy", &b""[..]), ("kitty1", b"\x1b[>1u")] {
-        for mods in [0, SHIFT] {
-            let (_, direct, got) =
-                layout_keystroke_through_herdr(HostProfile::Legacy, pane_mode, ru_w, mods);
-            assert_eq!(got, direct, "legacy host {pane} {}", mods_name(mods));
-        }
-    }
-
     // Hosts that name no base-layout key: nothing is known about the physical
     // key, so the layout character goes through as reported.
     for (pane_mode, host_bytes, want) in [
@@ -1451,14 +1344,14 @@ async fn layout_ctrl_chords_match_ghostty_direct() {
         (b"", b"\x1b[1094;3u", "\\x1b\\xd1\\x86"),
         (b"\x1b[>1u", b"\x1b[1089:1057;6u", "\\x1b[1089;6u"),
     ] {
-        let mut herdr = HerdrPath::new(HostProfile::Kitty, pane_mode);
+        let mut herdr = HerdrPath::new(pane_mode);
         let got = herdr.feed(host_bytes).expect("reaches the pane");
         assert_eq!(show(&got), want, "{}", show(host_bytes));
     }
 
     // Ctrl let go before the key: the release names the layout character
     // without Ctrl, and is paired with the physical-key press.
-    let mut herdr = HerdrPath::new(HostProfile::Kitty, b"\x1b[>3u");
+    let mut herdr = HerdrPath::new(b"\x1b[>3u");
     let press = herdr.feed(b"\x1b[1094::119;5u").expect("press");
     let release = herdr.feed(b"\x1b[1094::119;1:3u").expect("release");
     assert_eq!(
@@ -1522,7 +1415,7 @@ async fn layout_chord_releases_pair_when_modifiers_change_first() {
     ];
     let pane_mode = b"\x1b[>3u";
     for (name, press_mods, release_mods, ghostty, want) in cases {
-        let mut host = Oracle::new(HostProfile::Kitty.setup(pane_mode));
+        let mut host = Oracle::new(HOST_KEYBOARD_SETUP);
         let host_press = host.encode(ru_w, press_mods, PRESS);
         let host_release = host.encode(ru_w, release_mods, RELEASE);
         let mut direct = Oracle::new(pane_mode);
@@ -1533,7 +1426,7 @@ async fn layout_chord_releases_pair_when_modifiers_change_first() {
         .concat();
         assert_eq!(show(&direct_bytes), ghostty, "{name}: Ghostty direct");
 
-        let mut herdr = HerdrPath::new(HostProfile::Kitty, pane_mode);
+        let mut herdr = HerdrPath::new(pane_mode);
         let press = herdr.feed(&host_press).expect("press reaches the pane");
         let release = herdr.feed(&host_release).expect("release reaches the pane");
         assert_eq!(
@@ -1617,9 +1510,9 @@ async fn overlapping_layout_and_us_keys_release_exactly() {
     ];
     let pane_mode = b"\x1b[>3u";
     for (name, steps, ghostty, want) in cases {
-        let mut host = Oracle::new(HostProfile::Kitty.setup(pane_mode));
+        let mut host = Oracle::new(HOST_KEYBOARD_SETUP);
         let mut direct = Oracle::new(pane_mode);
-        let mut herdr = HerdrPath::new(HostProfile::Kitty, pane_mode);
+        let mut herdr = HerdrPath::new(pane_mode);
         let mut direct_bytes = Vec::new();
         let mut pane_bytes = Vec::new();
         let mut host_bytes = Vec::new();
@@ -1644,14 +1537,13 @@ async fn overlapping_layout_and_us_keys_release_exactly() {
 #[tokio::test(flavor = "multi_thread")]
 async fn help_search_opens_on_shifted_slash_from_a_report_all_pane() {
     // #4963, recorded from Ghostty 1.3.1 with a Portuguese layout, where `/` is
-    // Shift+7. With a plain pane Herdr keeps the host at flags 7 and the press
-    // arrives as text; when the focused pane asks for all keys Herdr pushes 31
-    // and the press arrives as a report carrying the shifted key and its text.
+    // Shift+7. Cover both the historical plain-text capture and the report
+    // carrying the shifted key and its text.
     for (pane_mode, press, release) in [
         (&b""[..], &b"/"[..], &b"\x1b[55:47;2:3u"[..]),
         (b"\x1b[>31u", b"\x1b[55:47;2;47u", b"\x1b[55:47;2:3u"),
     ] {
-        let mut herdr = HerdrPath::new(HostProfile::Kitty, pane_mode);
+        let mut herdr = HerdrPath::new(pane_mode);
         herdr.state.overlay = Some(ClientShellOverlay::Help(ClientHelpOverlay {
             query: TextEditor::default(),
             search_focused: false,
@@ -1683,7 +1575,7 @@ async fn navigator_consumes_slash_reports_without_entering_retired_search() {
         (b"\x1b[>31u", b"\x1b[47;3u"),
         (b"", b"\x1b/"),
     ] {
-        let mut herdr = HerdrPath::new(HostProfile::Kitty, pane_mode);
+        let mut herdr = HerdrPath::new(pane_mode);
         herdr.state.open_navigator_overlay();
         assert_eq!(herdr.feed(press), None, "{}", show(press));
         assert!(matches!(
@@ -1696,10 +1588,9 @@ async fn navigator_consumes_slash_reports_without_entering_retired_search() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn wezterm_escape_tap_reaches_the_pane_with_doubled_escape_preserved() {
+async fn escape_tap_followed_by_kitty_release_reaches_the_pane() {
     // #1266: WezTerm with `enable_kitty_keyboard` sends an Escape press as a
-    // bare ESC and its release as `CSI 27;1:3u`. The macOS host policy keeps
-    // legacy `ESC ESC` whole, which used to swallow quick taps.
+    // bare ESC and its release as `CSI 27;1:3u`, sometimes in a single read.
     const PRESS: &[u8] = b"\x1b";
     const RELEASE: &[u8] = b"\x1b[27;1:3u";
     let mouse: &[u8] = b"\x1b[?1000h\x1b[?1006h";
@@ -1712,9 +1603,7 @@ async fn wezterm_escape_tap_reaches_the_pane_with_doubled_escape_preserved() {
             (vec![[PRESS, RELEASE].concat()], "one read"),
             (vec![PRESS.to_vec(), RELEASE.to_vec()], "two reads"),
         ] {
-            let mut herdr = HerdrPath::new(HostProfile::Kitty, pane_mode);
-            herdr.framer = crate::raw_input::RawInputByteFramer::with_host_input_policy(true);
-            herdr.framer.set_host_escape_disambiguation_active(true);
+            let mut herdr = HerdrPath::new(pane_mode);
             let mut chunks = Vec::new();
             for read in &reads {
                 chunks.extend(herdr.framer.push(read));
@@ -1748,18 +1637,8 @@ async fn keyboard_transparency_conformance() {
     let report = run_keyboard_conformance();
     print_report(&report);
     assert!(
-        report.failures.len() <= KEYBOARD_FAILURES_BASELINE,
-        "keyboard transparency regressed: {} failures > {KEYBOARD_FAILURES_BASELINE}",
+        report.failures.is_empty(),
+        "keyboard transparency: {} unexpected pane encodings",
         report.failures.len()
     );
 }
-
-// ---------------------------------------------------------------------------
-// Windows: native key records
-// ---------------------------------------------------------------------------
-//
-// In Windows Terminal each keypress reaches ConPTY as a native key record
-// (win32-input-mode). Herdr's pane is a ConPTY too, so for a pane that
-// negotiated no keyboard protocol, transparency means the pane's ConPTY gets
-// the same records Herdr received. Records are built from the real keyboard
-// layouts with ToUnicodeEx, the way Windows produces them.

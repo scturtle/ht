@@ -107,11 +107,7 @@ impl FrozenPane {
             .filter(|((x, y), _, _)| area.contains((*x, *y).into()))
             .map(|((x, y), symbol, uri)| ((*x - area.x, *y - area.y), symbol.clone(), uri.clone()))
             .collect();
-        let belongs = |key: &SurfaceGraphicsAssetKey| {
-            matches!(&key.source,
-            SurfaceGraphicsSource::Terminal { target: SurfaceGraphicsTarget::Pane { pane_id }, .. }
-            if pane_id == &pane.pane_id)
-        };
+        let belongs = |key: &SurfaceGraphicsAssetKey| key.source.pane_id == pane.pane_id;
         frozen.placements = surface
             .graphics
             .placements

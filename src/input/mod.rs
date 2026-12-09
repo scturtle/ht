@@ -6,6 +6,6 @@ mod model;
 pub(crate) mod mouse;
 mod parse;
 
-pub(crate) use lease::{InputLease, InputLeaseKey, InputLeaseTable, RepeatPlan};
-pub use model::{KeyIdentity, KeyboardProtocol, TerminalKey, TextCommit, WindowsKeyRecord};
+pub(crate) use lease::{InputLease, InputLeaseTable, RepeatPlan};
+pub use model::{TerminalKey, TextCommit};
 pub use parse::parse_terminal_key_sequence;

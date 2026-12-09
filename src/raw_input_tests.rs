@@ -54,12 +54,6 @@ pub(crate) struct RawInputFramer {
 }
 
 impl RawInputFramer {
-    pub(crate) fn for_host_input() -> Self {
-        Self {
-            byte_framer: RawInputByteFramer::for_host_input(),
-        }
-    }
-
     pub(crate) fn push(&mut self, data: &[u8]) -> Vec<RawInputEvent> {
         events_from_framed_chunks(self.byte_framer.push(data))
     }
@@ -475,6 +469,9 @@ fn parses_enhanced_pagedown_release() {
 fn raw_input_family_matrix_is_covered() {
     let cases: &[(&[u8], KeyCode, KeyModifiers)] = &[
         (b"\x02", KeyCode::Char('b'), KeyModifiers::CONTROL),
+        (b"\x08", KeyCode::Char('h'), KeyModifiers::CONTROL),
+        (b"\x1b[104;5u", KeyCode::Char('h'), KeyModifiers::CONTROL),
+        (b"\x1b[127u", KeyCode::Backspace, KeyModifiers::empty()),
         (b"\r", KeyCode::Enter, KeyModifiers::empty()),
         (b"\t", KeyCode::Tab, KeyModifiers::empty()),
         (b"\x7f", KeyCode::Backspace, KeyModifiers::empty()),
@@ -569,7 +566,7 @@ fn parses_raw_lf_as_ctrl_j() {
     assert_eq!(key.modifiers, KeyModifiers::CONTROL);
 }
 
-fn assert_fixture_extracts_whole_events(corpus: &str, macos_layout: bool) {
+fn assert_fixture_extracts_whole_events(corpus: &str) {
     for line in corpus.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -581,81 +578,46 @@ fn assert_fixture_extracts_whole_events(corpus: &str, macos_layout: bool) {
             columns.push("");
         }
 
-        if macos_layout {
-            if columns.len() == 6 {
-                columns.push("");
-            }
-            assert_eq!(
-                columns.len(),
-                7,
-                "macOS fixture row must have 7 columns: {line}"
-            );
-            if columns[2].is_empty() {
-                continue;
-            }
-            let bytes = decode_hex(columns[2]);
-            let (event, consumed) = extract_one_event(&bytes).unwrap();
-            assert_eq!(
-                consumed,
-                bytes.len(),
-                "fixture should extract a whole event: {line}"
-            );
-            assert_raw_key(
-                event,
-                parse_fixture_key_code(columns[3]),
-                parse_fixture_modifiers(columns[4]),
-            );
-        } else {
-            if columns.len() == 5 {
-                columns.push("");
-            }
-            let (bytes_hex, code, modifiers) = match columns.len() {
-                6 => {
-                    if columns[1].chars().all(|ch| ch.is_ascii_hexdigit()) {
-                        (columns[1], columns[2], columns[3])
-                    } else {
-                        (columns[2], columns[3], columns[4])
-                    }
+        let (bytes_hex, code, modifiers) = match columns.len() {
+            6 => {
+                if columns[1].chars().all(|ch| ch.is_ascii_hexdigit()) {
+                    (columns[1], columns[2], columns[3])
+                } else {
+                    (columns[2], columns[3], columns[4])
                 }
-                7 => (columns[2], columns[3], columns[4]),
-                _ => panic!("fixture row must have 6 or 7 columns: {line}"),
-            };
-            assert!(
-                bytes_hex.chars().all(|ch| ch.is_ascii_hexdigit()),
-                "non-hex fixture bytes: {bytes_hex} in {line}"
-            );
-            let bytes = decode_hex(bytes_hex);
-            let (event, consumed) = extract_one_event(&bytes).unwrap();
-            assert_eq!(
-                consumed,
-                bytes.len(),
-                "fixture should extract a whole event: {line}"
-            );
-            assert_raw_key(
-                event,
-                parse_fixture_key_code(code),
-                parse_fixture_modifiers(modifiers),
-            );
-        }
+            }
+            7 => (columns[2], columns[3], columns[4]),
+            _ => panic!("fixture row must have 6 or 7 columns: {line}"),
+        };
+        assert!(
+            bytes_hex.chars().all(|ch| ch.is_ascii_hexdigit()),
+            "non-hex fixture bytes: {bytes_hex} in {line}"
+        );
+        let bytes = decode_hex(bytes_hex);
+        let (event, consumed) = extract_one_event(&bytes).unwrap();
+        assert_eq!(
+            consumed,
+            bytes.len(),
+            "fixture should extract a whole event: {line}"
+        );
+        assert_raw_key(
+            event,
+            parse_fixture_key_code(code),
+            parse_fixture_modifiers(modifiers),
+        );
     }
 }
 
 #[test]
 fn raw_input_corpus_fixture_extracts_whole_events() {
     let corpus = include_str!("../tests/fixtures/keyboard_protocol_corpus.tsv");
-    assert_fixture_extracts_whole_events(corpus, false);
-}
-
-#[test]
-fn raw_input_macos_terminal_variants_fixture_extracts_whole_events() {
-    let corpus = include_str!("../tests/fixtures/macos_terminal_variants.tsv");
-    assert_fixture_extracts_whole_events(corpus, true);
+    assert_fixture_extracts_whole_events(corpus);
 }
 
 #[test]
 fn raw_input_linux_terminal_variants_fixture_extracts_whole_events() {
     let corpus = include_str!("../tests/fixtures/linux_terminal_variants.tsv");
-    assert_fixture_extracts_whole_events(corpus, false);
+    assert_fixture_extracts_whole_events(corpus);
 }
 
 #[test]
@@ -766,35 +728,13 @@ fn lone_escape_then_default_mouse_report_emits_both_events() {
 }
 
 #[test]
-fn legacy_doubled_escape_alt_arrow_remains_one_event() {
-    let mut framer = RawInputFramer::default();
-
-    let events = framer.push(b"\x1b\x1b[A");
-
-    assert_eq!(events.len(), 1);
-    assert_raw_key(
-        events.into_iter().next().unwrap(),
-        KeyCode::Up,
-        KeyModifiers::ALT,
-    );
-    assert!(framer.flush_timeout().is_empty());
-}
-
-#[test]
-fn non_macos_host_input_splits_lone_escape_from_arrow() {
-    let mut framer = RawInputByteFramer::for_host_input();
+fn host_input_splits_lone_escape_from_arrow() {
+    let mut framer = RawInputByteFramer::default();
 
     assert_eq!(
         framer.push(b"\x1b\x1b[D"),
         vec![b"\x1b".to_vec(), b"\x1b[D".to_vec()]
     );
-}
-
-#[test]
-fn macos_host_input_policy_preserves_legacy_doubled_escape_alt_arrow() {
-    let mut framer = RawInputByteFramer::with_host_input_policy(true);
-
-    assert_eq!(framer.push(b"\x1b\x1b[D"), vec![b"\x1b\x1b[D".to_vec()]);
 }
 
 /// WezTerm with `enable_kitty_keyboard` sends an Escape press as a bare
@@ -824,32 +764,32 @@ fn assert_escape_press_then_release(chunks: Vec<Vec<u8>>, taps: usize) {
 }
 
 #[test]
-fn preserved_doubled_escape_policy_splits_escape_press_from_kitty_release() {
+fn host_input_splits_escape_press_from_kitty_release() {
     let (press, release) = WEZTERM_ESCAPE_TAP;
     let tap = [press, release].concat();
 
     // One read.
-    let mut framer = RawInputByteFramer::with_host_input_policy(true);
+    let mut framer = RawInputByteFramer::default();
     let mut chunks = framer.push(&tap);
     chunks.extend(framer.flush_timeout());
     assert_eq!(chunks, vec![press.to_vec(), release.to_vec()]);
     assert_escape_press_then_release(chunks, 1);
 
     // Two reads before the idle flush.
-    let mut framer = RawInputByteFramer::with_host_input_policy(true);
+    let mut framer = RawInputByteFramer::default();
     let mut chunks = framer.push(press);
     chunks.extend(framer.push(release));
     chunks.extend(framer.flush_timeout());
     assert_escape_press_then_release(chunks, 1);
 
     // Two quick taps (double Esc) in one read.
-    let mut framer = RawInputByteFramer::with_host_input_policy(true);
+    let mut framer = RawInputByteFramer::default();
     let mut chunks = framer.push(&[tap.clone(), tap].concat());
     chunks.extend(framer.flush_timeout());
     assert_escape_press_then_release(chunks, 2);
 
     // The release split across reads still separates once it completes.
-    let mut framer = RawInputByteFramer::with_host_input_policy(true);
+    let mut framer = RawInputByteFramer::default();
     let mut chunks = framer.push(b"\x1b\x1b[27;");
     chunks.extend(framer.push(b"1:3u"));
     chunks.extend(framer.flush_timeout());
@@ -857,13 +797,13 @@ fn preserved_doubled_escape_policy_splits_escape_press_from_kitty_release() {
 }
 
 #[test]
-fn preserved_doubled_escape_policy_splits_the_tap_at_every_read_boundary() {
+fn host_input_splits_the_tap_at_every_read_boundary() {
     let (press, release) = WEZTERM_ESCAPE_TAP;
     let tap = [press, release].concat();
     for taps in [tap.clone(), [tap.clone(), tap.clone()].concat()] {
         let count = taps.len() / tap.len();
         for split in 1..taps.len() {
-            let mut framer = RawInputByteFramer::with_host_input_policy(true);
+            let mut framer = RawInputByteFramer::default();
             let mut chunks = framer.push(&taps[..split]);
             chunks.extend(framer.push(&taps[split..]));
             chunks.extend(framer.flush_timeout());
@@ -873,9 +813,9 @@ fn preserved_doubled_escape_policy_splits_the_tap_at_every_read_boundary() {
 }
 
 #[test]
-fn preserved_doubled_escape_policy_splits_escape_before_alt_kitty_report() {
+fn host_input_splits_escape_before_alt_kitty_report() {
     // Escape, then Alt+a reported by a kitty host: two keys, not Alt+Alt+a.
-    let mut framer = RawInputByteFramer::with_host_input_policy(true);
+    let mut framer = RawInputByteFramer::default();
     let mut chunks = framer.push(b"\x1b\x1b[97;3u");
     chunks.extend(framer.flush_timeout());
     assert_eq!(chunks, vec![b"\x1b".to_vec(), b"\x1b[97;3u".to_vec()]);
@@ -886,35 +826,6 @@ fn preserved_doubled_escape_policy_splits_escape_before_alt_kitty_report() {
                 && alt_a.code == KeyCode::Char('a') && alt_a.modifiers == KeyModifiers::ALT),
         "{events:?}"
     );
-}
-
-#[test]
-fn preserved_doubled_escape_policy_keeps_legacy_alt_sequences_whole() {
-    for bytes in [
-        &b"\x1b\x1b[D"[..],
-        b"\x1b\x1b[1;3D",
-        b"\x1b\x1b[3~",
-        b"\x1b\x1bOA",
-    ] {
-        let mut framer = RawInputByteFramer::with_host_input_policy(true);
-        let mut chunks = framer.push(bytes);
-        chunks.extend(framer.flush_timeout());
-        assert_eq!(chunks, vec![bytes.to_vec()], "{bytes:?}");
-    }
-    for bytes in [
-        &b"\x1b[u"[..],
-        b"\x1b[?7u",
-        b"\x1b[;3u",
-        b"\x1b[27;1:3",
-        b"\x1b[27;1:3~",
-        b"\x1b[D",
-        b"\x1bOA",
-    ] {
-        assert!(!starts_with_kitty_key_report(bytes), "{bytes:?}");
-    }
-    for bytes in [&b"\x1b[27u"[..], b"\x1b[27;1:3u", b"\x1b[55:47;2;47u"] {
-        assert!(starts_with_kitty_key_report(bytes), "{bytes:?}");
-    }
 }
 
 #[test]
@@ -954,7 +865,7 @@ fn timed_out_split_sgr_mouse_tail_is_discarded_and_following_input_is_preserved(
 
 #[test]
 fn captured_sgr_mouse_tail_after_second_idle_flush_is_discarded() {
-    let mut framer = RawInputByteFramer::for_host_input();
+    let mut framer = RawInputByteFramer::default();
 
     // Issue #3911, 2026-09-13 07:02:14 UTC: this prefix timed out,
     // then its tail arrived 33 ms later. The Unix reader flushes again
@@ -979,7 +890,7 @@ fn timed_out_sgr_mouse_invalid_completion_is_preserved_after_idle() {
 fn timed_out_sgr_mouse_completion_survives_read_splits_and_idle() {
     let tail = b"5;28;31M";
     for split in 0..=tail.len() {
-        let mut framer = RawInputByteFramer::for_host_input();
+        let mut framer = RawInputByteFramer::default();
         assert!(framer.push(b"\x1b[<3").is_empty());
         assert!(framer.flush_timeout().is_empty());
         assert!(framer.flush_timeout().is_empty());
@@ -1424,29 +1335,6 @@ fn raw_input_byte_framer_releases_discard_on_implausible_tail() {
     assert!(framer.push(b"a").is_empty());
     assert!(framer.flush_timeout().is_empty());
     assert_eq!(framer.push(b"b"), vec![b"b".to_vec()]);
-}
-
-#[test]
-fn preserved_doubled_escape_is_alt_escape_after_a_short_wait() {
-    // macOS keeps legacy ESC ESC whole: Alt+Escape (and Ctrl+Alt+3).
-    let mut framer = RawInputByteFramer::with_host_input_policy(true);
-    assert!(framer.push(b"\x1b\x1b").is_empty());
-    assert_eq!(
-        framer.idle_flush_timeout_ms(false),
-        RAW_INPUT_IDLE_FLUSH_TIMEOUT_MS
-    );
-    let chunks = framer.flush_timeout();
-    assert_eq!(chunks, vec![b"\x1b\x1b".to_vec()]);
-    let events = events_from_framed_chunks(chunks);
-    assert!(
-        matches!(&events[..], [RawInputEvent::Key(key)]
-            if key.code == KeyCode::Esc && key.modifiers == KeyModifiers::ALT),
-        "{events:?}"
-    );
-    assert_eq!(framer.push(b"a"), vec![b"a".to_vec()]);
-    // A longer Alt sequence still joins up within the window.
-    assert!(framer.push(b"\x1b\x1b").is_empty());
-    assert_eq!(framer.push(b"[A"), vec![b"\x1b\x1b[A".to_vec()]);
 }
 
 #[test]

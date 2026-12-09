@@ -101,7 +101,6 @@ pub(crate) struct RawInputByteFramer {
     /// Last read that left an unfinished OSC 10/11 reply buffered.
     partial_host_color_reply_read_at: Option<Instant>,
     held_pending_host_reply_esc: bool,
-    split_coalesced_escape: bool,
     host_escape_disambiguation_active: bool,
     awaiting_mouse_tail_after: Option<usize>,
 }
@@ -119,19 +118,6 @@ const HOST_CELL_SIZE_QUERY_REPLIES: u16 = 1;
 const MAX_ORPHANED_SGR_MOUSE_TAIL_BYTES: usize = 32;
 
 impl RawInputByteFramer {
-    pub(crate) fn for_host_input() -> Self {
-        Self::with_host_input_policy(
-            crate::platform::capabilities().preserve_legacy_doubled_escape_input,
-        )
-    }
-
-    pub(crate) fn with_host_input_policy(preserve_legacy_doubled_escape_input: bool) -> Self {
-        Self {
-            split_coalesced_escape: !preserve_legacy_doubled_escape_input,
-            ..Self::default()
-        }
-    }
-
     pub(crate) fn push(&mut self, data: &[u8]) -> Vec<Vec<u8>> {
         if !data.is_empty() {
             // Bytes after the idle limit are never part of the abandoned reply.
@@ -404,7 +390,7 @@ impl RawInputByteFramer {
             return chunks;
         }
 
-        // A legacy host sends Alt+[, Alt+O and Alt+Escape as ESC plus that byte. When nothing
+        // A legacy host sends Alt+[ and Alt+O as ESC plus that byte. When nothing
         // followed and no reply is expected, it was the key. String introducers
         // (OSC, DCS, APC, PM, SOS) also start host replies, so they keep the
         // control-string path and are never forwarded as Alt keys (#344).
@@ -523,18 +509,6 @@ impl RawInputByteFramer {
                 continue;
             }
 
-            // Kitty key reports carry Alt in their modifiers and are never
-            // Alt-prefixed, so ESC before a complete report is its own key. WezTerm
-            // sends an Escape press as bare ESC and the release as a report,
-            // and a quick tap delivers both together (#1266).
-            if self.buffer.starts_with(b"\x1b\x1b")
-                && (self.split_coalesced_escape || starts_with_kitty_key_report(&self.buffer[1..]))
-            {
-                chunks.push(vec![ESC]);
-                self.buffer.drain(..1);
-                continue;
-            }
-
             let Some((event, consumed)) = extract_one_event(&self.buffer) else {
                 break;
             };
@@ -565,21 +539,6 @@ impl RawInputByteFramer {
 }
 
 const MAX_DISCARDED_CONTROL_TAIL_BYTES: usize = 128;
-
-/// Whether `bytes` starts with a complete sequence shaped like a kitty key
-/// report, `CSI <code>[:alternates][;mods[:event][;text]] u`. Only the shape is
-/// checked: digit-led parameters made of digits, `;` and `:`, ending in `u`.
-/// That excludes `CSI u` (cursor restore) and private replies like `CSI ? 7 u`.
-fn starts_with_kitty_key_report(bytes: &[u8]) -> bool {
-    let Some(rest) = bytes.strip_prefix(b"\x1b[") else {
-        return false;
-    };
-    let params = rest
-        .iter()
-        .take_while(|byte| byte.is_ascii_digit() || matches!(byte, b';' | b':'))
-        .count();
-    rest.first().is_some_and(u8::is_ascii_digit) && rest.get(params) == Some(&b'u')
-}
 
 fn plausible_control_string_tail(family: ControlStringFamily, buffer: &[u8]) -> bool {
     match family {
@@ -765,19 +724,15 @@ fn is_host_reply_event(event: &RawInputEvent) -> bool {
     )
 }
 
-/// ESC plus a byte that can also start a longer sequence: Alt+[, Alt+O, and
-/// Alt+Escape (ESC ESC, kept whole where doubled escapes are preserved).
+/// ESC plus a byte that can also start a longer sequence: Alt+[ or Alt+O.
 fn is_alt_key_introducer(buffer: &[u8]) -> bool {
-    matches!(buffer, [ESC, b'[' | b'O' | ESC])
+    matches!(buffer, [ESC, b'[' | b'O'])
 }
 
 fn is_escape_key_prefix(buffer: &[u8]) -> bool {
     match buffer {
         [ESC] => true,
-        [ESC, introducer] => matches!(
-            introducer,
-            b'[' | b'O' | b'P' | b']' | b'X' | b'^' | b'_' | 0x1b
-        ),
+        [ESC, introducer] => matches!(introducer, b'[' | b'O' | b'P' | b']' | b'X' | b'^' | b'_'),
         _ => false,
     }
 }
@@ -832,24 +787,9 @@ fn complete_escape_sequence_len(buffer: &[u8]) -> Option<usize> {
         return None;
     }
 
-    if buffer.starts_with(b"\x1b\x1b[<") {
-        if let Some(mouse_len) = find_csi_final(&buffer[1..], b"Mm") {
-            let mouse_sequence = std::str::from_utf8(&buffer[1..1 + mouse_len]).ok()?;
-            if parse_sgr_mouse(mouse_sequence).is_some() {
-                return Some(1);
-            }
-        }
-    }
-
-    if buffer.len() >= 7
-        && buffer.starts_with(b"\x1b\x1b[M")
-        && parse_default_mouse(&buffer[1..7]).is_some()
-    {
+    // Kitty encodes Alt in the key report: a second ESC starts a separate event.
+    if buffer[1] == ESC {
         return Some(1);
-    }
-
-    if buffer.starts_with(b"\x1b\x1b") {
-        return complete_escape_sequence_len(&buffer[1..]).map(|len| len + 1);
     }
 
     if buffer.starts_with(b"\x1b[") {

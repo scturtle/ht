@@ -83,7 +83,6 @@ pub(super) enum CoreEvent {
     PaneSurface(PaneSurfaceFrame),
     Error { message: String },
     Response(Box<CoreActionResponse>),
-    KeyboardReportAll { enabled: bool },
     MouseCapture { enabled: bool, sgr_pixels: bool },
     TerminalBell { count: u16 },
     Clipboard { bytes: Vec<u8> },

@@ -317,7 +317,7 @@ pub(super) struct ClientInputContext {
     pub(super) retained_selection: bool,
 }
 
-type ClientInputLeases = crate::input::InputLeaseTable<u8, ClientInputContext, String>;
+type ClientInputLeases = crate::input::InputLeaseTable<ClientInputContext, String>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ClientCopySelection {
@@ -424,12 +424,6 @@ pub(crate) struct ClientShellState {
     /// The host terminal reports key releases (Kitty event types), so text
     /// presses can be tracked until their release arrives.
     pub(super) host_reports_key_releases: bool,
-    /// The host tty's erase character is `^H`: a raw 0x08 is Backspace, not
-    /// Ctrl+H (MobaXterm, PuTTY-style terminals; tmux reads VERASE the same way).
-    pub(super) host_erase_is_ctrl_h: bool,
-    /// The focused pane asks for every key as an escape code, so Herdr pushed
-    /// report-all to the host; plain text input then reaches it as text.
-    pub(super) host_reports_all_keys: bool,
     pub(super) selection: selection::SelectionSession,
     pub(super) copy_mode: Option<ClientCopyModeState>,
     pub(super) copy_pipeline: copy_mode::CopyPipeline,
@@ -474,8 +468,6 @@ impl ClientShellState {
             link_hover: None,
             url_click_consumes_until_up: false,
             host_reports_key_releases: false,
-            host_erase_is_ctrl_h: false,
-            host_reports_all_keys: false,
             selection: Default::default(),
             copy_mode: None,
             copy_pipeline: Default::default(),

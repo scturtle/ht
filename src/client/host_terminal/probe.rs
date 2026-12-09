@@ -1,5 +1,6 @@
 //! Startup capability queries and response filtering; preserve unrelated host input.
 
+use crossterm::event::KeyboardEnhancementFlags;
 use std::io::{self, Write as _};
 use std::os::fd::AsRawFd as _;
 use std::time::{Duration, Instant};
@@ -16,10 +17,11 @@ pub(super) struct HostKeyboardProbeResponses {
 
 /// What the startup probe learned about the host terminal.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct HostTerminalProbe {
-    pub(super) escape_disambiguation: bool,
+pub(in crate::client) struct HostTerminalProbe {
+    pub(in crate::client) escape_disambiguation: bool,
+    pub(in crate::client) reports_key_releases: bool,
     /// None when the host did not answer; exact pixel input stays disabled.
-    pub(super) sgr_pixel_mouse: Option<bool>,
+    pub(in crate::client) sgr_pixel_mouse: Option<bool>,
 }
 
 pub(super) fn query_host_capabilities() -> (HostTerminalProbe, Vec<u8>) {
@@ -87,17 +89,16 @@ pub(super) fn host_terminal_probe(responses: &HostKeyboardProbeResponses) -> Hos
         Some(0 | 4) => Some(false),
         _ => None,
     };
+    let flags = responses
+        .flags
+        .filter(|_| responses.primary_device_attributes)
+        .unwrap_or_default();
+    let has = |flag: KeyboardEnhancementFlags| flags & u16::from(flag.bits()) != 0;
     HostTerminalProbe {
-        escape_disambiguation: host_escape_disambiguation_confirmed(responses),
+        escape_disambiguation: has(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES),
+        reports_key_releases: has(KeyboardEnhancementFlags::REPORT_EVENT_TYPES),
         sgr_pixel_mouse,
     }
-}
-
-pub(super) fn host_escape_disambiguation_confirmed(responses: &HostKeyboardProbeResponses) -> bool {
-    responses.primary_device_attributes
-        && responses
-            .flags
-            .is_some_and(|flags| flags & 0b0000_0001 != 0)
 }
 
 pub(super) fn consume_host_keyboard_probe_responses(

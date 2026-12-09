@@ -618,7 +618,7 @@ fn pane_content_updates_preserve_live_ranges_until_geometry_or_screen_changes() 
         ((12, 0), (12, 1))
     );
 
-    // The selected row can leave the viewport during a drag. A later patch,
+    // The selected row can leave the viewport during a drag. A later surface,
     // including an in-flight content revision, must keep that absolute range.
     let mut scrolled = surface_at(4, 5, true);
     scrolled.panes[0]
@@ -626,18 +626,7 @@ fn pane_content_updates_preserve_live_ranges_until_geometry_or_screen_changes() 
         .as_mut()
         .unwrap()
         .offset_from_bottom = 2;
-    assert!(matches!(
-        state.apply_pane_surface_patch(crate::protocol::PaneSurfacePatch {
-            boot_id: scrolled.boot_id,
-            projection_revision: scrolled.projection_revision,
-            base_surface_revision: 3,
-            surface_revision: 4,
-            panes: scrolled.panes,
-            rows: vec![],
-            cursor: scrolled.frame.cursor,
-        }),
-        super::super::surface_patch::ClientPaneSurfacePatchOutcome::Applied(_)
-    ));
+    state.set_pane_surface(scrolled);
     assert!(state.selection.range.as_ref().unwrap().is_in_progress());
     assert_eq!(
         state.selection.range.as_ref().unwrap().ordered_cells(),

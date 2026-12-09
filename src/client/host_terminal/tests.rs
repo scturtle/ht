@@ -246,12 +246,7 @@ mod geometry {
 }
 
 mod modes {
-    use crossterm::event::KeyboardEnhancementFlags;
-
-    use super::super::modes::{
-        host_modify_other_keys_mode_for_env, ime_compatible_keyboard_enhancement_flags,
-        set_host_kitty_keyboard_report_all, ModifyOtherKeysMode,
-    };
+    use super::super::modes::push_keyboard_enhancement_flags;
 
     #[test]
     fn mouse_tracking_is_disabled_before_any_encoding_is_reset() {
@@ -272,59 +267,16 @@ mod modes {
     }
 
     #[test]
-    fn host_keyboard_report_all_replaces_the_current_herdr_stack_entry() {
+    fn host_keyboard_setup_requests_all_keys_with_associated_text() {
         let mut output = Vec::new();
-
-        set_host_kitty_keyboard_report_all(&mut output, true).unwrap();
-        set_host_kitty_keyboard_report_all(&mut output, false).unwrap();
-
-        assert_eq!(output, b"\x1b[<1u\x1b[>31u\x1b[<1u\x1b[>7u");
-    }
-
-    #[test]
-    fn keyboard_enhancement_flags_stay_ime_compatible() {
-        let flags = ime_compatible_keyboard_enhancement_flags();
-
-        assert!(flags.contains(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
-        assert!(flags.contains(KeyboardEnhancementFlags::REPORT_EVENT_TYPES));
-        assert!(flags.contains(KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS));
-        assert!(!flags.contains(KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES));
-    }
-
-    #[test]
-    fn modify_other_keys_policy_uses_tmux_then_host_markers() {
-        use ModifyOtherKeysMode::{Mode1, Mode2};
-
-        for (tmux, term_program, wezterm, alacritty, expected) in [
-            (false, None, false, false, None),
-            (false, Some("unknown"), false, false, None),
-            (false, Some("WezTerm"), false, false, Some(Mode1)),
-            (false, Some("wezterm"), false, false, Some(Mode1)),
-            (false, None, true, false, Some(Mode1)),
-            (false, None, false, true, Some(Mode1)),
-            (true, None, false, false, Some(Mode2)),
-            (true, Some("WezTerm"), false, false, Some(Mode2)),
-            (true, None, true, true, Some(Mode2)),
-        ] {
-            assert_eq!(
-                host_modify_other_keys_mode_for_env(tmux, term_program, wezterm, alacritty),
-                expected,
-                "tmux={tmux}, term_program={term_program:?}, wezterm={wezterm}, alacritty={alacritty}",
-            );
-        }
-    }
-
-    #[test]
-    fn modify_other_keys_mode_sequences_are_stable() {
-        assert_eq!(ModifyOtherKeysMode::Mode1.set_sequence(), b"\x1b[>4;1m");
-        assert_eq!(ModifyOtherKeysMode::Mode2.set_sequence(), b"\x1b[>4;2m");
+        push_keyboard_enhancement_flags(&mut output).unwrap();
+        assert_eq!(output, b"\x1b[>31u");
     }
 }
 
 mod probe {
     use super::super::probe::{
-        consume_host_keyboard_probe_responses, host_escape_disambiguation_confirmed,
-        host_terminal_probe, HostKeyboardProbeResponses,
+        consume_host_keyboard_probe_responses, host_terminal_probe, HostKeyboardProbeResponses,
     };
 
     #[test]
@@ -380,20 +332,31 @@ mod probe {
 
         consume_host_keyboard_probe_responses(&mut buffered, &mut responses);
 
-        assert!(host_escape_disambiguation_confirmed(&responses));
+        assert!(host_terminal_probe(&responses).escape_disambiguation);
         assert_eq!(host_terminal_probe(&responses).sgr_pixel_mouse, Some(true));
         assert_eq!(buffered, b"aPtyped");
     }
 
     #[test]
-    fn host_keyboard_probe_requires_disambiguation_bit_and_device_attributes() {
-        for (flags, expected) in [(0, false), (2, false), (7, true)] {
-            let mut buffered = format!("\x1b[?{flags}u\x1b[?1;2c").into_bytes();
+    fn host_keyboard_probe_distinguishes_disambiguation_from_event_types() {
+        for (reply, disambiguation, releases) in [
+            ("\x1b[?0u\x1b[?1;2c", false, false),
+            ("\x1b[?1u\x1b[?1;2c", true, false),
+            ("\x1b[?2u\x1b[?1;2c", false, true),
+            ("\x1b[?31u\x1b[?1;2c", true, true),
+            ("\x1b[?31u", false, false),
+        ] {
+            let mut buffered = reply.as_bytes().to_vec();
             let mut responses = HostKeyboardProbeResponses::default();
 
             consume_host_keyboard_probe_responses(&mut buffered, &mut responses);
 
-            assert_eq!(host_escape_disambiguation_confirmed(&responses), expected);
+            let probe = host_terminal_probe(&responses);
+            assert_eq!(
+                (probe.escape_disambiguation, probe.reports_key_releases),
+                (disambiguation, releases),
+                "{reply:?}"
+            );
             assert!(buffered.is_empty());
         }
     }
@@ -419,7 +382,7 @@ mod probe {
 
         consume_host_keyboard_probe_responses(&mut buffered, &mut responses);
 
-        assert!(host_escape_disambiguation_confirmed(&responses));
+        assert!(host_terminal_probe(&responses).escape_disambiguation);
         assert_eq!(host_terminal_probe(&responses).sgr_pixel_mouse, Some(true));
         assert_eq!(buffered, opaque);
     }
@@ -442,7 +405,6 @@ mod probe {
 }
 
 mod setup {
-    use super::super::modes::set_host_kitty_keyboard_report_all;
     use super::super::setup::{refresh_test_guard, write_terminal_restore_postlude, TerminalGuard};
 
     #[test]
@@ -452,10 +414,10 @@ mod setup {
         assert_eq!(output, b"\x1b[?25h\x1b[0 q");
     }
 
-    fn refresh_bytes(guard: &TerminalGuard, report_all_keys: bool, focus: bool) -> Vec<u8> {
+    fn refresh_bytes(guard: &TerminalGuard, focus: bool) -> Vec<u8> {
         let mut output = Vec::new();
         guard
-            .refresh_host_keyboard_protocol(&mut output, report_all_keys, focus)
+            .refresh_host_keyboard_protocol(&mut output, focus)
             .unwrap();
         output
     }
@@ -463,57 +425,44 @@ mod setup {
     #[test]
     fn host_keyboard_protocol_refresh_resends_the_setup_modes() {
         // Focus-in on a kitty host: replace Herdr's stack entry, keep paste on.
-        let kitty = refresh_test_guard(true, true, None);
+        let kitty = refresh_test_guard(true);
         assert_eq!(
-            refresh_bytes(&kitty, false, false),
-            b"\x1b[<1u\x1b[>7u\x1b[?2004h"
+            refresh_bytes(&kitty, false),
+            b"\x1b[<1u\x1b[>31u\x1b[?2004h"
         );
-        // Resize while a pane wants all keys, on a modifyOtherKeys host too.
-        let both = refresh_test_guard(true, true, Some(b"\x1b[>4;1m"));
+        // Resize also restores focus reporting.
         assert_eq!(
-            refresh_bytes(&both, true, true),
-            b"\x1b[<1u\x1b[>31u\x1b[>4;1m\x1b[?2004h\x1b[?1004h"
-        );
-        // A host that never confirmed the kitty protocol gets no kitty flags.
-        let legacy = refresh_test_guard(false, true, None);
-        assert_eq!(
-            refresh_bytes(&legacy, false, true),
-            b"\x1b[?2004h\x1b[?1004h"
+            refresh_bytes(&kitty, true),
+            b"\x1b[<1u\x1b[>31u\x1b[?2004h\x1b[?1004h"
         );
         // Direct attach leaves keyboard modes to the attached pane.
-        let direct = refresh_test_guard(true, false, None);
-        assert!(refresh_bytes(&direct, false, true).is_empty());
+        let direct = refresh_test_guard(false);
+        assert!(refresh_bytes(&direct, true).is_empty());
         // Nothing is re-enabled once the terminal is being restored.
         kitty.mark_restore_claimed_for_test();
-        assert!(refresh_bytes(&kitty, false, true).is_empty());
+        assert!(refresh_bytes(&kitty, true).is_empty());
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn host_keyboard_protocol_refresh_restores_shift_enter_after_host_reset() {
-        use crate::input::{KeyboardProtocol, TerminalKey};
+        use crate::input::TerminalKey;
         use crossterm::event::{KeyCode, KeyModifiers};
 
-        let guard = refresh_test_guard(true, true, None);
+        let guard = refresh_test_guard(true);
         let shift_enter = TerminalKey::new(KeyCode::Enter, KeyModifiers::SHIFT);
         // libghostty stands in for the host terminal. `reset` models a host
         // that lost its modes, like a reloaded VS Code window (#4985).
         for reset in [false, true] {
             let host = crate::pane::testing::Screen::new(80, 24);
             // Herdr's setup push.
-            host.test_process_pty_bytes(b"\x1b[>7u");
+            host.test_process_pty_bytes(b"\x1b[>31u");
             if reset {
                 host.test_process_pty_bytes(b"\x1bc");
-                assert_eq!(host.keyboard_protocol(), KeyboardProtocol::Legacy);
                 assert_eq!(host.encode_terminal_key(shift_enter.clone()), b"\r");
             }
             for _ in 0..3 {
-                host.test_process_pty_bytes(&refresh_bytes(&guard, false, true));
+                host.test_process_pty_bytes(&refresh_bytes(&guard, true));
             }
-            assert_eq!(
-                host.keyboard_protocol(),
-                KeyboardProtocol::Kitty { flags: 7 },
-                "reset={reset}"
-            );
             assert_eq!(
                 host.encode_terminal_key(shift_enter.clone()),
                 b"\x1b[13;2u",
@@ -523,44 +472,28 @@ mod setup {
             // the host's own keyboard mode.
             host.test_process_pty_bytes(b"\x1b[<1u");
             assert_eq!(
-                host.keyboard_protocol(),
-                KeyboardProtocol::Legacy,
+                host.encode_terminal_key(shift_enter.clone()),
+                b"\r",
                 "reset={reset}"
             );
         }
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn host_keyboard_protocol_refresh_keeps_the_outer_mode_across_report_all_toggles() {
-        use crate::input::KeyboardProtocol;
-
-        let guard = refresh_test_guard(true, true, None);
-        let host = crate::pane::testing::Screen::new(80, 24);
+    #[test]
+    fn host_keyboard_protocol_refresh_keeps_the_outer_mode_across_repeated_refreshes() {
+        let guard = refresh_test_guard(true);
+        let mut host = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
         // Something outside Herdr (a shell or wrapper) already set its own mode.
-        host.test_process_pty_bytes(b"\x1b[>1u");
+        host.write(b"\x1b[>1u");
         // Herdr's setup push.
-        host.test_process_pty_bytes(b"\x1b[>7u");
-        for round in 0..6 {
-            let report_all = round % 2 == 0;
-            let mut toggle = Vec::new();
-            set_host_kitty_keyboard_report_all(&mut toggle, report_all).unwrap();
-            host.test_process_pty_bytes(&toggle);
-            for focus in [false, true, false] {
-                host.test_process_pty_bytes(&refresh_bytes(&guard, report_all, focus));
-            }
-            let flags = if report_all { 31 } else { 7 };
-            assert_eq!(
-                host.keyboard_protocol(),
-                KeyboardProtocol::Kitty { flags },
-                "round {round}"
-            );
+        host.write(b"\x1b[>31u");
+        for focus in [false, true, false] {
+            host.write(&refresh_bytes(&guard, focus));
+            assert_eq!(host.kitty_keyboard_flags().unwrap(), 31);
         }
         // Herdr's one exit pop restores exactly the outer mode.
-        host.test_process_pty_bytes(b"\x1b[<1u");
-        assert_eq!(
-            host.keyboard_protocol(),
-            KeyboardProtocol::Kitty { flags: 1 }
-        );
+        host.write(b"\x1b[<1u");
+        assert_eq!(host.kitty_keyboard_flags().unwrap(), 1);
     }
 }
 
@@ -578,7 +511,6 @@ mod restore {
         restore_terminal_state_with, setup_terminal_with, terminal_guard_for_test, TerminalGuard,
     };
 
-    const MODIFY_OTHER_KEYS: &[u8] = b"\x1b[>4;2m";
     const KEYBOARD_POP: &[u8] = b"\x1b[<1u";
     const POSTLUDE: &[u8] = b"\x1b[?25h\x1b[0 q";
 
@@ -624,7 +556,7 @@ mod restore {
 
     #[derive(Default)]
     struct RestoreRecord {
-        modes: Vec<(bool, bool)>,
+        keyboard_resets: Vec<bool>,
         bytes: Vec<u8>,
         raw_restore_calls: usize,
     }
@@ -632,9 +564,9 @@ mod restore {
     fn recorded_guard(raw_restore_fails: bool) -> (TerminalGuard, Arc<Mutex<RestoreRecord>>) {
         let record = Arc::new(Mutex::new(RestoreRecord::default()));
         let callback_record = Arc::clone(&record);
-        let guard = terminal_guard_for_test(move |keyboard, modify_other_keys| {
+        let guard = terminal_guard_for_test(move |keyboard| {
             let mut record = callback_record.lock().unwrap();
-            record.modes.push((keyboard, modify_other_keys));
+            record.keyboard_resets.push(keyboard);
             let RestoreRecord {
                 bytes,
                 raw_restore_calls,
@@ -643,7 +575,6 @@ mod restore {
             restore_terminal_state_with(
                 bytes,
                 keyboard,
-                modify_other_keys,
                 |_| Ok(()),
                 || {
                     *raw_restore_calls += 1;
@@ -665,20 +596,16 @@ mod restore {
         guard: TerminalGuard,
         writer: &mut impl io::Write,
     ) -> io::Result<TerminalGuard> {
-        setup_terminal_with(
-            guard,
-            writer,
-            || {
-                (
-                    HostTerminalProbe {
-                        escape_disambiguation: true,
-                        sgr_pixel_mouse: Some(false),
-                    },
-                    b"typed input".to_vec(),
-                )
-            },
-            || Some(MODIFY_OTHER_KEYS),
-        )
+        setup_terminal_with(guard, writer, || {
+            (
+                HostTerminalProbe {
+                    escape_disambiguation: true,
+                    reports_key_releases: false,
+                    sgr_pixel_mouse: Some(false),
+                },
+                b"typed input".to_vec(),
+            )
+        })
     }
 
     fn initialized_guard(raw_restore_fails: bool) -> (TerminalGuard, Arc<Mutex<RestoreRecord>>) {
@@ -693,18 +620,15 @@ mod restore {
             .count()
     }
 
-    fn assert_single_restore(record: &Mutex<RestoreRecord>, expected: (bool, bool)) {
+    fn assert_single_restore(record: &Mutex<RestoreRecord>, expected: bool) {
         let record = record.lock().unwrap();
-        assert_eq!(record.modes, [expected]);
+        assert_eq!(record.keyboard_resets, [expected]);
         assert_eq!(record.raw_restore_calls, 1);
         assert_eq!(
             occurrences(&record.bytes, KEYBOARD_POP),
-            usize::from(expected.0)
+            usize::from(expected)
         );
-        assert_eq!(
-            occurrences(&record.bytes, b"\x1b[>4;0m"),
-            usize::from(expected.1)
-        );
+        assert_eq!(occurrences(&record.bytes, b"\x1b[>4;0m"), 0);
         assert!(record.bytes.ends_with(b"\x1b[?25h\x1b[0 q"));
     }
 
@@ -715,11 +639,6 @@ mod restore {
         drop(finish_setup(guard, &mut complete).unwrap());
         let mut initial_mouse_reset = Vec::new();
         clear_host_mouse_reporting(&mut initial_mouse_reset).unwrap();
-        let modify_start = complete
-            .bytes
-            .windows(MODIFY_OTHER_KEYS.len())
-            .position(|bytes| bytes == MODIFY_OTHER_KEYS)
-            .unwrap();
         for failure_offset in 0..complete.bytes.len() {
             let (guard, record) = recorded_guard(false);
             let mut writer = FaultWriter {
@@ -731,27 +650,14 @@ mod restore {
             };
             assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
             assert_eq!(writer.bytes, complete.bytes[..failure_offset]);
-            assert_single_restore(
-                &record,
-                (
-                    failure_offset >= initial_mouse_reset.len(),
-                    failure_offset >= modify_start,
-                ),
-            );
+            assert_single_restore(&record, failure_offset >= initial_mouse_reset.len());
         }
     }
 
     #[test]
     fn setup_flush_failures_drop_the_guard_with_recorded_progress() {
-        let expected = [
-            (false, false), // Initial mouse reset, before the keyboard push.
-            (true, false),  // Keyboard push.
-            (true, false),  // Mouse reset before enabling capture.
-            (true, false),  // Mouse capture.
-            (true, false),  // Paste/focus reporting.
-            (true, true),   // modifyOtherKeys.
-            (true, true),   // Line wrapping.
-        ];
+        // Only the first flush (mouse reset) precedes the keyboard push.
+        let expected = [false, true, true, true, true, true];
         let (guard, _) = recorded_guard(false);
         let mut complete = FaultWriter::default();
         drop(finish_setup(guard, &mut complete).unwrap());
@@ -781,38 +687,31 @@ mod restore {
             panic!("setup unexpectedly succeeded");
         };
         assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
-        assert_single_restore(&record, (false, false));
+        assert_single_restore(&record, false);
     }
 
     #[test]
     fn setup_query_panics_drop_the_guard_with_current_progress() {
-        for panic_in_probe in [true, false] {
-            let (guard, record) = recorded_guard(false);
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                setup_terminal_with(
-                    guard,
-                    &mut Vec::new(),
-                    || {
-                        assert!(!panic_in_probe, "injected capability query panic");
-                        (HostTerminalProbe::default(), Vec::new())
-                    },
-                    || panic!("injected modifyOtherKeys policy panic"),
-                )
-            }));
-            assert!(result.is_err());
-            assert_single_restore(&record, (true, false));
-        }
+        let (guard, record) = recorded_guard(false);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            setup_terminal_with(guard, &mut Vec::new(), || {
+                panic!("injected capability query panic")
+            })
+        }));
+        assert!(result.is_err());
+        assert_single_restore(&record, true);
     }
 
     #[test]
     fn setup_preserves_probe_results_and_buffered_input() {
         let (mut guard, record) = initialized_guard(false);
-        assert!(guard.host_escape_disambiguation_active());
-        assert_eq!(guard.host_sgr_pixel_mouse(), Some(false));
+        assert!(guard.host_probe.escape_disambiguation);
+        assert!(!guard.host_probe.reports_key_releases);
+        assert_eq!(guard.host_probe.sgr_pixel_mouse, Some(false));
         assert_eq!(guard.take_buffered_host_input(), b"typed input");
         assert!(guard.take_buffered_host_input().is_empty());
         guard.restore().unwrap();
-        assert_single_restore(&record, (true, true));
+        assert_single_restore(&record, true);
     }
 
     #[test]
@@ -832,7 +731,6 @@ mod restore {
         restore_terminal_state_with(
             &mut writer,
             true,
-            true,
             |_| Ok(()),
             || {
                 let prefix = bytes.borrow();
@@ -847,7 +745,7 @@ mod restore {
                 }
                 assert_eq!(occurrences(&prefix, b"\x1b[?1049l"), 1);
                 assert_eq!(occurrences(&prefix, KEYBOARD_POP), 1);
-                assert_eq!(occurrences(&prefix, b"\x1b[>4;0m"), 1);
+                assert_eq!(occurrences(&prefix, b"\x1b[>4;0m"), 0);
                 assert_eq!(occurrences(&prefix, POSTLUDE), 0);
                 drop(prefix);
                 bytes.borrow_mut().extend_from_slice(b"raw restore");
@@ -873,7 +771,7 @@ mod restore {
             }
             panic_restore();
             panic_restore();
-            assert_single_restore(&record, (true, true));
+            assert_single_restore(&record, true);
         }
     }
 
@@ -881,13 +779,13 @@ mod restore {
     fn failed_restore_write_is_not_retried_by_drop() {
         let calls = Arc::new(AtomicUsize::new(0));
         let callback_calls = Arc::clone(&calls);
-        let guard = terminal_guard_for_test(move |keyboard, modify| {
+        let guard = terminal_guard_for_test(move |keyboard| {
             callback_calls.fetch_add(1, Ordering::Relaxed);
             let mut writer = FaultWriter {
                 fail_after_bytes: Some(0),
                 ..FaultWriter::default()
             };
-            restore_terminal_state_with(&mut writer, keyboard, modify, |_| Ok(()), || Ok(()))
+            restore_terminal_state_with(&mut writer, keyboard, |_| Ok(()), || Ok(()))
         });
         let guard = finish_setup(guard, &mut Vec::new()).unwrap();
         let panic_restore = guard.panic_restore();
@@ -908,12 +806,12 @@ mod restore {
             panic_restore();
             let mut refreshed = Vec::new();
             guard
-                .refresh_host_keyboard_protocol(&mut refreshed, true, true)
+                .refresh_host_keyboard_protocol(&mut refreshed, true)
                 .unwrap();
             assert!(refreshed.is_empty());
             guard.restore().unwrap(); // Already claimed, regardless of the first attempt's result.
             panic_restore();
-            assert_single_restore(&record, (true, true));
+            assert_single_restore(&record, true);
         }
     }
 
@@ -924,7 +822,7 @@ mod restore {
             let panic_restore = guard.panic_restore();
             drop(guard);
             panic_restore();
-            assert_single_restore(&record, (true, true));
+            assert_single_restore(&record, true);
         }
     }
 
@@ -949,7 +847,7 @@ mod restore {
             for worker in workers {
                 worker.join().unwrap();
             }
-            assert_single_restore(&record, (true, true));
+            assert_single_restore(&record, true);
         }
     }
 
@@ -957,7 +855,7 @@ mod restore {
     fn panic_during_explicit_restore_does_not_retry_on_unwind() {
         let calls = Arc::new(AtomicUsize::new(0));
         let callback_calls = Arc::clone(&calls);
-        let guard = terminal_guard_for_test(move |_, _| {
+        let guard = terminal_guard_for_test(move |_| {
             callback_calls.fetch_add(1, Ordering::Relaxed);
             panic!("injected restore panic");
         });
@@ -971,30 +869,25 @@ mod restore {
 
     #[test]
     fn restore_modes_are_conditional_and_preserve_the_outer_keyboard_stack() {
-        for mask in 0..4 {
-            let (keyboard, modify) = (mask & 1 != 0, mask & 2 != 0);
+        for keyboard in [false, true] {
             let mut bytes = Vec::new();
-            restore_terminal_state_with(&mut bytes, keyboard, modify, |_| Ok(()), || Ok(()))
-                .unwrap();
+            restore_terminal_state_with(&mut bytes, keyboard, |_| Ok(()), || Ok(())).unwrap();
             assert_eq!(occurrences(&bytes, KEYBOARD_POP), usize::from(keyboard));
-            assert_eq!(occurrences(&bytes, b"\x1b[>4;0m"), usize::from(modify));
-            let host = crate::pane::testing::Screen::new(80, 24);
-            host.test_process_pty_bytes(b"\x1b[>1u"); // Outer shell/wrapper.
+            assert_eq!(occurrences(&bytes, b"\x1b[>4;0m"), 0);
+            let mut host = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
+            host.write(b"\x1b[>1u"); // Outer shell/wrapper.
             if keyboard {
-                host.test_process_pty_bytes(b"\x1b[>7u"); // Herdr's one stack entry.
+                host.write(b"\x1b[>31u"); // Herdr's one stack entry.
             }
-            host.test_process_pty_bytes(&bytes);
-            assert_eq!(
-                host.keyboard_protocol(),
-                crate::input::KeyboardProtocol::Kitty { flags: 1 }
-            );
+            host.write(&bytes);
+            assert_eq!(host.kitty_keyboard_flags().unwrap(), 1);
         }
     }
 
     #[test]
     fn early_cleanup_failures_do_not_skip_raw_restore_or_postlude() {
         let mut complete = FaultWriter::default();
-        restore_terminal_state_with(&mut complete, true, true, |_| Ok(()), || Ok(())).unwrap();
+        restore_terminal_state_with(&mut complete, true, |_| Ok(()), || Ok(())).unwrap();
         // The last write is the cursor postlude, whose error is propagated.
         for failed_write in 1..complete.attempts.len() {
             let mut writer = FaultWriter {
@@ -1004,7 +897,6 @@ mod restore {
             let raw_calls = Cell::new(0);
             restore_terminal_state_with(
                 &mut writer,
-                true,
                 true,
                 |_| Err(io::Error::other("injected graphics cleanup failure")),
                 || {
@@ -1032,7 +924,6 @@ mod restore {
                 let raw_calls = Cell::new(0);
                 let result = restore_terminal_state_with(
                     &mut writer,
-                    true,
                     true,
                     |_| Ok(()),
                     || {
@@ -1067,7 +958,7 @@ mod restore {
     #[test]
     fn postlude_flush_error_is_propagated_after_raw_restore() {
         let mut complete = FaultWriter::default();
-        restore_terminal_state_with(&mut complete, true, true, |_| Ok(()), || Ok(())).unwrap();
+        restore_terminal_state_with(&mut complete, true, |_| Ok(()), || Ok(())).unwrap();
         let mut writer = FaultWriter {
             fail_flush: Some(complete.flushes),
             ..FaultWriter::default()
@@ -1075,7 +966,6 @@ mod restore {
         let raw_calls = Cell::new(0);
         let result = restore_terminal_state_with(
             &mut writer,
-            true,
             true,
             |_| Ok(()),
             || {

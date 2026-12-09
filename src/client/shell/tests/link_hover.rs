@@ -92,31 +92,16 @@ fn ctrl_hover_clears_on_release_content_change_and_focus_loss() {
 }
 
 #[test]
-fn ctrl_hover_content_patch_removes_all_old_underlines() {
+fn ctrl_hover_content_change_removes_all_old_underlines() {
     let mut state = hover_state();
     let mouse = hover_mouse(&state, 1, 0);
     let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(mouse)]);
     assert!(outcome.repaint && outcome.actions.is_empty());
     state.compose(106, 20).unwrap();
-    let mut pane = surface().panes.remove(0);
-    pane.content_revision = 2;
-    let patch = crate::protocol::PaneSurfacePatch {
-        boot_id: "boot-1".into(),
-        projection_revision: 1,
-        base_surface_revision: 1,
-        surface_revision: 2,
-        rows: vec![crate::protocol::PaneSurfacePatchRow {
-            x: 0,
-            y: 0,
-            cells: vec![surface().frame.cells[0].clone()],
-        }],
-        panes: vec![pane],
-        cursor: None,
-    };
-    assert!(matches!(
-        state.apply_pane_surface_patch(patch),
-        super::super::surface_patch::ClientPaneSurfacePatchOutcome::Applied(None)
-    ));
+    let mut next = surface();
+    next.surface_revision += 1;
+    next.panes[0].content_revision += 2;
+    state.set_pane_surface(next);
     assert!(state.link_hover.is_none());
     let frame = state.compose(106, 20).unwrap();
     let pane = &state.hits.panes[0];
@@ -130,7 +115,7 @@ fn ctrl_hover_content_patch_removes_all_old_underlines() {
 }
 
 #[test]
-fn ctrl_hover_preserves_fast_patches_for_other_panes() {
+fn ctrl_hover_survives_a_content_change_in_another_pane() {
     let mut state = hover_state();
     let mut next = linked_surface();
     next.surface_revision = 2;
@@ -140,34 +125,21 @@ fn ctrl_hover_preserves_fast_patches_for_other_panes() {
     other.pane_id = "pane_2".into();
     other.rect.y = 2;
     other.inner_rect.y = 2;
-    next.panes.push(other.clone());
-    state.set_pane_surface(next);
+    next.panes.push(other);
+    state.set_pane_surface(next.clone());
     state.compose(106, 20).unwrap();
     let mouse = hover_mouse(&state, 1, 0);
     let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(mouse)]);
     assert!(outcome.repaint && outcome.actions.is_empty());
     state.compose(106, 20).unwrap();
-    other.content_revision = 2;
-    let patch = crate::protocol::PaneSurfacePatch {
-        boot_id: "boot-1".into(),
-        projection_revision: 1,
-        base_surface_revision: 2,
-        surface_revision: 3,
-        rows: vec![crate::protocol::PaneSurfacePatchRow {
-            x: 0,
-            y: 2,
-            cells: vec![surface().frame.cells[0].clone()],
-        }],
-        panes: vec![other],
-        cursor: None,
-    };
-    let super::super::surface_patch::ClientPaneSurfacePatchOutcome::Applied(Some(composed)) =
-        state.apply_pane_surface_patch(patch)
-    else {
-        panic!("expected a retained patch outside the hovered pane");
-    };
-    assert_eq!(composed.rows.len(), 1);
-    assert_eq!(composed.cursor, None);
+    next.surface_revision += 1;
+    next.panes[1].content_revision += 2;
+    next.frame.cells[8].symbol = "X".into();
+    state.set_pane_surface(next);
+    let frame = state.compose(106, 20).unwrap();
+    let hovered = &state.hits.panes[0].inner_rect;
+    let index = usize::from(hovered.y) * usize::from(frame.width) + usize::from(hovered.x) + 1;
+    assert_ne!(frame.cells[index].modifier & Modifier::UNDERLINED.bits(), 0);
     assert!(!state.link_hover.as_ref().unwrap().regions.is_empty());
 }
 

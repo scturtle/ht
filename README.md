@@ -3,6 +3,11 @@
 A personal, Linux-only fork of [Herdr](https://github.com/herdrdev/herdr), using
 **herdr-core as its only runtime** and reusing the original terminal UI.
 
+**Supported environment: kitty on Linux.** Run `ht` in the kitty terminal
+emulator. This restriction is on the outer terminal, not the programs in your
+panes: ordinary shells and TUIs do not need to implement the Kitty keyboard
+protocol.
+
 - Workspaces, tabs, split panes, keyboard and mouse controls.
 - Multiple clients share running programs while keeping independent focus.
 - The last interacting client controls a pane's size; other clients follow it.

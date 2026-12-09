@@ -3,8 +3,6 @@ use crate::protocol::ClientPaneInputEvent;
 use crate::raw_input::RawInputEvent;
 use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
 
-const LOCAL_INPUT_SOURCE: u8 = 0;
-
 /// True for Ctrl+[, the terminal-level equivalent of Esc.
 ///
 /// A legacy terminal sends Ctrl+[ as 0x1b, the same byte as Esc, so it already
@@ -64,33 +62,18 @@ fn push_host_theme_update(
 }
 
 impl ClientShellState {
-    pub(crate) fn host_keyboard_report_all_requested(&self) -> bool {
-        matches!(
-            self.mode,
-            ClientShellMode::Prefix | ClientShellMode::Navigate
-        )
-    }
-
     pub(crate) fn set_host_reports_key_releases(&mut self, reports: bool) {
         self.host_reports_key_releases = reports;
     }
 
-    pub(crate) fn set_host_reports_all_keys(&mut self, reports_all: bool) {
-        self.host_reports_all_keys = reports_all;
-    }
-
-    /// While the pane asks for every key as an escape code, committed text
-    /// (IME, compose) must reach it as text, not as invented key reports.
-    /// On a Kitty host switched to report-all, typed keys arrive as reports,
-    /// so any plain text is a commit (kitty sends those as text too). A legacy
-    /// host sends both as plain text; non-ASCII text has no key in the
-    /// keyboard model, so only that is treated as a commit there.
+    /// With Kitty report-all, typed keys arrive as reports; bare text (IME,
+    /// compose) is a commit, not a physical key. If the keyboard probe was
+    /// inconclusive, treat only bare non-ASCII text as a commit.
     /// Only text bound for the focused pane is a commit. In prefix, navigate
     /// and other Herdr-owned input, plain text is still a key that may run a
     /// binding (#5255).
     fn host_text_commit(&self, key: &crate::input::TerminalKey) -> Option<String> {
-        if !self.host_reports_all_keys
-            || key.kind != KeyEventKind::Press
+        if key.kind != KeyEventKind::Press
             || self.mode != ClientShellMode::Terminal
             || self.overlay.is_some()
         {
@@ -101,27 +84,6 @@ impl ClientShellState {
             .is_some_and(|bytes| bytes.first().is_some_and(|byte| *byte != 0x1b));
         let text = key.generated_text.as_ref().filter(|_| plain_text)?;
         (self.host_reports_key_releases || !text.is_ascii()).then(|| text.clone())
-    }
-
-    pub(crate) fn set_host_erase_byte(&mut self, erase: Option<u8>) {
-        self.host_erase_is_ctrl_h = erase == Some(0x08);
-    }
-
-    /// A raw 0x08 (or ESC 0x08) from a host whose erase character is `^H` is
-    /// its Backspace key (#3244).
-    fn host_erase_key(&self, key: crate::input::TerminalKey) -> crate::input::TerminalKey {
-        if !self.host_erase_is_ctrl_h {
-            return key;
-        }
-        let alt = match key.vt_bytes() {
-            Some([0x08]) => KeyModifiers::empty(),
-            Some([0x1b, 0x08]) => KeyModifiers::ALT,
-            _ => return key,
-        };
-        let bytes = key.vt_bytes().map(<[u8]>::to_vec).unwrap_or_default();
-        crate::input::TerminalKey::new(KeyCode::Backspace, alt)
-            .with_kind(key.kind)
-            .with_vt_bytes(bytes)
     }
 
     #[cfg(test)]
@@ -186,10 +148,7 @@ impl ClientShellState {
                 push_host_theme_update(&mut outcome.requests, update);
             }
             match event {
-                RawInputEvent::Key(key) => {
-                    let key = self.host_erase_key(key);
-                    self.handle_key(key, &mut outcome)
-                }
+                RawInputEvent::Key(key) => self.handle_key(key, &mut outcome),
                 RawInputEvent::Text(text) => self.route_text(
                     text.into_string(),
                     ClientPaneInputEvent::TextCommit,
@@ -242,54 +201,50 @@ impl ClientShellState {
             self.copy_pipeline.input.push_back(key);
             return;
         }
-        let key = if self.host_reports_key_releases && key.generated_text.is_some() {
-            key.with_physical_identity_hint(true)
-        } else {
-            key
-        };
-        let lease_key = crate::input::InputLeaseKey::new(LOCAL_INPUT_SOURCE, &key);
-        let key = self.input_leases.normalize_press(&lease_key, key);
         match key.kind {
             KeyEventKind::Press => {
+                self.input_leases.begin_press(&key);
                 let initial_context = self.input_context();
                 let target = self.route_key_press(&key, outcome);
                 if let Some(target) = target.as_ref() {
-                    self.push_pane_key(target.clone(), key.clone(), outcome);
+                    Self::push_pane_key(target.clone(), key.clone(), outcome);
                 }
                 let resulting_context = self.input_context();
-                let plan = self.input_leases.complete_press(
-                    lease_key,
-                    &key,
-                    Some(&initial_context),
-                    Some(&resulting_context),
+                self.input_leases.complete_press(
+                    key,
+                    self.host_reports_key_releases,
+                    initial_context,
+                    resulting_context,
                     target,
                 );
-                self.execute_repeat_plan(lease_key, key, plan, outcome);
             }
             KeyEventKind::Repeat => {
                 let context = self.input_context();
-                let plan = self
-                    .input_leases
-                    .plan_repeat(lease_key, &key, Some(&context));
-                self.execute_repeat_plan(lease_key, key, plan, outcome);
+                let target = match self.input_leases.plan_repeat(key.identity(), &context) {
+                    crate::input::RepeatPlan::Forwarded(target) => Some(target),
+                    crate::input::RepeatPlan::Reprocess => self.route_key_press(&key, outcome),
+                    crate::input::RepeatPlan::Ignore => None,
+                };
+                if let Some(target) = target {
+                    Self::push_pane_key(target, key, outcome);
+                }
             }
             KeyEventKind::Release => {
-                let Some(lease) = self.take_release_lease(&lease_key, &key) else {
+                let Some(lease) = self.take_release_lease(&key) else {
                     return;
                 };
                 let crate::input::InputLease::Forwarded(lease) = lease else {
                     // Herdr consumed the press; its release stays with Herdr.
                     return;
                 };
-                // A native record is released as the recorded key. A VT release
-                // report already names its key and shifted character exactly,
+                // A VT release already names its key and shifted character exactly,
                 // except around a non-Latin Ctrl chord: Ctrl alone resolves to
                 // the physical key, so a modifier let go before the key flips
                 // between the layout character and that key. It is released as
                 // the key the pane saw pressed.
                 let layout_chord =
                     key.code != lease.key.code && key.identity() == lease.key.identity();
-                let release = if key.physical_key_id().is_some() || layout_chord {
+                let release = if layout_chord {
                     lease
                         .key
                         .with_modifiers(key.modifiers)
@@ -297,13 +252,13 @@ impl ClientShellState {
                 } else {
                     key
                 };
-                self.push_pane_key(lease.target, release, outcome);
+                Self::push_pane_key(lease.target, release, outcome);
             }
         }
     }
 
     fn release_input_leases(&mut self, outcome: &mut ClientShellInput) {
-        for lease in self.input_leases.remove_source(LOCAL_INPUT_SOURCE) {
+        for lease in self.input_leases.drain_forwarded() {
             // A press that arrived as plain text (IME commits, and printable keys
             // the host sends as text) reached the pane as text, not as a key
             // event. IME commits never get a host release, so inventing one per
@@ -317,7 +272,7 @@ impl ClientShellState {
             if plain_text_press {
                 continue;
             }
-            self.push_pane_key(
+            Self::push_pane_key(
                 lease.target,
                 lease.key.with_kind(KeyEventKind::Release),
                 outcome,
@@ -335,45 +290,6 @@ impl ClientShellState {
             );
         }
         self.copy_pipeline.input.clear();
-    }
-
-    fn execute_repeat_plan(
-        &mut self,
-        lease_key: crate::input::InputLeaseKey<u8>,
-        key: crate::input::TerminalKey,
-        plan: crate::input::RepeatPlan<ClientInputContext, String>,
-        outcome: &mut ClientShellInput,
-    ) {
-        match plan {
-            crate::input::RepeatPlan::Forwarded(target) => {
-                self.push_pane_key(target, key, outcome);
-            }
-            crate::input::RepeatPlan::Reprocess {
-                context,
-                repetitions,
-                tracked,
-            } => {
-                for _ in 0..repetitions {
-                    let current = self.input_context();
-                    if !self.input_leases.reprocess_allowed(
-                        lease_key,
-                        &context,
-                        Some(&current),
-                        tracked,
-                    ) {
-                        break;
-                    }
-                    let repeated = key
-                        .clone()
-                        .with_repeat_count(1)
-                        .with_kind(KeyEventKind::Repeat);
-                    if let Some(target) = self.route_key_press(&repeated, outcome) {
-                        self.push_pane_key(target, repeated, outcome);
-                    }
-                }
-            }
-            crate::input::RepeatPlan::Ignore => {}
-        }
     }
 
     fn binding_available(&self, binding: &keybindings::KeybindAction) -> bool {
@@ -649,13 +565,12 @@ impl ClientShellState {
     /// also match.
     fn take_release_lease(
         &mut self,
-        lease_key: &crate::input::InputLeaseKey<u8>,
         key: &crate::input::TerminalKey,
     ) -> Option<crate::input::InputLease<ClientInputContext, String>> {
-        if let Some(lease) = self.input_leases.remove(lease_key) {
+        if let Some(lease) = self.input_leases.remove(key.identity()) {
             return Some(lease);
         }
-        let KeyCode::Char(c) = key.layout_key().map_or(key.code, KeyCode::Char) else {
+        let KeyCode::Char(c) = key.identity() else {
             return None;
         };
         fn single(mut chars: impl Iterator<Item = char>) -> Option<char> {
@@ -674,19 +589,13 @@ impl ClientShellState {
             .and_then(char::from_u32)
             .into_iter()
             .chain(other_case)
-            .find_map(|candidate| {
-                self.input_leases.remove(&crate::input::InputLeaseKey::new(
-                    LOCAL_INPUT_SOURCE,
-                    &crate::input::TerminalKey::new(KeyCode::Char(candidate), key.modifiers),
-                ))
-            })
+            .find_map(|candidate| self.input_leases.remove(KeyCode::Char(candidate)))
             // Shifted punctuation ("?") released after Shift: the report names
             // only the unshifted key ("/"), which depends on the layout.
-            .or_else(|| self.input_leases.remove_sole_text_press(LOCAL_INPUT_SOURCE))
+            .or_else(|| self.input_leases.remove_sole_text_press())
     }
 
     fn push_pane_key(
-        &self,
         pane_id: String,
         key: crate::input::TerminalKey,
         outcome: &mut ClientShellInput,

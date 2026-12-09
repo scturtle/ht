@@ -14,7 +14,7 @@ use crate::ghostty::{KittyImageFormat, KittyImagePlacement, KittyPlacementRender
 use crate::layout::PaneId;
 use crate::protocol::{
     SurfaceGraphicsAsset, SurfaceGraphicsAssetKey, SurfaceGraphicsFormat, SurfaceGraphicsPlacement,
-    SurfaceGraphicsScene, SurfaceGraphicsSource, SurfaceGraphicsTarget,
+    SurfaceGraphicsScene, SurfaceGraphicsSource,
 };
 
 pub(crate) const MAX_SURFACE_GRAPHICS_PLACEMENTS: usize = 4_096;
@@ -47,13 +47,6 @@ impl DeliveryCache {
     pub(crate) fn has_pending(&self) -> bool {
         self.pending
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Visibility {
-    Main,
-    #[cfg(test)]
-    Hidden,
 }
 
 #[derive(Debug, Default)]
@@ -186,18 +179,15 @@ impl GridPiece {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub(crate) struct ClientState {
     scope: String,
     scene: SurfaceGraphicsScene,
     display_scene: SurfaceGraphicsScene,
-    native_image_ids: HashMap<SurfaceGraphicsAssetKey, u32>,
     assets: HashMap<SurfaceGraphicsAssetKey, Arc<[u8]>>,
     host: HostGraphicsCache,
-    trusted_direct: HashMap<SurfaceGraphicsAssetKey, u32>,
     reset_pending: bool,
     stale_images: Vec<u32>,
-    forced_delete_images: Vec<u32>,
 }
 
 /// One pane the surface draws, with everything the original collector read from
@@ -244,17 +234,13 @@ pub(crate) fn collect_scene_with_limit(
             SourceFiles::default(),
         );
     }
-    let mut targets = HashMap::new();
+    let mut public_ids = HashMap::new();
     let mut public_panes = HashMap::new();
     // The original mapped every pane of the workspace, not only the ones the
     // composed surface draws: offscreen retention needs the hidden ones too.
     for pane in surface.iter().chain(retained) {
-        public_panes.insert(pane.public_id.clone(), pane.id);
-        targets
-            .entry(pane.id)
-            .or_insert_with(|| SurfaceGraphicsTarget::Pane {
-                pane_id: pane.public_id.clone(),
-            });
+        public_panes.insert(pane.public_id.as_str(), pane.id);
+        public_ids.entry(pane.id).or_insert(pane.public_id.as_str());
     }
 
     // Reconstruct the small source-signature index expected by the collector.
@@ -263,23 +249,14 @@ pub(crate) fn collect_scene_with_limit(
     let mut delivered_terminal_images = HashMap::new();
     for key in &delivered.assets {
         let signature = image_signature_from_asset(key);
-        match &key.source {
-            SurfaceGraphicsSource::Terminal {
-                target: SurfaceGraphicsTarget::Pane { pane_id },
-                image_id,
-            } => {
-                if let Some(pane_id) = public_panes.get(pane_id) {
-                    delivered_terminal_images.insert(
-                        HostSourceKey::Terminal {
-                            pane_id: *pane_id,
-                            image_id: *image_id,
-                        },
-                        signature,
-                    );
-                }
-            }
-            // Frozen for old-server compatibility; current servers no longer collect layers.
-            SurfaceGraphicsSource::PaneLayer { .. } => {}
+        if let Some(pane_id) = public_panes.get(key.source.pane_id.as_str()) {
+            delivered_terminal_images.insert(
+                HostSourceKey::Terminal {
+                    pane_id: *pane_id,
+                    image_id: key.source.image_id,
+                },
+                signature,
+            );
         }
     }
     let host_placements = super::collect_visible_placements(
@@ -297,18 +274,18 @@ pub(crate) fn collect_scene_with_limit(
         if placements.len() == placement_limit.min(MAX_SURFACE_GRAPHICS_PLACEMENTS) {
             break;
         }
-        let Some(target) = targets.get(&placement.pane_id).cloned() else {
+        let HostSourceKey::Terminal { image_id, .. } = &placement.source_key else {
             continue;
-        };
-        let source = match &placement.source_key {
-            HostSourceKey::Terminal { image_id, .. } => SurfaceGraphicsSource::Terminal {
-                target,
-                image_id: *image_id,
-            },
-            HostSourceKey::ClientSurface { .. } => continue,
         };
         let Some((clipped, _)) = clipped_placement(&placement) else {
             continue;
+        };
+        let Some(&pane_id) = public_ids.get(&placement.pane_id) else {
+            continue;
+        };
+        let source = SurfaceGraphicsSource {
+            pane_id: pane_id.to_owned(),
+            image_id: *image_id,
         };
         let asset = asset_key(source, &placement.placement);
         if !delivered.assets.contains(&asset) {
@@ -406,19 +383,10 @@ pub(crate) fn collect_scene_with_limit(
 /// bounded and ordered from most to least recently visible.
 fn offscreen_assets(
     retained: &[ScenePane<'_>],
-    public_panes: &HashMap<String, PaneId>,
+    public_panes: &HashMap<&str, PaneId>,
     delivered: &DeliveryCache,
     visible: &HashSet<SurfaceGraphicsAssetKey>,
 ) -> Vec<SurfaceGraphicsAssetKey> {
-    fn pane_image(key: &SurfaceGraphicsAssetKey) -> Option<(&str, u32)> {
-        match &key.source {
-            SurfaceGraphicsSource::Terminal {
-                target: SurfaceGraphicsTarget::Pane { pane_id },
-                image_id,
-            } => Some((pane_id.as_str(), *image_id)),
-            _ => None,
-        }
-    }
     let mut newly_hidden = delivered
         .assets
         .iter()
@@ -427,7 +395,7 @@ fn offscreen_assets(
     if newly_hidden.is_empty() && delivered.offscreen.is_empty() {
         return Vec::new();
     }
-    newly_hidden.sort_by_key(|key| pane_image(key));
+    newly_hidden.sort_by_key(|key| (key.source.pane_id.as_str(), key.source.image_id));
     let visible_sources = visible
         .iter()
         .map(|key| &key.source)
@@ -440,8 +408,7 @@ fn offscreen_assets(
             !visible_sources.contains(&key.source) && key.data_len <= MAX_OFFSCREEN_IMAGE_BYTES
         })
         .filter_map(|key| {
-            let (public_id, _) = pane_image(key)?;
-            let pane_id = *public_panes.get(public_id)?;
+            let pane_id = *public_panes.get(key.source.pane_id.as_str())?;
             candidates_by_pane.entry(pane_id).or_default().push(key);
             Some(key)
         })
@@ -454,7 +421,7 @@ fn offscreen_assets(
         };
         let image_ids = keys
             .iter()
-            .filter_map(|key| pane_image(key).map(|(_, image_id)| image_id))
+            .map(|key| key.source.image_id)
             .collect::<Vec<_>>();
         for (key, fingerprint) in keys
             .into_iter()
@@ -505,19 +472,7 @@ impl ClientState {
     }
 
     fn image_id(&self, key: &SurfaceGraphicsAssetKey) -> u32 {
-        if matches!(key.source, SurfaceGraphicsSource::Terminal { .. }) {
-            return self
-                .native_image_ids
-                .get(key)
-                .copied()
-                .unwrap_or_else(|| native_host_image_id(&self.scope, key));
-        }
-        host_image_id(&self.scope, key)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn scope(&self) -> &str {
-        &self.scope
+        native_host_image_id(&self.scope, key)
     }
 
     pub(crate) fn set_scope(&mut self, scope: &str) {
@@ -527,113 +482,21 @@ impl ClientState {
         self.scope = scope.to_owned();
         self.scene = SurfaceGraphicsScene::default();
         self.display_scene = SurfaceGraphicsScene::default();
-        self.native_image_ids.clear();
         self.assets.clear();
-        self.trusted_direct.clear();
         self.stale_images.clear();
-        self.forced_delete_images.clear();
         self.reset_pending = true;
     }
 
-    #[cfg(test)]
-    fn accepts_direct_asset(&self, key: &SurfaceGraphicsAssetKey, image_id: u32) -> bool {
-        if matches!(key.source, SurfaceGraphicsSource::Terminal { .. }) {
-            return !self.stale_images.contains(&image_id)
-                && !self.forced_delete_images.contains(&image_id)
-                && (image_id == native_host_image_id(&self.scope, key)
-                    || image_id == (native_host_image_id(&self.scope, key) ^ NATIVE_SLOT_BIT))
-                && !self
-                    .display_scene
-                    .placements
-                    .iter()
-                    .map(|p| &p.asset)
-                    .chain(self.display_scene.retained_assets.iter())
-                    .any(|visible| {
-                        self.image_id(visible) == image_id
-                            && self.host.images.get(&image_id)
-                                == Some(&image_signature_from_asset(visible))
-                    })
-                && (self
-                    .scene
-                    .placements
-                    .iter()
-                    .any(|placement| &placement.asset == key)
-                    || self.scene.retained_assets.contains(key));
-        }
-        image_id == host_image_id(&self.scope, key)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn trust_direct_asset(
-        &mut self,
-        key: &SurfaceGraphicsAssetKey,
-        image_id: u32,
-    ) -> bool {
-        if !self.accepts_direct_asset(key, image_id) {
-            return false;
-        }
-        if matches!(key.source, SurfaceGraphicsSource::Terminal { .. }) {
-            self.native_image_ids.insert(key.clone(), image_id);
-        }
-        self.host
-            .images
-            .insert(image_id, image_signature_from_asset(key));
-        self.refresh_display_scene();
-        if self
-            .scene
-            .placements
-            .iter()
-            .all(|placement| &placement.asset != key)
-            && !self.scene.retained_assets.contains(key)
-        {
-            self.trusted_direct.insert(key.clone(), image_id);
-        }
-        true
-    }
-
-    #[cfg(test)]
-    pub(crate) fn retire_direct_image(&mut self, image_id: u32) {
-        self.trusted_direct
-            .retain(|_, trusted| *trusted != image_id);
-        self.forced_delete_images.push(image_id);
-    }
-
     pub(crate) fn take_pending_cleanup(&mut self) -> Vec<u8> {
-        let mut bytes = if self.reset_pending {
-            self.reset_pending = false;
+        if std::mem::take(&mut self.reset_pending) {
             self.stale_images.clear();
             self.host.clear_bytes()
         } else {
             Vec::new()
-        };
-        self.forced_delete_images.sort_unstable();
-        self.forced_delete_images.dedup();
-        for image_id in self.forced_delete_images.drain(..) {
-            self.host.images.remove(&image_id);
-            self.host.placements.retain(|(id, _), _| *id != image_id);
-            self.host.sources.retain(|_, id| *id != image_id);
-            self.host
-                .replayed_placements
-                .retain(|(id, _)| *id != image_id);
-            super::encode_delete_image(&mut bytes, image_id);
         }
-        bytes
     }
 
     pub(crate) fn set_scene(&mut self, mut scene: SurfaceGraphicsScene) {
-        let desired = scene
-            .placements
-            .iter()
-            .map(|placement| placement.asset.clone())
-            .chain(scene.retained_assets.iter().cloned())
-            .collect::<HashSet<_>>();
-        let unclaimed = self
-            .trusted_direct
-            .iter()
-            .filter_map(|(key, image_id)| (!desired.contains(key)).then_some(*image_id))
-            .collect::<Vec<_>>();
-        self.stale_images.extend(unclaimed);
-        self.trusted_direct.clear();
         let placed = scene
             .placements
             .iter()
@@ -668,14 +531,13 @@ impl ClientState {
             .collect::<HashMap<_, _>>();
         for placement in &mut next.placements {
             let key = &placement.asset;
-            if !matches!(key.source, SurfaceGraphicsSource::Terminal { .. })
-                || self.assets.contains_key(key)
+            if self.assets.contains_key(key)
                 || self.host.images.get(&self.image_id(key))
                     == Some(&image_signature_from_asset(key))
             {
                 continue;
             }
-            // A metadata-only replacement is not visible until its upload is ACKed.
+            // A metadata-only replacement is not visible until its pixels arrive.
             // Reuse only an identical placement, never stale resize/scroll geometry.
             if let Some(previous) = previous_placements
                 .get(&(
@@ -700,8 +562,7 @@ impl ClientState {
             }
         }
         for key in &mut next.retained_assets {
-            if matches!(key.source, SurfaceGraphicsSource::Terminal { .. })
-                && !self.assets.contains_key(key)
+            if !self.assets.contains_key(key)
                 && self.host.images.get(&self.image_id(key))
                     != Some(&image_signature_from_asset(key))
             {
@@ -735,13 +596,11 @@ impl ClientState {
             .chain(desired.iter().copied())
             .collect::<HashSet<_>>();
         self.assets.retain(|key, _| owned.contains(key));
-        self.native_image_ids.retain(|key, _| owned.contains(key));
         self.display_scene = next;
     }
 
     pub(crate) fn encode_output(
         &mut self,
-        visibility: Visibility,
         main_origin: (u16, u16),
         cell_size: HostCellSize,
         occlusion: &Occlusion,
@@ -768,10 +627,7 @@ impl ClientState {
             .display_scene
             .placements
             .iter()
-            .filter_map(|placement| {
-                client_placement_origin(placement, visibility, main_origin)
-                    .map(|origin| (placement, origin))
-            })
+            .map(|p| (p, main_origin))
             .collect::<Vec<_>>();
         let pieces = occlusion.frame_pieces(&visible);
         let this = &*self;
@@ -801,41 +657,12 @@ impl ClientState {
     }
 }
 
-#[cfg(test)]
-pub(crate) const NATIVE_SLOT_BIT: u32 = 1 << 29;
-
-pub(crate) fn native_host_image_id(scope: &str, key: &SurfaceGraphicsAssetKey) -> u32 {
+fn native_host_image_id(scope: &str, key: &SurfaceGraphicsAssetKey) -> u32 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     scope.hash(&mut hasher);
     key.source.hash(&mut hasher);
     // Keep native IDs separate from the direct API namespace.
     0x4000_0000 | (hasher.finish() as u32 & 0x1fff_ffff)
-}
-
-pub(crate) fn host_image_id(scope: &str, key: &SurfaceGraphicsAssetKey) -> u32 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    scope.hash(&mut hasher);
-    key.hash(&mut hasher);
-    10_000 + ((hasher.finish() as u32) % 900_000)
-}
-
-fn client_placement_origin(
-    placement: &SurfaceGraphicsPlacement,
-    visibility: Visibility,
-    main_origin: (u16, u16),
-) -> Option<(u16, u16)> {
-    match (&placement.asset.source, visibility) {
-        (
-            SurfaceGraphicsSource::Terminal {
-                target: SurfaceGraphicsTarget::Pane { .. },
-                ..
-            },
-            Visibility::Main,
-        )
-        | (SurfaceGraphicsSource::PaneLayer { .. }, Visibility::Main) => Some(main_origin),
-        #[cfg(test)]
-        (_, Visibility::Hidden) => None,
-    }
 }
 
 fn client_host_piece(
@@ -889,13 +716,12 @@ fn client_host_piece(
     signature.hash(&mut hasher);
     let raw = hasher.finish();
     let pane_id = PaneId::from_raw((raw as u32).max(1));
-    let host_image_id = host_image_id(scope, &placement.asset);
     let cols = piece.cols.min(u32::from(u16::MAX)) as u16;
     let rows = piece.rows.min(u32::from(u16::MAX)) as u16;
     HostPlacement {
         raw_data: None,
         pane_id,
-        host_image_id: Some(host_image_id),
+        host_image_id: None,
         area: Rect::new(
             origin
                 .0

@@ -4,6 +4,14 @@ A personal Linux-only fork of Herdr where **`herdr-core` is the only runtime**.
 There is no private Herdr server, no federation, no release channel, and no
 upstream merge path. This file describes what still matters when changing code.
 
+## Supported environment
+
+Build and run this fork on Linux only. kitty is the only supported outer
+terminal for `ht`; do not add compatibility paths for other hosts. The client
+requests all keys with associated text from kitty. This is a host policy, not
+a pane policy: encode input for each pane's negotiated mode, including plain
+shell input when the application requests no keyboard enhancements.
+
 ## Runtime shape
 
 - Core owns PTYs, screens and the shared session document. The client owns

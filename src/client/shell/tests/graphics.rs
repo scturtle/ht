@@ -1,18 +1,18 @@
 use super::*;
 use crate::protocol::{
     SurfaceGraphicsAsset, SurfaceGraphicsAssetKey, SurfaceGraphicsFormat, SurfaceGraphicsPlacement,
-    SurfaceGraphicsSource, SurfaceGraphicsTarget,
+    SurfaceGraphicsSource,
 };
 
 fn image(
-    target: SurfaceGraphicsTarget,
+    pane_id: &str,
     x: u16,
     y: u16,
     id: u32,
 ) -> (SurfaceGraphicsAsset, SurfaceGraphicsPlacement) {
     let key = SurfaceGraphicsAssetKey {
-        source: SurfaceGraphicsSource::Terminal {
-            target,
+        source: SurfaceGraphicsSource {
+            pane_id: pane_id.to_owned(),
             image_id: id,
         },
         image_width: 1,
@@ -52,9 +52,7 @@ fn add_main_image(
     id: u32,
 ) {
     let (asset, placement) = image(
-        SurfaceGraphicsTarget::Pane {
-            pane_id: "pane_1".into(),
-        },
+        "pane_1",
         point.0 - layout.pane_surface.x,
         point.1 - layout.pane_surface.y,
         id,
@@ -64,48 +62,25 @@ fn add_main_image(
 }
 
 #[test]
-fn failed_direct_ack_composition_restores_graphics_for_inline_retry() {
-    use crate::kitty_graphics::surface::host_image_id;
-
+fn unpaired_snapshot_preserves_pixels_for_next_coherent_frame() {
     let mut state = state_with_snapshot(snapshot());
     let mut pane = surface();
-    let (mut asset, mut placement) = image(
-        SurfaceGraphicsTarget::Pane {
-            pane_id: "pane_1".into(),
-        },
-        0,
-        0,
-        71,
-    );
-    asset.key.source = SurfaceGraphicsSource::PaneLayer {
-        pane_id: "pane_1".into(),
-        layer_id: "direct-rollback".into(),
-    };
-    placement.asset = asset.key.clone();
-    let key = asset.key.clone();
+    let (asset, placement) = image("pane_1", 0, 0, 71);
     pane.graphics.assets.push(asset);
     pane.graphics.placements.push(placement.clone());
     state.set_pane_surface(pane);
 
-    // The ACK arrives between a snapshot and its matching surface.
     let mut next = snapshot();
     next.revision += 1;
     let revision = next.revision;
     state.set_snapshot(Box::new(next));
-    let image_id = host_image_id(state.graphics_scope(), &key);
-    let graphics_before = format!("{:?}", state.graphics);
-    let checkpoint = state.direct_graphics_checkpoint();
-    assert!(state.trust_direct_graphics_asset(&key, image_id));
     assert!(state.compose(106, 20).is_none());
-    state.restore_direct_graphics_checkpoint(checkpoint);
-    assert_eq!(format!("{:?}", state.graphics), graphics_before);
 
-    // Once pairing is available, fallback still owns the asset and uploads it normally.
     let mut retained = surface();
     retained.projection_revision = revision;
     retained.graphics.placements.push(placement);
     state.set_pane_surface(retained);
-    let retry = state.compose(106, 20).expect("fallback frame");
+    let retry = state.compose(106, 20).expect("paired frame");
     assert!(String::from_utf8_lossy(&retry.graphics.into_inline_bytes()).contains("a=t"));
 }
 

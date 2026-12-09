@@ -219,7 +219,6 @@ fn plain_and_ime_text_fill_every_field_on_a_report_all_host() {
     for field in 0..5 {
         let mut state = shell(field);
         state.set_host_reports_key_releases(true);
-        state.set_host_reports_all_keys(true);
         *editor(&mut state) = TextEditor::default();
         let result = state.handle_input_bytes("x\u{4f60}\u{597d}".as_bytes());
         assert!(result.requests.is_empty(), "field {field}");

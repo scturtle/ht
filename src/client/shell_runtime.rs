@@ -56,19 +56,6 @@ pub(super) fn client_shell_resize_message(
         surface_size: shell.surface_size(cols, rows),
     }
 }
-pub(super) fn sync_client_shell_keyboard_report_all(
-    state: &mut ClientState,
-) -> Result<(), ClientError> {
-    let desired =
-        state.pane_keyboard_report_all || state.shell.host_keyboard_report_all_requested();
-    if desired != state.keyboard_report_all_active {
-        host_terminal::set_host_kitty_keyboard_report_all(&mut io::stdout(), desired)
-            .map_err(ClientError::ConnectionFailed)?;
-        state.keyboard_report_all_active = desired;
-        state.shell.set_host_reports_all_keys(desired);
-    }
-    Ok(())
-}
 pub(super) fn install_client_shell_snapshot(
     state: &mut ClientState,
     snapshot: Box<crate::protocol::ClientShellSnapshot>,
@@ -107,7 +94,6 @@ pub(super) fn finish_client_shell_input(
     if outcome.refresh_host_colors {
         query_host_terminal_theme(&state.host_color_replies_expected);
     }
-    sync_client_shell_keyboard_report_all(state)?;
     let dispatch_repaint = dispatch_client_shell_actions(
         outcome.actions,
         commands,

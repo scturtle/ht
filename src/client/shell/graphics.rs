@@ -1,36 +1,6 @@
 use super::*;
 
-#[cfg(test)]
-pub(crate) struct ClientGraphicsCheckpoint(crate::kitty_graphics::surface::ClientState);
-
 impl ClientShellState {
-    #[cfg(test)]
-    pub(crate) fn graphics_scope(&self) -> &str {
-        self.graphics.scope()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn direct_graphics_checkpoint(&self) -> ClientGraphicsCheckpoint {
-        ClientGraphicsCheckpoint(self.graphics.clone())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn restore_direct_graphics_checkpoint(
-        &mut self,
-        checkpoint: ClientGraphicsCheckpoint,
-    ) {
-        self.graphics = checkpoint.0;
-    }
-
-    #[cfg(test)]
-    pub(crate) fn trust_direct_graphics_asset(
-        &mut self,
-        key: &crate::protocol::SurfaceGraphicsAssetKey,
-        image_id: u32,
-    ) -> bool {
-        self.graphics.trust_direct_asset(key, image_id)
-    }
-
     pub(crate) fn take_pending_graphics_cleanup(&mut self) -> Vec<u8> {
         self.graphics.take_pending_cleanup()
     }
@@ -48,7 +18,6 @@ impl ClientShellState {
         occlusion: &crate::kitty_graphics::surface::Occlusion,
     ) -> crate::kitty_graphics::GraphicsOutput {
         self.graphics.encode_output(
-            crate::kitty_graphics::surface::Visibility::Main,
             (layout.pane_surface.x, layout.pane_surface.y),
             self.graphics_cell_size,
             occlusion,

@@ -89,10 +89,8 @@ fn client_shell_graphics_follow_final_shell_origin_and_local_overlay_visibility(
     state.config.tab_bar_position = TabBarPositionConfig::Top;
     let mut pane_surface = surface();
     let key = crate::protocol::SurfaceGraphicsAssetKey {
-        source: crate::protocol::SurfaceGraphicsSource::Terminal {
-            target: crate::protocol::SurfaceGraphicsTarget::Pane {
-                pane_id: "pane_1".into(),
-            },
+        source: crate::protocol::SurfaceGraphicsSource {
+            pane_id: "pane_1".into(),
             image_id: 1,
         },
         image_width: 1,
@@ -187,12 +185,12 @@ fn text_press_release_survives_shift_released_first_and_never_becomes_a_repeat()
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
 
-    // Shift+A arrives as text; Shift is let go before A, so the release names
-    // plain `a` with no shifted alternate.
-    let press = state.handle_input_bytes(b"A");
+    // Kitty reports Shift+A with associated text. After Shift is let go,
+    // the release names plain `a` with no shifted alternate.
+    let press = state.handle_input_bytes(b"\x1b[97:65;2;65u");
     assert_eq!(
         pane_key_events(&press),
-        [(ClientKeyCode::Char('A'), ClientKeyKind::Press)]
+        [(ClientKeyCode::Char('a'), ClientKeyKind::Press)]
     );
     let release = state.handle_input_bytes(b"\x1b[97;1:3u");
     assert_eq!(
@@ -202,50 +200,12 @@ fn text_press_release_survives_shift_released_first_and_never_becomes_a_repeat()
 
     // A text press whose release never arrived must not turn the next press
     // into a repeat routed to the old target.
-    let _ = state.handle_input_bytes(b"%");
-    let again = state.handle_input_bytes(b"%");
+    let _ = state.handle_input_bytes(b"\x1b[53:37;2;37u");
+    let again = state.handle_input_bytes(b"\x1b[53:37;2;37u");
     assert_eq!(
         pane_key_events(&again),
-        [(ClientKeyCode::Char('%'), ClientKeyKind::Press)]
+        [(ClientKeyCode::Char('5'), ClientKeyKind::Press)]
     );
-}
-
-#[test]
-fn raw_backspace_follows_the_host_tty_erase_character() {
-    use crate::protocol::{ClientKeyCode, ClientKeyKind};
-
-    // #3244: MobaXterm sends 0x08 for Backspace and its tty says erase is ^H.
-    for (erase, plain, alt) in [
-        (
-            Some(0x08),
-            ClientKeyCode::Backspace,
-            ClientKeyCode::Backspace,
-        ),
-        (
-            Some(0x7f),
-            ClientKeyCode::Char('h'),
-            ClientKeyCode::Char('h'),
-        ),
-        (None, ClientKeyCode::Char('h'), ClientKeyCode::Char('h')),
-    ] {
-        let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
-        state.set_host_erase_byte(erase);
-        state.set_snapshot(Box::new(snapshot()));
-        state.set_pane_surface(surface());
-
-        let press = state.handle_input_bytes(b"\x08");
-        assert_eq!(
-            pane_key_events(&press),
-            [(plain.clone(), ClientKeyKind::Press)],
-            "erase {erase:?}"
-        );
-        let alt_press = state.handle_input_bytes(b"\x1b\x08");
-        assert_eq!(
-            pane_key_events(&alt_press),
-            [(alt, ClientKeyKind::Press)],
-            "alt, erase {erase:?}"
-        );
-    }
 }
 
 #[test]
@@ -257,9 +217,8 @@ fn shifted_punctuation_release_after_shift_reaches_the_pane() {
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
 
-    // "?" arrives as text; with Shift let go first the release names only the
-    // unshifted key, which no layout-free rule can relate to "?".
-    let _ = state.handle_input_bytes(b"?");
+    // The report for `?` identifies `/` even if Shift goes up first.
+    let _ = state.handle_input_bytes(b"\x1b[47:63;2;63u");
     let release = state.handle_input_bytes(b"\x1b[47;1:3u");
     assert_eq!(
         pane_key_events(&release),
@@ -269,11 +228,11 @@ fn shifted_punctuation_release_after_shift_reaches_the_pane() {
     let blur = state.handle_input_bytes(b"\x1b[O");
     assert!(pane_key_events(&blur).is_empty());
 
-    // With two text keys held the release is ambiguous and nothing is taken.
-    let _ = state.handle_input_bytes(b"?");
-    let _ = state.handle_input_bytes(b"!");
-    let ambiguous = state.handle_input_bytes(b"\x1b[47;1:3u");
-    assert!(pane_key_events(&ambiguous).is_empty());
+    // Committed punctuation is not held. A stray release has no target.
+    let commits = state.handle_input_bytes(b"?!");
+    assert_eq!(pane_text_commits(&commits).concat(), "?!");
+    let stray = state.handle_input_bytes(b"\x1b[47;1:3u");
+    assert!(pane_key_events(&stray).is_empty());
 }
 
 #[test]
@@ -355,7 +314,7 @@ fn unmatched_release_never_takes_a_held_key_while_herdr_owns_another_press() {
     state.set_pane_surface(surface());
 
     // Hold `x` in the pane, then press the prefix: Herdr owns that press.
-    let _ = state.handle_input_bytes(b"x");
+    let _ = state.handle_input_bytes(b"\x1b[120;;120u");
     let _ = state.handle_input_bytes(b"\x1b[97;5u");
     assert_eq!(state.mode, ClientShellMode::Prefix);
     // A release the leases cannot name must not be charged to the held `x`.
@@ -366,49 +325,6 @@ fn unmatched_release_never_takes_a_held_key_while_herdr_owns_another_press() {
         pane_key_events(&release),
         [(ClientKeyCode::Char('x'), ClientKeyKind::Release)]
     );
-}
-
-#[test]
-fn physical_release_uses_the_leased_press_code_with_current_modifiers() {
-    let mut state = state_with_snapshot(snapshot());
-    state.set_pane_surface(surface());
-    let press = crate::input::TerminalKey::new(KeyCode::Char('x'), KeyModifiers::empty())
-        .with_windows_record(crate::input::WindowsKeyRecord {
-            key_down: true,
-            repeat_count: 1,
-            virtual_key_code: 0x58,
-            virtual_scan_code: 0x2d,
-            unicode: 0,
-            control_key_state: 0,
-        });
-    state.handle_raw_events(vec![RawInputEvent::Key(press)]);
-    let release = crate::input::TerminalKey::new(KeyCode::Char('z'), KeyModifiers::SHIFT)
-        .with_kind(crossterm::event::KeyEventKind::Release)
-        .with_windows_record(crate::input::WindowsKeyRecord {
-            key_down: false,
-            repeat_count: 1,
-            virtual_key_code: 0x5a,
-            virtual_scan_code: 0x2d,
-            unicode: 0,
-            control_key_state: 0x0010,
-        });
-
-    let outcome = state.handle_raw_events(vec![RawInputEvent::Key(release)]);
-
-    assert!(matches!(
-        &outcome.requests[..],
-        [CoreCommand::PaneInput { events, .. }]
-            if matches!(
-                &events[..],
-                [ClientPaneInputEvent::Key {
-                    code: crate::protocol::ClientKeyCode::Char('x'),
-                    modifiers,
-                    kind: crate::protocol::ClientKeyKind::Release,
-                    physical_key_id: Some(0x2d),
-                    ..
-                }] if *modifiers == KeyModifiers::SHIFT.bits()
-            )
-    ));
 }
 
 #[test]
@@ -809,13 +725,12 @@ fn pane_text_commits(outcome: &ClientShellInput) -> Vec<String> {
         .collect()
 }
 
-/// A Kitty host that Herdr switched to report-all for prefix or navigate
-/// mode. Plain text can still arrive: Tern ignores report-all, IMEs commit
+/// A Kitty host with report-all enabled. Plain text can still arrive:
+/// Tern ignores report-all, IMEs commit
 /// text, and Ghostty `text:` binds type their bytes (#5255).
 fn report_all_kitty_host_state(snapshot: crate::protocol::ClientShellSnapshot) -> ClientShellState {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     state.set_host_reports_key_releases(true);
-    state.set_host_reports_all_keys(true);
     state.set_snapshot(Box::new(snapshot));
     state.set_pane_surface(surface());
     state

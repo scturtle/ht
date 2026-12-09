@@ -16,7 +16,8 @@ pub(super) use geometry::{
 };
 pub(super) use modes::{
     clear_host_mouse_reporting, effective_mouse_capture, effective_sgr_pixel_mouse,
-    set_host_kitty_keyboard_report_all, set_mouse_capture,
+    set_mouse_capture,
 };
+pub(super) use probe::HostTerminalProbe;
 pub(super) use setup::{setup_terminal, TerminalGuard};
 pub(super) use theme::query_host_terminal_theme;

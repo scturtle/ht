@@ -36,7 +36,6 @@ pub(crate) use tests::test_encode_key_for_app;
 use super::cursor::DecscusrTracker;
 use super::{
     input::configure_key_encoder,
-    kitty_keyboard::KittyKeyboardTracker,
     osc::{AgentOscStateTracker, DefaultColorEventTracker, OscDebugTracker},
     xtgettcap::C1XtgettcapQueryTracker,
 };
@@ -92,7 +91,6 @@ pub(crate) struct GhosttyPaneCore {
     pub terminal: crate::ghostty::Terminal,
     synchronized_output_epoch: u64,
     pub render_state: crate::ghostty::RenderState,
-    pub kitty_keyboard: KittyKeyboardTracker,
     theme: ThemeState,
     pub default_color_event_tracker: DefaultColorEventTracker,
     c1_xtgettcap_tracker: C1XtgettcapQueryTracker,
@@ -208,13 +206,6 @@ impl PaneTerminal {
         self.ghostty.apply_host_terminal_theme(theme);
     }
 
-    pub fn keyboard_protocol(
-        &self,
-        fallback: crate::input::KeyboardProtocol,
-    ) -> crate::input::KeyboardProtocol {
-        self.ghostty.keyboard_protocol().unwrap_or(fallback)
-    }
-
     pub fn encode_terminal_key(&self, key: crate::input::TerminalKey) -> Vec<u8> {
         self.ghostty.encode_terminal_key(key)
     }
@@ -286,7 +277,6 @@ impl GhosttyPaneTerminal {
                 terminal,
                 synchronized_output_epoch: 0,
                 render_state,
-                kitty_keyboard: KittyKeyboardTracker::default(),
                 theme: ThemeState {
                     initial_foreground: initial_default_foreground,
                     initial_background: initial_default_background,

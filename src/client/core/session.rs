@@ -551,13 +551,6 @@ impl Session {
                 .focused()
                 .and_then(|id| self.views.get(&id))
                 .filter(|view| !view.closed);
-            out.push(CoreEvent::KeyboardReportAll {
-                enabled: view.is_some_and(|view| {
-                    view.terminal
-                        .keyboard_protocol(crate::input::KeyboardProtocol::Legacy)
-                        .reports_all_keys()
-                }),
-            });
             out.push(CoreEvent::MouseCapture {
                 enabled: view.is_some_and(|view| view.terminal.mouse_reporting_enabled()),
                 sgr_pixels: view.is_some_and(|view| view.terminal.sgr_pixel_mouse_enabled()),

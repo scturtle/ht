@@ -33,7 +33,6 @@ impl GhosttyPaneTerminal {
         }
         let terminal_title_changed = core.agent_osc_state.observe(bytes);
 
-        core.kitty_keyboard.observe(bytes);
         let mut terminal_responses = Vec::new();
         core.default_color_event_tracker.observe(bytes);
         core.c1_xtgettcap_tracker.observe(bytes);

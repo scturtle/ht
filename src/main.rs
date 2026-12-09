@@ -15,8 +15,6 @@ mod input;
 mod kitty_graphics;
 mod layout;
 mod logging;
-#[cfg(test)]
-mod noninteractive_process;
 mod pane;
 mod platform;
 // Shared semantic messages and presentation data, not a legacy socket codec.

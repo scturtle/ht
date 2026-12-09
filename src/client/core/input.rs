@@ -63,88 +63,104 @@ pub(in crate::client) fn encode(view: &View, events: &[ClientPaneInputEvent]) ->
     let terminal = &view.terminal;
     let mut output = Vec::new();
     for event in events {
-        if let ClientPaneInputEvent::Mouse {
-            kind,
-            position,
-            geometry,
-            modifiers,
-            lines,
-        } = event
-        {
-            let kind = kind.to_crossterm();
-            let modifiers = KeyModifiers::from_bits_truncate(*modifiers);
-            let position = match *position {
-                ClientMousePosition::Cell { column, row } => {
-                    crate::input::mouse::Position::Cell { column, row }
-                }
-                ClientMousePosition::Pixels { x, y, column, row } => {
-                    let exact = terminal.sgr_pixel_mouse_enabled()
-                        && geometry.is_some_and(|g| {
-                            (g.cols, g.rows) == (view.size.0, view.size.1)
-                                && (g.width_px, g.height_px)
-                                    == (
-                                        u32::from(view.size.0) * view.size.2,
-                                        u32::from(view.size.1) * view.size.3,
-                                    )
-                                && x > 0
-                                && y > 0
-                                && x <= g.width_px
-                                && y <= g.height_px
-                        });
-                    if exact {
-                        crate::input::mouse::Position::Pixels { x, y }
-                    } else {
+        match event {
+            ClientPaneInputEvent::Mouse {
+                kind,
+                position,
+                geometry,
+                modifiers,
+                lines,
+            } => {
+                let kind = kind.to_crossterm();
+                let modifiers = KeyModifiers::from_bits_truncate(*modifiers);
+                let position = match *position {
+                    ClientMousePosition::Cell { column, row } => {
                         crate::input::mouse::Position::Cell { column, row }
                     }
-                }
-            };
-            if matches!(kind, MouseEventKind::ScrollUp | MouseEventKind::ScrollDown) {
-                match terminal.wheel_routing() {
-                    Some(crate::pane::WheelRouting::MouseReport) => {
-                        terminal.scroll_reset();
-                        if let Some(bytes) = terminal.encode_mouse_wheel(kind, position, modifiers)
-                        {
-                            output.extend(bytes);
+                    ClientMousePosition::Pixels { x, y, column, row } => {
+                        let exact = terminal.sgr_pixel_mouse_enabled()
+                            && geometry.is_some_and(|g| {
+                                (g.cols, g.rows) == (view.size.0, view.size.1)
+                                    && (g.width_px, g.height_px)
+                                        == (
+                                            u32::from(view.size.0) * view.size.2,
+                                            u32::from(view.size.1) * view.size.3,
+                                        )
+                                    && x > 0
+                                    && y > 0
+                                    && x <= g.width_px
+                                    && y <= g.height_px
+                            });
+                        if exact {
+                            crate::input::mouse::Position::Pixels { x, y }
+                        } else {
+                            crate::input::mouse::Position::Cell { column, row }
                         }
                     }
-                    Some(crate::pane::WheelRouting::AlternateScroll) => {
-                        terminal.scroll_reset();
-                        let key = if kind == MouseEventKind::ScrollUp {
-                            KeyCode::Up
-                        } else {
-                            KeyCode::Down
-                        };
-                        output.extend(terminal.encode_terminal_key(
-                            crate::input::TerminalKey::new(key, KeyModifiers::empty()),
-                        ));
-                    }
-                    _ => {
-                        if kind == MouseEventKind::ScrollUp {
-                            terminal.scroll_up(usize::from((*lines).max(1)))
-                        } else {
-                            terminal.scroll_down(usize::from((*lines).max(1)))
+                };
+                if matches!(kind, MouseEventKind::ScrollUp | MouseEventKind::ScrollDown) {
+                    match terminal.wheel_routing() {
+                        Some(crate::pane::WheelRouting::MouseReport) => {
+                            terminal.scroll_reset();
+                            if let Some(bytes) =
+                                terminal.encode_mouse_wheel(kind, position, modifiers)
+                            {
+                                output.extend(bytes);
+                            }
+                        }
+                        Some(crate::pane::WheelRouting::AlternateScroll) => {
+                            terminal.scroll_reset();
+                            let key = if kind == MouseEventKind::ScrollUp {
+                                KeyCode::Up
+                            } else {
+                                KeyCode::Down
+                            };
+                            output.extend(terminal.encode_terminal_key(
+                                crate::input::TerminalKey::new(key, KeyModifiers::empty()),
+                            ));
+                        }
+                        _ => {
+                            if kind == MouseEventKind::ScrollUp {
+                                terminal.scroll_up(usize::from((*lines).max(1)))
+                            } else {
+                                terminal.scroll_down(usize::from((*lines).max(1)))
+                            }
                         }
                     }
+                    continue;
                 }
-                continue;
+                let bytes = match kind {
+                    MouseEventKind::Down(_) | MouseEventKind::Up(_) | MouseEventKind::Drag(_) => {
+                        terminal.encode_mouse_button(kind, position, modifiers)
+                    }
+                    MouseEventKind::Moved => {
+                        terminal.encode_mouse_motion(kind, position, modifiers)
+                    }
+                    _ => terminal.encode_mouse_wheel(kind, position, modifiers),
+                };
+                if let Some(bytes) = bytes {
+                    if kind != MouseEventKind::Moved {
+                        terminal.scroll_reset();
+                    }
+                    output.extend(bytes);
+                }
             }
-            let bytes = match kind {
-                MouseEventKind::Down(_) | MouseEventKind::Up(_) | MouseEventKind::Drag(_) => {
-                    terminal.encode_mouse_button(kind, position, modifiers)
+            ClientPaneInputEvent::Key {
+                code,
+                modifiers,
+                kind,
+                shifted_codepoint,
+                generated_text,
+            } => {
+                let mut key = crate::input::TerminalKey::new(
+                    code.to_crossterm(),
+                    KeyModifiers::from_bits_truncate(*modifiers),
+                )
+                .with_kind(kind.to_crossterm())
+                .with_generated_text(generated_text.clone());
+                if let Some(shifted) = shifted_codepoint {
+                    key = key.with_shifted_codepoint(*shifted);
                 }
-                MouseEventKind::Moved => terminal.encode_mouse_motion(kind, position, modifiers),
-                _ => terminal.encode_mouse_wheel(kind, position, modifiers),
-            };
-            if let Some(bytes) = bytes {
-                if kind != MouseEventKind::Moved {
-                    terminal.scroll_reset();
-                }
-                output.extend(bytes);
-            }
-            continue;
-        }
-        match event.to_raw_input_event() {
-            crate::raw_input::RawInputEvent::Key(key) => {
                 if matches!(key.code, KeyCode::PageUp | KeyCode::PageDown)
                     && key.modifiers.is_empty()
                     && terminal.plain_page_keys_use_host_scrollback() == Some(true)
@@ -166,22 +182,21 @@ pub(in crate::client) fn encode(view: &View, events: &[ClientPaneInputEvent]) ->
                     output.extend(terminal.encode_terminal_key(key));
                 }
             }
-            crate::raw_input::RawInputEvent::Text(text) => {
+            ClientPaneInputEvent::TextCommit(text) => {
                 terminal.scroll_reset();
-                output.extend_from_slice(text.as_str().as_bytes());
+                output.extend_from_slice(text.as_bytes());
             }
-            crate::raw_input::RawInputEvent::Paste(text) => {
+            ClientPaneInputEvent::Paste(text) => {
                 terminal.scroll_reset();
-                let text = crate::platform::prepare_paste_text_for_pty(text);
-                if terminal.bracketed_paste_enabled() {
+                let bracketed = terminal.bracketed_paste_enabled();
+                if bracketed {
                     output.extend_from_slice(b"\x1b[200~");
                 }
                 output.extend_from_slice(text.as_bytes());
-                if terminal.bracketed_paste_enabled() {
+                if bracketed {
                     output.extend_from_slice(b"\x1b[201~");
                 }
             }
-            _ => {}
         }
     }
     output
@@ -210,6 +225,16 @@ mod tests {
             b"\x1b[200~hello\x1b[201~"
         );
     }
+    #[test]
+    fn semantic_key_preserves_shifted_codepoint_and_associated_text() {
+        let view = View::new(80, 24, 1).unwrap();
+        view.terminal
+            .process_pty_bytes(PaneId::alloc(), b"\x1b[>31u");
+        let key = crate::input::parse_terminal_key_sequence("\x1b[55:47;2;47u").unwrap();
+        let event = ClientPaneInputEvent::from_terminal_key(key).unwrap();
+        assert_eq!(encode(&view, &[event]), b"\x1b[55:47;2;47u");
+    }
+
     #[test]
     fn key_releases_preserve_scrollback_with_and_without_encoded_output() {
         for kitty in [false, true] {

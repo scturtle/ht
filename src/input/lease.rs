@@ -1,28 +1,7 @@
 use std::collections::HashMap;
-use std::hash::Hash;
 
-use super::{KeyIdentity, TerminalKey};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct InputLeaseKey<Source> {
-    source: Source,
-    identity: KeyIdentity,
-}
-
-impl<Source> InputLeaseKey<Source> {
-    pub(crate) fn new(source: Source, key: &TerminalKey) -> Self {
-        Self {
-            source,
-            identity: key.identity(),
-        }
-    }
-}
-
-/// A press that arrived as text (typed, or committed by an IME) rather than as
-/// a native key record.
-fn is_text_press(key: &TerminalKey) -> bool {
-    key.generated_text.is_some() && key.physical_key_id().is_none()
-}
+use super::TerminalKey;
+use crossterm::event::KeyCode;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct ForwardedInputLease<Target> {
@@ -30,33 +9,25 @@ pub(crate) struct ForwardedInputLease<Target> {
     pub(crate) key: TerminalKey,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ConsumedInputLease<Context> {
-    ReprocessRepeats(Context),
-    SuppressRepeats,
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum InputLease<Context, Target> {
     Forwarded(ForwardedInputLease<Target>),
-    Consumed(ConsumedInputLease<Context>),
+    // Reprocess repeats only while the press's original context is still active.
+    Consumed(Option<Context>),
 }
 
-pub(crate) enum RepeatPlan<Context, Target> {
+pub(crate) enum RepeatPlan<Target> {
     Forwarded(Target),
-    Reprocess {
-        context: Context,
-        repetitions: u16,
-        tracked: bool,
-    },
+    Reprocess,
     Ignore,
 }
 
-pub(crate) struct InputLeaseTable<Source, Context, Target> {
-    leases: HashMap<InputLeaseKey<Source>, InputLease<Context, Target>>,
+/// One table per client, keyed by layout-aware key identity (not modifiers).
+pub(crate) struct InputLeaseTable<Context, Target> {
+    leases: HashMap<KeyCode, InputLease<Context, Target>>,
 }
 
-impl<Source, Context, Target> Default for InputLeaseTable<Source, Context, Target> {
+impl<Context, Target> Default for InputLeaseTable<Context, Target> {
     fn default() -> Self {
         Self {
             leases: HashMap::new(),
@@ -64,381 +35,148 @@ impl<Source, Context, Target> Default for InputLeaseTable<Source, Context, Targe
     }
 }
 
-impl<Source, Context, Target> InputLeaseTable<Source, Context, Target>
-where
-    Source: Copy + Eq + Hash,
-    Context: Clone + Eq,
-    Target: Clone + Eq,
-{
-    pub(crate) fn normalize_press(
-        &mut self,
-        lease_key: &InputLeaseKey<Source>,
-        key: TerminalKey,
-    ) -> TerminalKey {
-        // A VT text press is always a new press: hosts send text repeats as
-        // text, and a stale lease (release reported after Shift was let go)
-        // must not turn the next press into a repeat routed to an old target.
-        if key.kind != crossterm::event::KeyEventKind::Press
-            || (key.generated_text.is_some() && key.physical_key_id().is_none())
-        {
-            return key;
-        }
-        if key.has_physical_identity() && self.leases.contains_key(lease_key) {
-            key.with_kind(crossterm::event::KeyEventKind::Repeat)
-        } else {
-            self.leases.remove(lease_key);
-            key
+impl<Context: Eq, Target: Clone> InputLeaseTable<Context, Target> {
+    pub(crate) fn begin_press(&mut self, key: &TerminalKey) {
+        // Kitty reports repeats explicitly. A new non-text press supersedes a stale lease.
+        if key.generated_text.is_none() {
+            self.leases.remove(&key.identity());
         }
     }
 
     pub(crate) fn complete_press(
         &mut self,
-        lease_key: InputLeaseKey<Source>,
-        key: &TerminalKey,
-        initial_context: Option<&Context>,
-        resulting_context: Option<&Context>,
+        key: TerminalKey,
+        host_reports_key_releases: bool,
+        initial_context: Context,
+        resulting_context: Context,
         target: Option<Target>,
-    ) -> RepeatPlan<Context, Target> {
-        if key.generated_text.is_some() && !key.has_physical_identity() {
-            return RepeatPlan::Ignore;
+    ) {
+        if key.generated_text.is_some() && !host_reports_key_releases {
+            return;
         }
+        let identity = key.identity();
         if let Some(target) = target {
-            self.insert_forwarded(lease_key, target, key.clone());
-            return RepeatPlan::Ignore;
-        }
-        if !self.leases.contains_key(&lease_key) {
-            let disposition = match (initial_context, resulting_context) {
-                (Some(initial), Some(resulting)) if initial == resulting => {
-                    ConsumedInputLease::ReprocessRepeats(initial.clone())
-                }
-                _ => ConsumedInputLease::SuppressRepeats,
-            };
-            self.insert_consumed(lease_key, disposition);
-        }
-        match self.leases.get(&lease_key) {
-            Some(InputLease::Consumed(ConsumedInputLease::ReprocessRepeats(context)))
-                if key.repeat_count > 1 =>
-            {
-                RepeatPlan::Reprocess {
-                    context: context.clone(),
-                    repetitions: key.repeat_count - 1,
-                    tracked: true,
-                }
-            }
-            _ => RepeatPlan::Ignore,
+            self.leases.insert(
+                identity,
+                InputLease::Forwarded(ForwardedInputLease { target, key }),
+            );
+        } else {
+            self.leases.entry(identity).or_insert_with(|| {
+                InputLease::Consumed(
+                    (initial_context == resulting_context).then_some(initial_context),
+                )
+            });
         }
     }
 
     pub(crate) fn plan_repeat(
         &mut self,
-        lease_key: InputLeaseKey<Source>,
-        key: &TerminalKey,
-        current_context: Option<&Context>,
-    ) -> RepeatPlan<Context, Target> {
-        match self.leases.get(&lease_key) {
-            Some(InputLease::Forwarded(lease)) => {
-                return RepeatPlan::Forwarded(lease.target.clone());
+        identity: KeyCode,
+        current_context: &Context,
+    ) -> RepeatPlan<Target> {
+        match self.leases.get_mut(&identity) {
+            Some(InputLease::Forwarded(lease)) => RepeatPlan::Forwarded(lease.target.clone()),
+            Some(InputLease::Consumed(context)) => {
+                if context.as_ref() == Some(current_context) {
+                    RepeatPlan::Reprocess
+                } else {
+                    *context = None;
+                    RepeatPlan::Ignore
+                }
             }
-            Some(InputLease::Consumed(ConsumedInputLease::ReprocessRepeats(context)))
-                if current_context == Some(context) =>
-            {
-                return RepeatPlan::Reprocess {
-                    context: context.clone(),
-                    repetitions: key.repeat_count,
-                    tracked: true,
-                };
-            }
-            Some(InputLease::Consumed(ConsumedInputLease::ReprocessRepeats(_))) => {
-                self.insert_consumed(lease_key, ConsumedInputLease::SuppressRepeats);
-                return RepeatPlan::Ignore;
-            }
-            Some(InputLease::Consumed(ConsumedInputLease::SuppressRepeats)) => {
-                return RepeatPlan::Ignore;
-            }
-            None => {}
-        }
-        match current_context {
-            Some(context) => RepeatPlan::Reprocess {
-                context: context.clone(),
-                repetitions: key.repeat_count,
-                tracked: false,
-            },
-            None => RepeatPlan::Ignore,
+            None => RepeatPlan::Reprocess,
         }
     }
 
-    pub(crate) fn reprocess_allowed(
-        &mut self,
-        lease_key: InputLeaseKey<Source>,
-        expected_context: &Context,
-        current_context: Option<&Context>,
-        tracked: bool,
-    ) -> bool {
-        let allowed = current_context == Some(expected_context);
-        if tracked && !allowed {
-            self.insert_consumed(lease_key, ConsumedInputLease::SuppressRepeats);
-        }
-        allowed
+    pub(crate) fn remove(&mut self, identity: KeyCode) -> Option<InputLease<Context, Target>> {
+        self.leases.remove(&identity)
     }
 
-    /// The forwarded text press from `source` when it is the only key held.
-    /// A text press ("?") names a character, not a key, so its release ("/"
-    /// after Shift was let go) cannot be matched by identity. When it is the
-    /// only tracked key the match is certain; with any other press held,
-    /// forwarded or consumed by Herdr, nothing is taken.
-    pub(crate) fn remove_sole_text_press(
-        &mut self,
-        source: Source,
-    ) -> Option<InputLease<Context, Target>> {
-        let mut held = self
-            .leases
-            .iter()
-            .filter(|(lease_key, _)| lease_key.source == source);
-        let (Some((lease_key, lease)), None) = (held.next(), held.next()) else {
+    /// A shifted text press ("?") may be released as the unshifted key ("/").
+    /// Infer that match only if no other forwarded or consumed key is held.
+    pub(crate) fn remove_sole_text_press(&mut self) -> Option<InputLease<Context, Target>> {
+        if self.leases.len() != 1 {
             return None;
-        };
-        let is_text_press =
-            matches!(lease, InputLease::Forwarded(lease) if is_text_press(&lease.key));
-        let lease_key = *lease_key;
-        is_text_press
-            .then(|| self.leases.remove(&lease_key))
-            .flatten()
+        }
+        let (&identity, lease) = self.leases.iter().next()?;
+        if matches!(lease, InputLease::Forwarded(lease) if lease.key.generated_text.is_some()) {
+            self.remove(identity)
+        } else {
+            None
+        }
     }
 
-    #[cfg(test)]
-    pub(crate) fn contains(&self, key: &InputLeaseKey<Source>) -> bool {
-        self.leases.contains_key(key)
-    }
-
-    pub(crate) fn insert_forwarded(
+    pub(crate) fn drain_forwarded(
         &mut self,
-        key: InputLeaseKey<Source>,
-        target: Target,
-        original: TerminalKey,
-    ) {
-        self.leases.insert(
-            key,
-            InputLease::Forwarded(ForwardedInputLease {
-                target,
-                key: original,
-            }),
-        );
-    }
-
-    pub(crate) fn insert_consumed(
-        &mut self,
-        key: InputLeaseKey<Source>,
-        disposition: ConsumedInputLease<Context>,
-    ) {
-        self.leases.insert(key, InputLease::Consumed(disposition));
-    }
-
-    pub(crate) fn remove(
-        &mut self,
-        key: &InputLeaseKey<Source>,
-    ) -> Option<InputLease<Context, Target>> {
-        self.leases.remove(key)
-    }
-
-    pub(crate) fn remove_source(&mut self, source: Source) -> Vec<ForwardedInputLease<Target>> {
-        let keys = self
-            .leases
-            .keys()
-            .filter(|key| key.source == source)
-            .copied()
-            .collect::<Vec<_>>();
-        self.remove_keys(keys)
-    }
-
-    fn remove_keys(
-        &mut self,
-        keys: impl IntoIterator<Item = InputLeaseKey<Source>>,
-    ) -> Vec<ForwardedInputLease<Target>> {
-        keys.into_iter()
-            .filter_map(|key| match self.leases.remove(&key) {
-                Some(InputLease::Forwarded(lease)) => Some(lease),
-                Some(InputLease::Consumed(_)) | None => None,
-            })
-            .collect()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
-        self.leases.len()
+    ) -> impl Iterator<Item = ForwardedInputLease<Target>> + '_ {
+        self.leases.drain().filter_map(|(_, lease)| match lease {
+            InputLease::Forwarded(lease) => Some(lease),
+            InputLease::Consumed(_) => None,
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crossterm::event::{KeyCode, KeyModifiers};
-
     use super::*;
+    use crossterm::event::KeyModifiers;
 
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    enum Context {
-        Pane,
-    }
-
-    type Leases = InputLeaseTable<u64, Context, u64>;
-
-    fn physical_generated_slash(repeat_count: u16) -> TerminalKey {
-        TerminalKey::new(KeyCode::Char('/'), KeyModifiers::SHIFT)
-            .with_generated_text(Some("/".to_owned()))
-            .with_windows_record(crate::input::WindowsKeyRecord {
-                key_down: true,
-                repeat_count,
-                virtual_key_code: 0x37,
-                virtual_scan_code: 0x08,
-                unicode: u16::from(b'/'),
-                control_key_state: 0x0010,
-            })
-    }
+    type Leases = InputLeaseTable<u8, u64>;
 
     #[test]
-    fn remove_source_returns_forwarded_and_discards_consumed_leases() {
+    fn drain_returns_forwarded_and_discards_consumed_leases() {
         let key = TerminalKey::new(KeyCode::Esc, KeyModifiers::empty());
-        let forwarded = InputLeaseKey::new(7, &key);
-        let consumed = InputLeaseKey::new(
-            7,
-            &TerminalKey::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
-        );
-        let other_source = InputLeaseKey::new(8, &key);
+        let consumed = TerminalKey::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
         let mut leases = Leases::default();
-        leases.insert_forwarded(forwarded, 10, key.clone());
-        leases.insert_consumed(consumed, ConsumedInputLease::SuppressRepeats);
-        leases.insert_forwarded(other_source, 11, key.clone());
-
+        leases.complete_press(key.clone(), true, 0, 0, Some(10));
+        leases.complete_press(consumed, true, 0, 0, None);
         assert_eq!(
-            leases.remove_source(7),
+            leases.drain_forwarded().collect::<Vec<_>>(),
             vec![ForwardedInputLease { target: 10, key }]
         );
-        assert_eq!(leases.len(), 1);
-        assert!(leases.contains(&other_source));
+        assert!(leases.leases.is_empty());
     }
 
     #[test]
-    fn duplicate_physical_press_normalizes_for_forwarded_and_consumed_leases() {
-        let record = crate::input::WindowsKeyRecord {
-            key_down: true,
-            repeat_count: 1,
-            virtual_key_code: 65,
-            virtual_scan_code: 30,
-            unicode: 97,
-            control_key_state: 0,
-        };
-        let physical =
-            TerminalKey::new(KeyCode::Char('a'), KeyModifiers::empty()).with_windows_record(record);
-        let lease_key = InputLeaseKey::new(7, &physical);
+    fn reported_text_repeats_and_release_keep_press_target() {
+        let key = TerminalKey::new(KeyCode::Char('/'), KeyModifiers::SHIFT)
+            .with_generated_text(Some("/".into()));
+        let id = key.identity();
         let mut leases = Leases::default();
-
-        assert_eq!(
-            leases.normalize_press(&lease_key, physical.clone()).kind,
-            crossterm::event::KeyEventKind::Press
-        );
-        leases.insert_consumed(lease_key, ConsumedInputLease::SuppressRepeats);
-        assert_eq!(
-            leases.normalize_press(&lease_key, physical.clone()).kind,
-            crossterm::event::KeyEventKind::Repeat
-        );
-        leases.insert_forwarded(lease_key, 10, physical.clone());
-        assert_eq!(
-            leases.normalize_press(&lease_key, physical).kind,
-            crossterm::event::KeyEventKind::Repeat
-        );
-    }
-
-    #[test]
-    fn physical_generated_text_keeps_native_repeat_lifecycle() {
-        let key = physical_generated_slash(3);
-        let lease_key = InputLeaseKey::new(7, &key);
-        let context = Context::Pane;
-        let mut leases = Leases::default();
-
+        leases.complete_press(key.clone(), true, 0, 0, Some(10));
         assert!(matches!(
-            leases.complete_press(lease_key, &key, Some(&context), Some(&context), Some(10),),
-            RepeatPlan::Ignore
-        ));
-        let repeated = leases.normalize_press(&lease_key, key.with_repeat_count(1));
-        assert_eq!(repeated.kind, crossterm::event::KeyEventKind::Repeat);
-        assert!(matches!(
-            leases.plan_repeat(lease_key, &repeated, Some(&context)),
+            leases.plan_repeat(id, &1),
             RepeatPlan::Forwarded(10)
         ));
-        assert!(matches!(
-            leases.remove(&lease_key),
-            Some(InputLease::Forwarded(_))
-        ));
-    }
-
-    #[test]
-    fn consumed_grouped_physical_generated_text_reprocesses_repeats() {
-        let key = physical_generated_slash(3);
-        let lease_key = InputLeaseKey::new(7, &key);
-        let context = Context::Pane;
-        let mut leases = Leases::default();
-
-        assert!(matches!(
-            leases.complete_press(lease_key, &key, Some(&context), Some(&context), None),
-            RepeatPlan::Reprocess {
-                context: Context::Pane,
-                repetitions: 2,
-                tracked: true,
-            }
-        ));
-    }
-
-    #[test]
-    fn forwarded_semantic_generated_text_has_no_release_lease() {
-        let key = TerminalKey::new(KeyCode::Char('/'), KeyModifiers::SHIFT)
-            .with_generated_text(Some("/".to_owned()))
-            .with_repeat_count(3);
-        let lease_key = InputLeaseKey::new(7, &key);
-        let context = Context::Pane;
-        let mut leases = Leases::default();
-
-        assert!(matches!(
-            leases.complete_press(lease_key, &key, Some(&context), Some(&context), Some(10)),
-            RepeatPlan::Ignore
-        ));
-        assert!(leases.remove(&lease_key).is_none());
-    }
-
-    #[test]
-    fn new_semantic_press_recomputes_consumed_repeat_disposition() {
-        let key = TerminalKey::new(KeyCode::Esc, KeyModifiers::empty()).with_repeat_count(3);
-        let lease_key = InputLeaseKey::new(7, &key);
-        let context = Context::Pane;
-        let mut leases = Leases::default();
-        leases.insert_consumed(lease_key, ConsumedInputLease::SuppressRepeats);
-
-        let key = leases.normalize_press(&lease_key, key);
-        assert!(matches!(
-            leases.complete_press(lease_key, &key, Some(&context), Some(&context), None),
-            RepeatPlan::Reprocess {
-                context: Context::Pane,
-                repetitions: 2,
-                tracked: true,
-            }
-        ));
-    }
-
-    #[test]
-    fn physical_and_semantic_identities_do_not_collide() {
-        let record = crate::input::WindowsKeyRecord {
-            key_down: true,
-            repeat_count: 1,
-            virtual_key_code: 65,
-            virtual_scan_code: 30,
-            unicode: 97,
-            control_key_state: 0,
-        };
-        let physical =
-            TerminalKey::new(KeyCode::Char('a'), KeyModifiers::empty()).with_windows_record(record);
-        let semantic = TerminalKey::new(KeyCode::Char('a'), KeyModifiers::empty());
-
-        assert_ne!(
-            InputLeaseKey::new(7, &physical),
-            InputLeaseKey::new(7, &semantic)
+        assert_eq!(
+            leases.remove(id),
+            Some(InputLease::Forwarded(ForwardedInputLease {
+                target: 10,
+                key
+            }))
         );
+    }
+
+    #[test]
+    fn unreported_text_does_not_create_a_release_lease() {
+        let key = TerminalKey::new(KeyCode::Char('/'), KeyModifiers::SHIFT)
+            .with_generated_text(Some("/".into()));
+        let mut leases = Leases::default();
+        leases.complete_press(key, false, 0, 0, Some(10));
+        assert!(leases.leases.is_empty());
+    }
+
+    #[test]
+    fn consumed_repeats_stop_after_context_change_until_a_new_press() {
+        let key = TerminalKey::new(KeyCode::Esc, KeyModifiers::empty());
+        let id = key.identity();
+        let mut leases = Leases::default();
+        leases.complete_press(key.clone(), true, 0, 0, None);
+        assert!(matches!(leases.plan_repeat(id, &0), RepeatPlan::Reprocess));
+        assert!(matches!(leases.plan_repeat(id, &1), RepeatPlan::Ignore));
+        assert!(matches!(leases.plan_repeat(id, &0), RepeatPlan::Ignore));
+        leases.begin_press(&key);
+        leases.complete_press(key, true, 0, 0, None);
+        assert!(matches!(leases.plan_repeat(id, &0), RepeatPlan::Reprocess));
     }
 }

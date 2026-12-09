@@ -20,10 +20,6 @@ impl Screen {
         self.terminal
             .process_pty_bytes(crate::layout::PaneId::from_raw(1), bytes);
     }
-    pub(crate) fn keyboard_protocol(&self) -> crate::input::KeyboardProtocol {
-        self.terminal
-            .keyboard_protocol(crate::input::KeyboardProtocol::Legacy)
-    }
     pub(crate) fn encode_terminal_key(&self, key: crate::input::TerminalKey) -> Vec<u8> {
         self.terminal.encode_terminal_key(key)
     }

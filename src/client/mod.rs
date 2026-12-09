@@ -12,7 +12,6 @@ mod frame_output;
 mod frame_output_tests;
 mod host_terminal;
 mod identity;
-mod image_files;
 mod input;
 mod loop_config;
 mod shell;
@@ -37,16 +36,10 @@ fn refresh_host_mouse_capture(enabled: bool, sgr_pixels: bool) {
     }
 }
 
-fn refresh_host_keyboard_protocol(
-    terminal_guard: &TerminalGuard,
-    report_all_keys: bool,
-    focus_reporting: bool,
-) {
-    if let Err(err) = terminal_guard.refresh_host_keyboard_protocol(
-        &mut io::stdout(),
-        report_all_keys,
-        focus_reporting,
-    ) {
+fn refresh_host_keyboard_protocol(terminal_guard: &TerminalGuard, focus_reporting: bool) {
+    if let Err(err) =
+        terminal_guard.refresh_host_keyboard_protocol(&mut io::stdout(), focus_reporting)
+    {
         warn!(err = %err, "failed to re-assert host keyboard protocol");
     }
 }
@@ -90,8 +83,7 @@ pub fn run_core_client() -> io::Result<()> {
     })?;
     let loop_config = ClientLoopConfig {
         mouse_capture_active: true,
-        host_escape_disambiguation_active: terminal_guard.host_escape_disambiguation_active(),
-        host_sgr_pixel_mouse: terminal_guard.host_sgr_pixel_mouse(),
+        host_probe: terminal_guard.host_probe,
         initial_host_input: terminal_guard.take_buffered_host_input(),
         host_color_replies_expected: Default::default(),
         shell_config,
@@ -179,27 +171,22 @@ async fn run_client_loop(
     let should_quit = Arc::new(AtomicBool::new(false));
     let mut state = ClientState {
         blit_encoder: render_ansi::BlitEncoder::new(),
-        image_files: image_files::FileTransport::from_environment(),
         mouse_capture_active: config.mouse_capture_active,
         host_color_replies_expected: config.host_color_replies_expected,
         endpoint_mouse_capture_requested: false,
         endpoint_sgr_pixels_requested: false,
         shell_mouse_capture_preference: config.mouse_capture_active,
-        pane_keyboard_report_all: false,
-        keyboard_report_all_active: false,
         reported_size: (cols, rows),
         reported_cell_size: (initial_cell_width_px, initial_cell_height_px),
-        kitty_graphics_enabled: true,
         pixel_geometry_exact: initial_pixel_geometry_exact,
-        host_sgr_pixel_mouse: config.host_sgr_pixel_mouse,
+        host_sgr_pixel_mouse: config.host_probe.sgr_pixel_mouse,
         repaint_pending: false,
         detached_process_children: Vec::new(),
         shell: shell::ClientShellState::new(config.shell_config),
     };
     {
         let shell = &mut state.shell;
-        shell.set_host_reports_key_releases(config.host_escape_disambiguation_active);
-        shell.set_host_erase_byte(crate::platform::terminal_erase_byte());
+        shell.set_host_reports_key_releases(config.host_probe.reports_key_releases);
         shell.set_graphics_cell_size(initial_cell_width_px, initial_cell_height_px);
     }
     let host_mouse_capture_active = Arc::new(AtomicBool::new(state.mouse_capture_active));
@@ -217,12 +204,11 @@ async fn run_client_loop(
     // Spawn the stdin reader thread.
     let stdin_host_color_replies_expected = Arc::clone(&state.host_color_replies_expected);
     // Ask the host directly when ioctl cannot supply pixel geometry.
-    let will_query_host_cell_size =
-        state.kitty_graphics_enabled && ioctl_terminal_geometry().is_none();
+    let will_query_host_cell_size = ioctl_terminal_geometry().is_none();
     let stdin_quit = should_quit.clone();
     let stdin_mouse_capture_active = host_mouse_capture_active.clone();
     let stdin_sgr_pixels_active = host_sgr_pixels_active.clone();
-    let stdin_escape_disambiguation_active = config.host_escape_disambiguation_active;
+    let stdin_escape_disambiguation_active = config.host_probe.escape_disambiguation;
     let stdin_initial_host_input = std::mem::take(&mut config.initial_host_input);
     *stdin_reader = Some(input::StdinReader::spawn(should_quit.clone(), move || {
         input::stdin_reader_loop(
@@ -306,11 +292,7 @@ async fn run_client_loop(
                         state.mouse_capture_active,
                         host_sgr_pixels_active.load(Ordering::Acquire),
                     );
-                    refresh_host_keyboard_protocol(
-                        _terminal_guard,
-                        state.keyboard_report_all_active,
-                        false,
-                    );
+                    refresh_host_keyboard_protocol(_terminal_guard, false);
                 }
                 let outcome = state.shell.handle_raw_events(events);
                 if finish_client_shell_input(
@@ -359,11 +341,7 @@ async fn run_client_loop(
                 // A host that reset its modes (a reconnect or window reload)
                 // stops sending focus reports, so a resize is the one
                 // dependable trigger to restore them.
-                refresh_host_keyboard_protocol(
-                    _terminal_guard,
-                    state.keyboard_report_all_active,
-                    true,
-                );
+                refresh_host_keyboard_protocol(_terminal_guard, true);
                 state.reported_size = (new_cols, new_rows);
                 state.reported_cell_size = (cell_width_px, cell_height_px);
                 state.pixel_geometry_exact = pixel_geometry_exact;
@@ -480,10 +458,6 @@ async fn run_client_loop(
                         state.mouse_capture_active = enabled;
                         host_mouse_capture_active.store(enabled, Ordering::Release);
                         host_sgr_pixels_active.store(next_sgr_pixels, Ordering::Release);
-                    }
-                    CoreEvent::KeyboardReportAll { enabled } => {
-                        state.pane_keyboard_report_all = enabled;
-                        sync_client_shell_keyboard_report_all(&mut state)?;
                     }
                 }
             }

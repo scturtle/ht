@@ -1,15 +1,4 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WindowsKeyRecord {
-    pub key_down: bool,
-    pub repeat_count: u16,
-    pub virtual_key_code: u16,
-    pub virtual_scan_code: u16,
-    pub unicode: u16,
-    pub control_key_state: u32,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextCommit {
@@ -21,49 +10,8 @@ impl TextCommit {
         Self { text: text.into() }
     }
 
-    pub fn as_str(&self) -> &str {
-        &self.text
-    }
-
     pub(crate) fn into_string(self) -> String {
         self.text
-    }
-}
-
-#[cfg(test)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct PhysicalKeyId(u32);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum KeyIdentity {
-    #[cfg(test)]
-    Physical(PhysicalKeyId),
-    Semantic(KeyCode),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum KeySource {
-    Synthesized,
-    Vt {
-        bytes: Vec<u8>,
-    },
-    #[cfg(test)]
-    WindowsConsole {
-        record: WindowsKeyRecord,
-        physical_key: Option<PhysicalKeyId>,
-    },
-}
-
-#[cfg(test)]
-impl WindowsKeyRecord {
-    fn physical_key_id(self) -> Option<PhysicalKeyId> {
-        const ENHANCED_KEY: u32 = 0x0100;
-        (self.virtual_scan_code != 0).then(|| {
-            PhysicalKeyId(
-                u32::from(self.virtual_scan_code)
-                    | (u32::from(self.control_key_state & ENHANCED_KEY != 0) << 16),
-            )
-        })
     }
 }
 
@@ -72,17 +20,14 @@ pub struct TerminalKey {
     pub code: KeyCode,
     pub modifiers: KeyModifiers,
     pub kind: crossterm::event::KeyEventKind,
-    pub repeat_count: u16,
     pub shifted_codepoint: Option<u32>,
     pub generated_text: Option<String>,
-    physical_identity_hint: bool,
-    windows_dead_key: bool,
     /// The layout character a non-Latin Ctrl chord was reported with before it
     /// was resolved to its base-layout key. Client side only: the key's
     /// identity, so a press and its release pair exactly even when a modifier
     /// let go first changes which of the two the host report resolves to.
     layout_key: Option<char>,
-    source: KeySource,
+    vt_bytes: Option<Vec<u8>>,
 }
 
 impl TerminalKey {
@@ -91,13 +36,10 @@ impl TerminalKey {
             code,
             modifiers,
             kind: crossterm::event::KeyEventKind::Press,
-            repeat_count: 1,
             shifted_codepoint: None,
             generated_text: None,
-            physical_identity_hint: false,
-            windows_dead_key: false,
             layout_key: None,
-            source: KeySource::Synthesized,
+            vt_bytes: None,
         }
     }
 
@@ -106,25 +48,11 @@ impl TerminalKey {
         self
     }
 
-    pub(crate) fn layout_key(&self) -> Option<char> {
-        self.layout_key
-    }
-
     pub fn with_kind(mut self, kind: crossterm::event::KeyEventKind) -> Self {
         if kind == crossterm::event::KeyEventKind::Release {
-            self.repeat_count = 1;
             self.generated_text = None;
         }
         self.kind = kind;
-        self
-    }
-
-    pub fn with_repeat_count(mut self, repeat_count: u16) -> Self {
-        self.repeat_count = if self.kind == crossterm::event::KeyEventKind::Release {
-            1
-        } else {
-            repeat_count.max(1)
-        };
         self
     }
 
@@ -148,99 +76,16 @@ impl TerminalKey {
     }
 
     pub(crate) fn with_vt_bytes(mut self, bytes: Vec<u8>) -> Self {
-        self.source = KeySource::Vt { bytes };
-        self
-    }
-
-    #[cfg(test)]
-    pub fn with_windows_record(mut self, record: WindowsKeyRecord) -> Self {
-        self = self.with_windows_composition_hint(Some(record));
-        self.repeat_count = if self.kind == crossterm::event::KeyEventKind::Release {
-            1
-        } else {
-            record.repeat_count.max(1)
-        };
-        let physical_key = record.physical_key_id();
-        self.physical_identity_hint = physical_key.is_some();
-        self.source = KeySource::WindowsConsole {
-            physical_key,
-            record,
-        };
-        self
-    }
-
-    pub(crate) fn with_windows_composition_hint(
-        mut self,
-        record: Option<WindowsKeyRecord>,
-    ) -> Self {
-        // AltGr is normalized to text-only modifiers by the Windows input mapper.
-        // Command chords can also have zero Unicode, so retain their fallback keys.
-        self.windows_dead_key = matches!(self.code, KeyCode::Char(_))
-            && self.modifiers.difference(KeyModifiers::SHIFT).is_empty()
-            && record.is_some_and(|record| record.unicode == 0);
-        self
-    }
-
-    pub(crate) fn with_physical_identity_hint(mut self, physical: bool) -> Self {
-        self.physical_identity_hint = physical;
+        self.vt_bytes = Some(bytes);
         self
     }
 
     pub(crate) fn vt_bytes(&self) -> Option<&[u8]> {
-        match &self.source {
-            KeySource::Vt { bytes } => Some(bytes),
-            _ => None,
-        }
+        self.vt_bytes.as_deref()
     }
 
-    pub(crate) fn windows_record(&self) -> Option<WindowsKeyRecord> {
-        #[cfg(test)]
-        match self.source {
-            KeySource::WindowsConsole { record, .. } => Some(record),
-            KeySource::Synthesized | KeySource::Vt { .. } => None,
-        }
-        #[cfg(not(test))]
-        None
-    }
-
-    pub(crate) fn is_windows_dead_key(&self) -> bool {
-        self.windows_dead_key
-    }
-
-    pub(crate) fn identity(&self) -> KeyIdentity {
-        match self.source {
-            #[cfg(test)]
-            KeySource::WindowsConsole {
-                physical_key: Some(physical_key),
-                ..
-            } => KeyIdentity::Physical(physical_key),
-            #[cfg(test)]
-            KeySource::WindowsConsole {
-                physical_key: None, ..
-            } => KeyIdentity::Semantic(self.code),
-            KeySource::Synthesized | KeySource::Vt { .. } => {
-                KeyIdentity::Semantic(self.layout_key.map_or(self.code, KeyCode::Char))
-            }
-        }
-    }
-
-    pub(crate) fn has_physical_identity(&self) -> bool {
-        self.physical_identity_hint || self.physical_key_id().is_some()
-    }
-
-    pub(crate) fn physical_key_id(&self) -> Option<u32> {
-        match &self.source {
-            #[cfg(test)]
-            KeySource::WindowsConsole {
-                physical_key: Some(PhysicalKeyId(id)),
-                ..
-            } => Some(*id),
-            #[cfg(test)]
-            KeySource::WindowsConsole {
-                physical_key: None, ..
-            } => None,
-            KeySource::Synthesized | KeySource::Vt { .. } => None,
-        }
+    pub(crate) fn identity(&self) -> KeyCode {
+        self.layout_key.map_or(self.code, KeyCode::Char)
     }
 
     /// The character this key types, excluding command-modified shortcuts.
@@ -291,131 +136,22 @@ impl From<KeyEvent> for TerminalKey {
     }
 }
 
-pub(crate) const KITTY_FLAG_REPORT_ALL_KEYS: u16 = 0b0000_1000;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KeyboardProtocol {
-    Legacy,
-    Kitty { flags: u16 },
-}
-
-impl KeyboardProtocol {
-    pub fn from_kitty_flags(flags: u16) -> Self {
-        if flags == 0 {
-            Self::Legacy
-        } else {
-            Self::Kitty { flags }
-        }
-    }
-
-    pub(crate) fn reports_all_keys(self) -> bool {
-        matches!(self, Self::Kitty { flags } if flags & KITTY_FLAG_REPORT_ALL_KEYS != 0)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn native_source_exposes_typed_identity_without_changing_semantics() {
-        let record = WindowsKeyRecord {
-            key_down: true,
-            repeat_count: 1,
-            virtual_key_code: 27,
-            virtual_scan_code: 1,
-            unicode: 27,
-            control_key_state: 0,
-        };
-        let key = TerminalKey::new(KeyCode::Esc, KeyModifiers::empty()).with_windows_record(record);
-        let enhanced = TerminalKey::new(KeyCode::Esc, KeyModifiers::empty()).with_windows_record(
-            WindowsKeyRecord {
-                control_key_state: 0x0100,
-                ..record
-            },
-        );
-
-        assert!(matches!(key.identity(), KeyIdentity::Physical(_)));
-        assert_ne!(key.identity(), enhanced.identity());
-        assert_eq!(key.code, KeyCode::Esc);
-    }
-
-    #[test]
-    fn native_source_remains_immutable_when_canonical_phase_changes() {
-        let key = TerminalKey::new(KeyCode::Esc, KeyModifiers::empty())
-            .with_windows_record(WindowsKeyRecord {
-                key_down: true,
-                repeat_count: 1,
-                virtual_key_code: 27,
-                virtual_scan_code: 1,
-                unicode: 27,
-                control_key_state: 0,
-            })
-            .with_kind(crossterm::event::KeyEventKind::Release);
-
-        assert_eq!(key.kind, crossterm::event::KeyEventKind::Release);
-        assert_eq!(
-            key.windows_record().map(|record| record.key_down),
-            Some(true)
-        );
-        assert_eq!(key.repeat_count, 1);
-    }
-
-    #[test]
-    fn windows_composition_hint_requires_uncommitted_text_not_a_command() {
-        let record = WindowsKeyRecord {
-            key_down: true,
-            repeat_count: 1,
-            virtual_key_code: 52,
-            virtual_scan_code: 5,
-            unicode: 0,
-            control_key_state: 9,
-        };
-        for modifiers in [
-            KeyModifiers::CONTROL,
-            KeyModifiers::ALT,
-            KeyModifiers::CONTROL | KeyModifiers::ALT,
-            KeyModifiers::SUPER,
-        ] {
-            let key = TerminalKey::new(KeyCode::Char('4'), modifiers)
-                .with_windows_composition_hint(Some(record));
-            assert!(
-                !key.is_windows_dead_key(),
-                "command modifiers: {modifiers:?}"
-            );
-        }
-        for (code, source) in [
-            (KeyCode::Left, Some(record)),
-            (KeyCode::Char('4'), None),
-            (
-                KeyCode::Char('~'),
-                Some(WindowsKeyRecord {
-                    unicode: 126,
-                    ..record
-                }),
-            ),
-        ] {
-            let key =
-                TerminalKey::new(code, KeyModifiers::empty()).with_windows_composition_hint(source);
-            assert!(!key.is_windows_dead_key(), "{code:?}, {source:?}");
-        }
-    }
-
-    #[test]
-    fn release_clears_generated_text_and_grouped_repeat_count() {
+    fn release_never_carries_generated_text() {
         let release = TerminalKey::new(KeyCode::Char('a'), KeyModifiers::empty())
-            .with_generated_text(Some("a".to_owned()))
-            .with_repeat_count(4)
+            .with_generated_text(Some("a".into()))
             .with_kind(crossterm::event::KeyEventKind::Release);
-        let regrouped_release = release
-            .clone()
-            .with_repeat_count(4)
-            .with_generated_text(Some("ignored".to_owned()));
-
         assert_eq!(release.generated_text, None);
-        assert_eq!(release.repeat_count, 1);
-        assert_eq!(regrouped_release.generated_text, None);
-        assert_eq!(regrouped_release.repeat_count, 1);
+        assert_eq!(
+            release
+                .with_generated_text(Some("ignored".into()))
+                .generated_text,
+            None
+        );
     }
 
     #[test]

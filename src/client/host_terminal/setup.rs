@@ -12,7 +12,7 @@ use crossterm::terminal::{DisableLineWrap, EnableLineWrap, LeaveAlternateScreen}
 
 use super::modes::{
     clear_host_mouse_reporting, pop_keyboard_enhancement_flags, push_keyboard_enhancement_flags,
-    set_mouse_capture_with, write_host_keyboard_protocol_refresh, HostKeyboardProtocolRefresh,
+    set_mouse_capture_with, write_host_keyboard_protocol_refresh,
 };
 use super::probe::{query_host_capabilities, HostTerminalProbe};
 use crate::client::frame_output::clear_received_kitty_graphics;
@@ -30,7 +30,6 @@ pub(in crate::client) fn setup_terminal() -> io::Result<TerminalGuard> {
         TerminalGuard::new(),
         &mut io::stdout(),
         query_host_capabilities,
-        || super::modes::host_modify_other_keys_mode().map(|mode| mode.set_sequence()),
     )
 }
 
@@ -40,7 +39,6 @@ pub(super) fn setup_terminal_with(
     mut terminal_guard: TerminalGuard,
     writer: &mut impl io::Write,
     probe: impl FnOnce() -> (HostTerminalProbe, Vec<u8>),
-    modify_other_keys_sequence: impl FnOnce() -> Option<&'static [u8]>,
 ) -> io::Result<TerminalGuard> {
     clear_host_mouse_reporting(writer)?;
     terminal_guard.reset_keyboard_enhancements = true;
@@ -48,28 +46,18 @@ pub(super) fn setup_terminal_with(
     let (host_probe, buffered_host_input) = probe();
     set_mouse_capture_with(writer, true, false)?;
     execute!(&mut *writer, EnableBracketedPaste, EnableFocusChange)?;
-    if let Some(sequence) = modify_other_keys_sequence() {
-        terminal_guard.modify_other_keys_sequence = Some(sequence);
-        writer.write_all(sequence)?;
-        writer.flush()?;
-    }
-
     execute!(writer, DisableLineWrap)?;
 
-    terminal_guard.host_escape_disambiguation_active = host_probe.escape_disambiguation;
-    terminal_guard.host_sgr_pixel_mouse = host_probe.sgr_pixel_mouse;
+    terminal_guard.host_probe = host_probe;
     terminal_guard.buffered_host_input = buffered_host_input;
     Ok(terminal_guard)
 }
 
 /// Guard that restores the terminal when dropped.
 pub(in crate::client) struct TerminalGuard {
-    host_escape_disambiguation_active: bool,
-    host_sgr_pixel_mouse: Option<bool>,
+    pub(in crate::client) host_probe: HostTerminalProbe,
     buffered_host_input: Vec<u8>,
     reset_keyboard_enhancements: bool,
-    /// The modifyOtherKeys sequence written at setup, re-sent on refresh.
-    modify_other_keys_sequence: Option<&'static [u8]>,
     // Shared attempt claim, not a success flag: failed I/O must not trigger another pop.
     restore_claimed: Arc<AtomicBool>,
     #[cfg(test)]
@@ -85,7 +73,6 @@ pub(super) fn write_terminal_restore_postlude(writer: &mut impl io::Write) -> io
 fn restore_terminal_state_once(
     restore_claimed: &AtomicBool,
     reset_keyboard_enhancements: bool,
-    reset_modify_other_keys: bool,
     #[cfg(test)] test_restore: Option<&TestRestore>,
 ) -> io::Result<()> {
     // Claim before any I/O. An error (or panic) must never cause a second stack pop.
@@ -94,12 +81,11 @@ fn restore_terminal_state_once(
     }
     #[cfg(test)]
     if let Some(restore) = test_restore {
-        return restore(reset_keyboard_enhancements, reset_modify_other_keys);
+        return restore(reset_keyboard_enhancements);
     }
     restore_terminal_state_with(
         &mut io::stdout(),
         reset_keyboard_enhancements,
-        reset_modify_other_keys,
         |writer| clear_received_kitty_graphics(writer),
         ratatui::try_restore,
     )
@@ -110,16 +96,11 @@ fn restore_terminal_state_once(
 pub(super) fn restore_terminal_state_with<W: io::Write>(
     writer: &mut W,
     reset_keyboard_enhancements: bool,
-    reset_modify_other_keys: bool,
     clear_graphics: impl FnOnce(&mut W) -> io::Result<()>,
     restore_terminal: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
     let _ = clear_graphics(writer);
 
-    if reset_modify_other_keys {
-        let _ = writer.write_all(b"\x1b[>4;0m");
-        let _ = writer.flush();
-    }
     if reset_keyboard_enhancements {
         let _ = pop_keyboard_enhancement_flags(writer);
     }
@@ -143,11 +124,9 @@ pub(super) fn restore_terminal_state_with<W: io::Write>(
 impl TerminalGuard {
     fn new() -> Self {
         Self {
-            host_escape_disambiguation_active: false,
-            host_sgr_pixel_mouse: None,
+            host_probe: HostTerminalProbe::default(),
             buffered_host_input: Vec::new(),
             reset_keyboard_enhancements: false,
-            modify_other_keys_sequence: None,
             restore_claimed: Arc::new(AtomicBool::new(false)),
             #[cfg(test)]
             test_restore: None,
@@ -158,19 +137,9 @@ impl TerminalGuard {
         restore_terminal_state_once(
             &self.restore_claimed,
             self.reset_keyboard_enhancements,
-            self.modify_other_keys_sequence.is_some(),
             #[cfg(test)]
             self.test_restore.as_deref(),
         )
-    }
-
-    pub(in crate::client) fn host_escape_disambiguation_active(&self) -> bool {
-        self.host_escape_disambiguation_active
-    }
-
-    /// Whether the host answered that it supports SGR pixel mouse reports.
-    pub(in crate::client) fn host_sgr_pixel_mouse(&self) -> Option<bool> {
-        self.host_sgr_pixel_mouse
     }
 
     pub(in crate::client) fn take_buffered_host_input(&mut self) -> Vec<u8> {
@@ -183,37 +152,25 @@ impl TerminalGuard {
     pub(in crate::client) fn refresh_host_keyboard_protocol(
         &self,
         writer: &mut impl io::Write,
-        report_all_keys: bool,
         focus_reporting: bool,
     ) -> io::Result<()> {
         // Direct attach leaves these modes to the attached pane.
         if !self.reset_keyboard_enhancements || self.restore_claimed.load(Ordering::Acquire) {
             return Ok(());
         }
-        write_host_keyboard_protocol_refresh(
-            writer,
-            HostKeyboardProtocolRefresh {
-                kitty_report_all_keys: self
-                    .host_escape_disambiguation_active
-                    .then_some(report_all_keys),
-                modify_other_keys_sequence: self.modify_other_keys_sequence,
-                focus_reporting,
-            },
-        )
+        write_host_keyboard_protocol_refresh(writer, focus_reporting)
     }
 
     /// Captures the restoration state for use by the process panic hook.
     pub(in crate::client) fn panic_restore(&self) -> impl Fn() + Send + Sync + 'static {
         let restore_claimed = self.restore_claimed.clone();
         let reset_keyboard_enhancements = self.reset_keyboard_enhancements;
-        let reset_modify_other_keys = self.modify_other_keys_sequence.is_some();
         #[cfg(test)]
         let test_restore = self.test_restore.clone();
         move || {
             let _ = restore_terminal_state_once(
                 &restore_claimed,
                 reset_keyboard_enhancements,
-                reset_modify_other_keys,
                 #[cfg(test)]
                 test_restore.as_deref(),
             );
@@ -233,11 +190,11 @@ impl Drop for TerminalGuard {
 
 // Per-guard test I/O only: no process-wide panic hook, stdout or raw-mode mutation.
 #[cfg(test)]
-type TestRestore = dyn Fn(bool, bool) -> io::Result<()> + Send + Sync;
+type TestRestore = dyn Fn(bool) -> io::Result<()> + Send + Sync;
 
 #[cfg(test)]
 pub(super) fn terminal_guard_for_test(
-    restore: impl Fn(bool, bool) -> io::Result<()> + Send + Sync + 'static,
+    restore: impl Fn(bool) -> io::Result<()> + Send + Sync + 'static,
 ) -> TerminalGuard {
     let mut guard = TerminalGuard::new();
     guard.test_restore = Some(Arc::new(restore));
@@ -245,15 +202,9 @@ pub(super) fn terminal_guard_for_test(
 }
 
 #[cfg(test)]
-pub(super) fn refresh_test_guard(
-    kitty_confirmed: bool,
-    client_protocols: bool,
-    modify_other_keys_sequence: Option<&'static [u8]>,
-) -> TerminalGuard {
-    let mut guard = terminal_guard_for_test(|_, _| Ok(()));
-    guard.host_escape_disambiguation_active = kitty_confirmed;
+pub(super) fn refresh_test_guard(client_protocols: bool) -> TerminalGuard {
+    let mut guard = terminal_guard_for_test(|_| Ok(()));
     guard.reset_keyboard_enhancements = client_protocols;
-    guard.modify_other_keys_sequence = modify_other_keys_sequence;
     guard
 }
 

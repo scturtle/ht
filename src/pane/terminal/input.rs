@@ -13,15 +13,6 @@ use crate::pane::input::{
 pub(super) const MODE_MOUSE_ANY_MOTION: u16 = 1003;
 
 impl GhosttyPaneTerminal {
-    pub fn keyboard_protocol(&self) -> Option<crate::input::KeyboardProtocol> {
-        let Ok(core) = self.core.lock() else {
-            return None;
-        };
-        Some(crate::input::KeyboardProtocol::from_kitty_flags(
-            core.terminal.kitty_keyboard_flags().ok()? as u16,
-        ))
-    }
-
     pub fn bracketed_paste_enabled(&self) -> bool {
         self.mode_enabled(crate::ghostty::MODE_BRACKETED_PASTE)
     }
@@ -81,8 +72,7 @@ impl GhosttyPaneTerminal {
     /// libghostty encodes every key for the pane's live keyboard modes. The only
     /// Herdr policy is the legacy shell table for panes that negotiated nothing.
     ///
-    /// The terminal lock is held until the key and its grouped repeats are
-    /// encoded, so a mode change from the PTY reader cannot split the decision
+    /// The terminal lock is held until the key is encoded, so a mode change from the PTY reader cannot split the decision
     /// (legacy table) from the encoder's configuration. Lock order matches
     /// output processing: terminal core, then key encoder.
     pub fn encode_terminal_key(&self, key: crate::input::TerminalKey) -> Vec<u8> {
@@ -90,28 +80,11 @@ impl GhosttyPaneTerminal {
             return Vec::new();
         };
         let negotiated_nothing = keyboard_negotiated_nothing(&core.terminal);
-        // Do not forward Super chords as bare keys without a negotiated protocol.
-        if negotiated_nothing && legacy_super_chord(&key) {
-            debug!(code = ?key.code, "super chord in a pane without keyboard protocol; not forwarded");
-            return Vec::new();
-        }
         let Ok(mut encoder) = self.key_encoder.lock() else {
             return Vec::new();
         };
 
-        let repeat_count = key.repeat_count;
-        let first = key.with_repeat_count(1);
-        let mut bytes = encode_key_with(&mut encoder, negotiated_nothing, first.clone());
-        if repeat_count > 1 && first.kind != crossterm::event::KeyEventKind::Release {
-            let repeated = first.with_kind(crossterm::event::KeyEventKind::Repeat);
-            let repeated_bytes = encode_key_with(&mut encoder, negotiated_nothing, repeated);
-            for _ in 1..repeat_count {
-                bytes.extend_from_slice(&repeated_bytes);
-            }
-        }
-        drop(encoder);
-        drop(core);
-        bytes
+        encode_key_with(&mut encoder, negotiated_nothing, key)
     }
 
     pub(crate) fn encode_mouse_button(
@@ -174,7 +147,7 @@ impl GhosttyPaneTerminal {
 
 /// Encode one key with an encoder configured for the same mode snapshot as
 /// `negotiated_nothing`.
-pub(super) fn encode_key_with(
+fn encode_key_with(
     encoder: &mut crate::ghostty::KeyEncoder,
     negotiated_nothing: bool,
     key: crate::input::TerminalKey,

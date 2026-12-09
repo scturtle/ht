@@ -31,9 +31,7 @@ use std::io::Write;
 
 use unicode_width::UnicodeWidthStr;
 
-use crate::protocol::{
-    underline_style_from_modifier, CellData, CursorState, FrameData, PaneSurfacePatchRow,
-};
+use crate::protocol::{underline_style_from_modifier, CellData, FrameData};
 
 const REVERSED_MODIFIER: u16 = 1 << 6;
 const SYNC_OUTPUT_END: &[u8] = b"\x1b[?2026l";
@@ -113,71 +111,6 @@ impl BlitEncoder {
         self.last_visible_cursor = encoded.next_last_visible_cursor;
         self.last_cursor_shape = encoded.next_last_cursor_shape;
         self.last_frame = Some(frame);
-    }
-
-    pub(crate) fn is_current(&self, frame: &FrameData) -> bool {
-        self.last_frame.as_ref() == Some(frame)
-    }
-
-    pub(crate) fn encode_patch(
-        &self,
-        rows: &[PaneSurfacePatchRow],
-        cursor: Option<CursorState>,
-    ) -> Option<EncodedBlit> {
-        let frame = self.last_frame.as_ref()?;
-        if rows.iter().any(|row| !patch_row_fits(frame, row)) || patch_rows_overlap(rows) {
-            return None;
-        }
-        // Metadata revisions need no output when cells and cursor are unchanged.
-        if rows.is_empty() && cursor == frame.cursor {
-            return Some(EncodedBlit {
-                bytes: Vec::new(),
-                full: false,
-                next_last_visible_cursor: self.last_visible_cursor,
-                next_last_cursor_shape: self.last_cursor_shape,
-            });
-        }
-        let mut bytes = Vec::new();
-        let mut next_last_visible_cursor = self.last_visible_cursor;
-        let mut next_last_cursor_shape = self.last_cursor_shape;
-        blit_patch_to(
-            &mut bytes,
-            frame,
-            rows,
-            cursor,
-            &mut next_last_visible_cursor,
-            &mut next_last_cursor_shape,
-            repeat_ime_anchor_after_sync(),
-        );
-        Some(EncodedBlit {
-            bytes,
-            full: false,
-            next_last_visible_cursor,
-            next_last_cursor_shape,
-        })
-    }
-
-    pub(crate) fn commit_patch(
-        &mut self,
-        rows: &[PaneSurfacePatchRow],
-        cursor: Option<CursorState>,
-        encoded: EncodedBlit,
-    ) -> bool {
-        let Some(frame) = self.last_frame.as_mut() else {
-            return false;
-        };
-        for row in rows {
-            let start = usize::from(row.y) * usize::from(frame.width) + usize::from(row.x);
-            let end = start + row.cells.len();
-            let Some(target) = frame.cells.get_mut(start..end) else {
-                return false;
-            };
-            target.clone_from_slice(&row.cells);
-        }
-        frame.cursor = cursor;
-        self.last_visible_cursor = encoded.next_last_visible_cursor;
-        self.last_cursor_shape = encoded.next_last_cursor_shape;
-        true
     }
 }
 
@@ -397,117 +330,8 @@ fn build_sgr(fg: u32, bg: u32, modifier: u16) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Cell comparison
-// ---------------------------------------------------------------------------
-
-/// Checks if two cells are visually identical.
-fn cells_equal(a: &CellData, b: &CellData) -> bool {
-    a.symbol == b.symbol
-        && a.fg == b.fg
-        && a.bg == b.bg
-        && a.modifier == b.modifier
-        && a.hyperlink == b.hyperlink
-    // Skip flag is only for ratatui internal use, not visual.
-}
-
-// ---------------------------------------------------------------------------
 // Blitting
 // ---------------------------------------------------------------------------
-
-fn patch_rows_overlap(rows: &[PaneSurfacePatchRow]) -> bool {
-    if rows.len() < 2 {
-        return false;
-    }
-    let mut spans = rows
-        .iter()
-        .map(|row| (row.y, row.x, row.x.saturating_add(row.cells.len() as u16)))
-        .collect::<Vec<_>>();
-    spans.sort_unstable();
-    spans
-        .windows(2)
-        .any(|pair| pair[0].0 == pair[1].0 && pair[1].1 < pair[0].2)
-}
-
-fn patch_row_fits(frame: &FrameData, row: &PaneSurfacePatchRow) -> bool {
-    let Ok(len) = u16::try_from(row.cells.len()) else {
-        return false;
-    };
-    if row.y >= frame.height
-        || row.x.saturating_add(len) > frame.width
-        || row.cells.iter().any(|cell| cell.hyperlink.is_some())
-    {
-        return false;
-    }
-    let start = usize::from(row.y) * usize::from(frame.width) + usize::from(row.x);
-    let end = start + row.cells.len();
-    frame
-        .cells
-        .get(start..end)
-        .is_some_and(|cells| cells.iter().all(|cell| cell.hyperlink.is_none()))
-}
-
-fn blit_patch_to(
-    mut writer: impl Write,
-    frame: &FrameData,
-    rows: &[PaneSurfacePatchRow],
-    cursor: Option<CursorState>,
-    last_visible_cursor: &mut Option<(u16, u16)>,
-    last_cursor_shape: &mut u8,
-    repeat_ime_anchor: bool,
-) {
-    let _ = writer.write_all(b"\x1b[?2026h\x1b[?25l\x1b]8;;\x1b\\");
-    let mut last_sgr = String::new();
-    let mut last_style = None;
-    let mut active_hyperlink = None;
-    for row in rows {
-        let mut invalidated = 0usize;
-        let mut to_skip = 0usize;
-        let mut next_inline_col = None;
-        for (offset, cell) in row.cells.iter().enumerate() {
-            let col = row.x + offset as u16;
-            let idx = usize::from(row.y) * usize::from(frame.width) + usize::from(col);
-            let prev_cell = &frame.cells[idx];
-            if !cell.skip && (!cells_equal(cell, prev_cell) || invalidated > 0) && to_skip == 0 {
-                let cursor_position =
-                    (next_inline_col != Some(col) || invalidated > 0).then_some((col, row.y));
-                write_cell(
-                    &mut writer,
-                    cursor_position,
-                    cell,
-                    &mut last_sgr,
-                    &mut last_style,
-                    &mut active_hyperlink,
-                    frame,
-                );
-                next_inline_col = (cell.symbol.is_ascii() && cell_width(cell) == 1)
-                    .then_some(col.saturating_add(1));
-            }
-            to_skip = next_wide_skip(to_skip, cell);
-            let affected_width = cmp::max(cell_width(cell), cell_width(prev_cell));
-            invalidated = cmp::max(affected_width, invalidated).saturating_sub(1);
-        }
-    }
-    close_hyperlink(&mut writer, &mut active_hyperlink);
-    if !last_sgr.is_empty() {
-        let _ = writer.write_all(b"\x1b[0m");
-    }
-
-    let cursor_frame = FrameData {
-        cells: Vec::new(),
-        width: frame.width,
-        height: frame.height,
-        cursor,
-        hyperlinks: Vec::new(),
-        graphics: Vec::new(),
-    };
-    let host_cursor = resolve_host_cursor_state(&cursor_frame, last_visible_cursor);
-    write_host_cursor_state(&mut writer, host_cursor, last_cursor_shape);
-    let _ = writer.write_all(b"\x1b[?2026l");
-    if repeat_ime_anchor {
-        write_ime_anchor_cursor_state(&mut writer, host_cursor);
-    }
-    let _ = writer.flush();
-}
 
 fn blit_frame_to_with_cursor_memory_and_clear_policy(
     mut writer: impl Write,

@@ -68,7 +68,7 @@ pub fn stdin_reader_loop(
 ) {
     let stdin = io::stdin();
     let reader = stdin.lock();
-    let mut framer = RawInputByteFramer::for_host_input();
+    let mut framer = RawInputByteFramer::default();
     framer.set_host_escape_disambiguation_active(host_escape_disambiguation_active);
     if host_cell_size_query_sent {
         framer.host_cell_size_query_sent();
@@ -302,72 +302,6 @@ fn flush_unix_palette_input(
         .is_ok()
 }
 
-#[cfg(test)]
-fn windows_client_input_event_from_raw(
-    event: crate::raw_input::RawInputEvent,
-) -> Option<crate::protocol::ClientInputEvent> {
-    match event {
-        crate::raw_input::RawInputEvent::Text(text) => Some(
-            crate::protocol::ClientInputEvent::TextCommit(text.into_string()),
-        ),
-        crate::raw_input::RawInputEvent::Key(key) => {
-            let code = crate::protocol::ClientKeyCode::from_crossterm(key.code)?;
-            let modifiers = key.modifiers.bits();
-            let kind = crate::protocol::ClientKeyKind::from_crossterm(key.kind);
-            let source = if let Some(bytes) = key.vt_bytes() {
-                crate::protocol::ClientKeySource::Vt {
-                    bytes: bytes.to_vec(),
-                }
-            } else if let Some(record) = key.windows_record() {
-                crate::protocol::ClientKeySource::WindowsConsole { record }
-            } else {
-                crate::protocol::ClientKeySource::Synthesized
-            };
-            Some(crate::protocol::ClientInputEvent::Key {
-                code,
-                modifiers,
-                kind,
-                repeat_count: key.repeat_count,
-                generated_text: key.generated_text.clone(),
-                source,
-            })
-        }
-        crate::raw_input::RawInputEvent::Mouse(mouse) => {
-            Some(crate::protocol::ClientInputEvent::Mouse {
-                kind: crate::protocol::ClientMouseKind::from_crossterm(mouse.kind)?,
-                column: mouse.column,
-                row: mouse.row,
-                modifiers: mouse.modifiers.bits(),
-            })
-        }
-        crate::raw_input::RawInputEvent::Paste(text) => {
-            Some(crate::protocol::ClientInputEvent::Paste { text })
-        }
-        crate::raw_input::RawInputEvent::OuterFocusGained => {
-            Some(crate::protocol::ClientInputEvent::FocusGained)
-        }
-        crate::raw_input::RawInputEvent::OuterFocusLost => {
-            Some(crate::protocol::ClientInputEvent::FocusLost)
-        }
-        crate::raw_input::RawInputEvent::HostDefaultColor { kind, color } => {
-            Some(crate::protocol::ClientInputEvent::HostDefaultColor {
-                kind: match kind {
-                    crate::terminal::DefaultColorKind::Foreground => {
-                        crate::protocol::ClientHostDefaultColorKind::Foreground
-                    }
-                    crate::terminal::DefaultColorKind::Background => {
-                        crate::protocol::ClientHostDefaultColorKind::Background
-                    }
-                },
-                color: color.into(),
-            })
-        }
-        crate::raw_input::RawInputEvent::HostPaletteColors { .. }
-        | crate::raw_input::RawInputEvent::HostCellSizeReport { .. }
-        | crate::raw_input::RawInputEvent::Unsupported => None,
-    }
-}
-
 fn stdin_read_ready<R: AsRawFd>(reader: &R, timeout_ms: i32) -> Option<bool> {
     crate::platform::poll_fd_readable(reader.as_raw_fd(), timeout_ms).ok()
 }
@@ -559,8 +493,8 @@ mod tests {
     }
 
     #[test]
-    fn windows_repeated_escape_keeps_second_escape_pending() {
-        let mut framer = crate::raw_input::RawInputFramer::for_host_input();
+    fn repeated_escape_keeps_second_escape_pending() {
+        let mut framer = crate::raw_input::RawInputFramer::default();
 
         let events = framer.push(b"\x1b\x1b");
 
@@ -597,7 +531,7 @@ mod tests {
     }
 
     fn confirmed_disambiguation_framer() -> crate::raw_input::RawInputByteFramer {
-        let mut framer = crate::raw_input::RawInputByteFramer::for_host_input();
+        let mut framer = crate::raw_input::RawInputByteFramer::default();
         framer.set_host_escape_disambiguation_active(true);
         framer
     }
@@ -763,7 +697,7 @@ mod tests {
 
     #[test]
     fn legacy_alt_bracket_is_not_glued_to_following_key() {
-        let mut framer = crate::raw_input::RawInputByteFramer::for_host_input();
+        let mut framer = crate::raw_input::RawInputByteFramer::default();
         assert!(framer.push(b"\x1b[").is_empty());
 
         assert_eq!(
@@ -779,7 +713,7 @@ mod tests {
 
     #[test]
     fn captured_mouse_report_split_after_csi_survives_idle_gap() {
-        let mut framer = crate::raw_input::RawInputByteFramer::for_host_input();
+        let mut framer = crate::raw_input::RawInputByteFramer::default();
         assert_eq!(framer.push(b"\x1b[I"), vec![b"\x1b[I".to_vec()]);
         assert!(framer.push(b"\x1b[").is_empty());
 
@@ -845,57 +779,5 @@ mod tests {
         let mouse_timeout_ms =
             std::hint::black_box(crate::raw_input::MOUSE_ACTIVE_ESCAPE_SEQUENCE_FLUSH_TIMEOUT_MS);
         assert!(mouse_timeout_ms > 100);
-    }
-}
-
-#[cfg(test)]
-mod windows_tests {
-    use super::*;
-
-    #[test]
-    fn windows_pending_escape_sequence_converts_to_semantic_arrow() {
-        let mut framer = crate::raw_input::RawInputFramer::default();
-        assert!(framer.push(b"\x1b").is_empty());
-        assert!(framer.push(b"[").is_empty());
-        let events = framer.push(b"A");
-        assert_eq!(events.len(), 1);
-
-        let event = windows_client_input_event_from_raw(events.into_iter().next().unwrap())
-            .expect("raw arrow converts");
-        assert_eq!(
-            event,
-            crate::protocol::ClientInputEvent::Key {
-                code: crate::protocol::ClientKeyCode::Up,
-                modifiers: 0,
-                kind: crate::protocol::ClientKeyKind::Press,
-                repeat_count: 1,
-                generated_text: None,
-                source: crate::protocol::ClientKeySource::Vt {
-                    bytes: b"\x1b[A".to_vec()
-                },
-            }
-        );
-    }
-
-    #[test]
-    fn windows_bare_escape_flushes_to_semantic_escape() {
-        let mut framer = crate::raw_input::RawInputFramer::default();
-        assert!(framer.push(b"\x1b").is_empty());
-        let events = framer.flush_timeout();
-        assert_eq!(events.len(), 1);
-
-        let event = windows_client_input_event_from_raw(events.into_iter().next().unwrap())
-            .expect("raw escape converts");
-        assert_eq!(
-            event,
-            crate::protocol::ClientInputEvent::Key {
-                code: crate::protocol::ClientKeyCode::Esc,
-                modifiers: 0,
-                kind: crate::protocol::ClientKeyKind::Press,
-                repeat_count: 1,
-                generated_text: None,
-                source: crate::protocol::ClientKeySource::Vt { bytes: vec![0x1b] },
-            }
-        );
     }
 }

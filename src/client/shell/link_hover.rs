@@ -157,20 +157,6 @@ impl ClientShellState {
         self.link_hover = next;
     }
 
-    #[cfg(test)]
-    pub(super) fn link_hover_blocks_patch(
-        &self,
-        patch: &crate::protocol::PaneSurfacePatch,
-    ) -> bool {
-        self.link_hover.as_ref().is_some_and(|hover| {
-            !hover.regions.is_empty()
-                && patch
-                    .panes
-                    .iter()
-                    .any(|pane| pane.pane_id == hover.target.pane_id)
-        })
-    }
-
     pub(super) fn render_link_hover(
         &self,
         frame: &mut FrameData,

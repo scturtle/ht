@@ -582,7 +582,7 @@ mod tests {
         assert!(read_frame(&mut bytes.as_slice()).is_err());
     }
     pub(in crate::client::core) fn test_core(incoming: Receiver<io::Result<Frame>>) -> CoreRelay {
-        let child = crate::noninteractive_process::command(std::env::current_exe().unwrap())
+        let child = Command::new(std::env::current_exe().unwrap())
             .arg("--list")
             .stdin(Stdio::null())
             .stdout(Stdio::null())

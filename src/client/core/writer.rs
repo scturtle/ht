@@ -436,7 +436,7 @@ mod tests {
     #[test]
     fn real_child_pipe_timeout_and_owned_child_shutdown_do_not_hang() {
         use std::io::BufRead;
-        use std::process::{Child, Stdio};
+        use std::process::{Child, Command, Stdio};
         struct OwnedChild(Child);
         impl Drop for OwnedChild {
             fn drop(&mut self) {
@@ -445,7 +445,7 @@ mod tests {
             }
         }
         let mut child = OwnedChild(
-            crate::noninteractive_process::command(std::env::current_exe().unwrap())
+            Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
                     "client::core::writer::tests::blocked_pipe_child_fixture",

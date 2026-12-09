@@ -86,7 +86,6 @@ pub(super) fn ghostty_key_event_from_terminal_key(
         code => event.set_key(ghostty_key_from_key_code(code)?),
     }
     event.set_mods(mods);
-    event.set_composing(key.is_windows_dead_key());
 
     Some(event)
 }
@@ -132,15 +131,12 @@ pub(super) fn legacy_shell_key(key: crate::input::TerminalKey) -> crate::input::
                     KeyCode::Char(c.to_ascii_lowercase()),
                     KeyModifiers::CONTROL | alt,
                 )
-                .with_kind(key.kind)
-                .with_repeat_count(key.repeat_count),
+                .with_kind(key.kind),
             );
         }
         _ => return key,
     };
-    crate::input::TerminalKey::new(classic, alt)
-        .with_kind(key.kind)
-        .with_repeat_count(key.repeat_count)
+    crate::input::TerminalKey::new(classic, alt).with_kind(key.kind)
 }
 
 /// Second exception for panes that negotiated nothing: legacy encoding has no

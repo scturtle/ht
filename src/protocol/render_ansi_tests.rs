@@ -107,36 +107,19 @@ fn wide_spacer_contents_cannot_hide_following_changed_cells() {
             .map(|s| make_cell(s, 0, 0, 0))
             .to_vec(),
     );
-    for patch in [false, true] {
-        let mut host = crate::ghostty::Terminal::new(6, 1, 0).unwrap();
-        host.write(b"\x1b[?7l");
-        let mut encoder = BlitEncoder::new();
-        let initial = encoder.encode(&previous, false);
-        host.write(&initial.bytes);
-        encoder.commit(previous.clone(), initial);
-        let changed = if patch {
-            encoder
-                .encode_patch(
-                    &[PaneSurfacePatchRow {
-                        x: 0,
-                        y: 0,
-                        cells: next.cells.clone(),
-                    }],
-                    None,
-                )
-                .unwrap()
-        } else {
-            encoder.encode(&next, false)
-        };
-        host.write(&changed.bytes);
-        assert_eq!(
-            host.read_text_viewport((0, 0), (5, 0), true)
-                .unwrap()
-                .trim_end(),
-            "中文Z",
-            "patch={patch}"
-        );
-    }
+    let mut host = crate::ghostty::Terminal::new(6, 1, 0).unwrap();
+    host.write(b"\x1b[?7l");
+    let mut encoder = BlitEncoder::new();
+    let initial = encoder.encode(&previous, false);
+    host.write(&initial.bytes);
+    encoder.commit(previous, initial);
+    host.write(&encoder.encode(&next, false).bytes);
+    assert_eq!(
+        host.read_text_viewport((0, 0), (5, 0), true)
+            .unwrap()
+            .trim_end(),
+        "中文Z"
+    );
 }
 
 #[test]
@@ -685,172 +668,24 @@ fn encoder_forced_repaint_writes_all_cells_without_clearing() {
 }
 
 #[test]
-fn retained_patch_matches_full_diff_and_updates_the_encoder_baseline() {
-    let previous = make_frame(
-        4,
-        2,
-        vec![
-            make_cell("a", 0, 0, 0),
-            make_cell("b", 0, 0, 0),
-            make_cell("c", 0, 0, 0),
-            make_cell("d", 0, 0, 0),
-            make_cell("e", 0, 0, 0),
-            make_cell("f", 0, 0, 0),
-            make_cell("g", 0, 0, 0),
-            make_cell("h", 0, 0, 0),
-        ],
-    );
-    let mut encoder = BlitEncoder::new();
-    let initial = encoder.encode(&previous, false);
-    encoder.commit(previous.clone(), initial);
-
-    let rows = vec![PaneSurfacePatchRow {
-        x: 0,
-        y: 1,
-        cells: vec![
-            make_cell("E", 0, 0, 0),
-            make_cell("f", 0, 0, 0),
-            make_cell("G", 0, 0, 0),
-            make_cell("h", 0, 0, 0),
-        ],
-    }];
-    let cursor = Some(CursorState {
-        x: 3,
-        y: 1,
-        visible: true,
-        shape: 2,
-    });
-    let mut expected = previous;
-    expected.cells[4..8].clone_from_slice(&rows[0].cells);
-    expected.cursor = cursor.clone();
-
-    let full_diff = encoder.encode(&expected, false);
-    let patch = encoder
-        .encode_patch(&rows, cursor.clone())
-        .expect("valid retained patch");
-    assert_eq!(patch.bytes, full_diff.bytes);
-    assert!(encoder.commit_patch(&rows, cursor, patch));
-    assert!(encoder.is_current(&expected));
-}
-
-#[test]
-fn retained_patch_width_transition_matches_full_diff_with_following_cell() {
-    let previous = make_frame(
-        3,
-        1,
-        vec![
-            make_cell("界", 0, 0, 0),
-            make_cell("z", 0, 0, 0),
-            make_cell("q", 0, 0, 0),
-        ],
-    );
-    let mut encoder = BlitEncoder::new();
-    let initial = encoder.encode(&previous, false);
-    encoder.commit(previous.clone(), initial);
-
-    let rows = vec![PaneSurfacePatchRow {
-        x: 0,
-        y: 0,
-        cells: vec![make_cell("x", 0, 0, 0), make_cell("z", 0, 0, 0)],
-    }];
-    let mut expected = previous;
-    expected.cells[0..2].clone_from_slice(&rows[0].cells);
-
-    let full_diff = encoder.encode(&expected, false);
-    let patch = encoder
-        .encode_patch(&rows, None)
-        .expect("valid retained patch");
-    assert_eq!(patch.bytes, full_diff.bytes);
-}
-
-#[test]
-fn retained_patch_rejects_overlapping_rows() {
-    let frame = make_frame(
-        3,
-        1,
-        vec![
-            make_cell("a", 0, 0, 0),
-            make_cell("b", 0, 0, 0),
-            make_cell("c", 0, 0, 0),
-        ],
-    );
+fn cursor_only_frame_diff_moves_cursor_without_rewriting_cells() {
+    let mut frame = make_frame(3, 1, vec![make_cell("Z", 0, 0, 0); 3]);
     let mut encoder = BlitEncoder::new();
     let initial = encoder.encode(&frame, false);
-    encoder.commit(frame, initial);
-    let rows = vec![
-        PaneSurfacePatchRow {
-            x: 0,
-            y: 0,
-            cells: vec![make_cell("A", 0, 0, 0), make_cell("B", 0, 0, 0)],
-        },
-        PaneSurfacePatchRow {
-            x: 1,
-            y: 0,
-            cells: vec![make_cell("C", 0, 0, 0)],
-        },
-    ];
-
-    assert!(encoder.encode_patch(&rows, None).is_none());
-    let mut reversed = rows.clone();
-    reversed.reverse();
-    assert!(encoder.encode_patch(&reversed, None).is_none());
-
-    // Input order need not match screen order; touching runs are disjoint.
-    let disjoint = vec![
-        PaneSurfacePatchRow {
+    encoder.commit(frame.clone(), initial);
+    for visible in [false, true] {
+        frame.cursor = Some(CursorState {
             x: 2,
             y: 0,
-            cells: vec![make_cell("Z", 0, 0, 0)],
-        },
-        rows[0].clone(),
-    ];
-    assert!(encoder.encode_patch(&disjoint, None).is_some());
-}
-
-#[test]
-fn metadata_only_patches_do_not_write_but_cursor_changes_do() {
-    let mut frame = make_frame(3, 1, vec![make_cell("a", 0, 0, 0); 3]);
-    let mut encoder = BlitEncoder::new();
-    for cursor in [
-        None,
-        Some(CursorState {
-            x: 0,
-            y: 0,
-            visible: false,
+            visible,
             shape: 2,
-        }),
-        Some(CursorState {
-            x: 0,
-            y: 0,
-            visible: true,
-            shape: 2,
-        }),
-    ] {
-        frame.cursor = cursor.clone();
-        let initial = encoder.encode(&frame, false);
-        encoder.commit(frame.clone(), initial);
-        let encoded = encoder.encode_patch(&[], cursor.clone()).unwrap();
-        assert!(encoded.bytes.is_empty());
-        assert!(encoder.commit_patch(&[], cursor, encoded));
-        assert!(encoder.is_current(&frame));
-    }
-    for cursor in [
-        CursorState {
-            x: 2,
-            y: 0,
-            visible: false,
-            shape: 2,
-        },
-        CursorState {
-            x: 2,
-            y: 0,
-            visible: true,
-            shape: 2,
-        },
-    ] {
-        let encoded = encoder.encode_patch(&[], Some(cursor.clone())).unwrap();
-        assert!(String::from_utf8_lossy(&encoded.bytes).contains("\x1b[1;3H"));
-        assert!(encoder.commit_patch(&[], Some(cursor), encoded));
+        });
+        let diff = encoder.encode(&frame, false);
+        assert!(!diff.full);
+        let bytes = String::from_utf8_lossy(&diff.bytes);
+        assert!(bytes.contains("\x1b[1;3H"));
+        assert!(!bytes.contains('Z'));
+        encoder.commit(frame.clone(), diff);
     }
 }
 

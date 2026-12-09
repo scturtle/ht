@@ -1,7 +1,6 @@
 //! Presentation-only terminal state. Core is the sole PTY and process owner.
 mod cursor;
 mod input;
-mod kitty_keyboard;
 mod osc;
 mod terminal;
 #[cfg(test)]

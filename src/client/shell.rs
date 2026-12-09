@@ -28,8 +28,6 @@ mod pane_scroll;
 mod render;
 mod selection;
 mod state;
-#[cfg(test)]
-mod surface_patch;
 mod text_editor;
 mod word_selection;
 use text_editor::TextEditor;

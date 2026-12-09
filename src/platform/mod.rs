@@ -1,43 +1,6 @@
 // Platform support for the Core TUI: terminal I/O, input, files, and notifications.
 pub(crate) use unix_common::{client_terminal_identity, poll_fd_readable, read_fd};
 
-pub(crate) fn prepare_paste_text_for_pty(text: String) -> String {
-    prepare_paste_text_for_pty_platform(text)
-}
-
-fn prepare_paste_text_for_pty_platform(text: String) -> String {
-    text
-}
-
-#[cfg(test)]
-pub(crate) fn configure_background_command(command: &mut std::process::Command) {
-    configure_background_command_platform(command);
-}
-
-#[cfg(test)]
-fn configure_background_command_platform(_command: &mut std::process::Command) {}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PlatformCapabilities {
-    pub(crate) live_handoff: bool,
-    pub(crate) direct_terminal_attach: bool,
-    pub(crate) preserve_legacy_doubled_escape_input: bool,
-}
-
-pub(crate) const fn capabilities() -> PlatformCapabilities {
-    PlatformCapabilities {
-        live_handoff: true,
-        direct_terminal_attach: true,
-        preserve_legacy_doubled_escape_input: false,
-    }
-}
-
-/// The byte the host terminal sends for Backspace according to the tty's erase
-/// setting (e.g. `^H` for MobaXterm and PuTTY-style terminals), when known.
-pub(crate) fn terminal_erase_byte() -> Option<u8> {
-    unix_common::terminal_erase_byte()
-}
-
 /// Error kind marker for a terminal that momentarily has no usable grid.
 ///
 /// A window drag can sample a zero-sized grid before the terminal settles, so
@@ -101,8 +64,6 @@ pub(crate) fn take_terminal_resize_signal() -> bool {
 }
 
 mod unix_common;
-
-pub(crate) mod unix_image_files;
 
 mod linux;
 
