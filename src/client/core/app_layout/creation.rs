@@ -1,9 +1,7 @@
 //! App tab/space creation spawns once, then publishes via a layout CAS.
 use super::{array_field, decode, edit_document, install, project, read, DocumentRpc};
 use crate::{
-    actions::{
-        ActionResult, PaneInfo, PaneTarget, TabCreateParams, TabInfo, WorkspaceCreateParams,
-    },
+    actions::{ActionResult, PaneTarget, TabCreateParams, WorkspaceCreateParams},
     client::core::{
         model::{invalid, MAX_PANES},
         organization::validate_label,
@@ -151,15 +149,15 @@ impl Session {
         let cwd = p
             .cwd
             .or_else(|| self.app_spawn_cwd(&current.1, &plan.workspace));
-        let (tab, root_pane) = self.spawn_app_tab(current, plan, cwd, p.env, p.focus, None)?;
-        Ok(ActionResult::TabCreated { tab, root_pane })
+        self.spawn_app_tab(current, plan, cwd, p.env, p.focus, None)?;
+        Ok(ActionResult::Ok {})
     }
 
     pub(in crate::client::core) fn create_app_scrollback_tab(
         &mut self,
         p: PaneTarget,
     ) -> io::Result<ActionResult> {
-        let id = self.target(Some(&p.pane_id))?;
+        let id = self.target(&p.pane_id)?;
         let workspace = self
             .model
             .context(id)
@@ -190,9 +188,8 @@ impl Session {
             .as_str()
             .ok_or_else(|| invalid("Core terminal.read returned no text"))?;
         let file = crate::platform::ScrollbackFile::new(text)?;
-        let (tab, root_pane) =
-            self.spawn_app_tab(current, plan, cwd, HashMap::new(), true, Some(file))?;
-        Ok(ActionResult::TabCreated { tab, root_pane })
+        self.spawn_app_tab(current, plan, cwd, HashMap::new(), true, Some(file))?;
+        Ok(ActionResult::Ok {})
     }
 
     pub(in crate::client::core) fn create_app_workspace(
@@ -203,7 +200,7 @@ impl Session {
         let name = p.label.unwrap_or_default();
         validate_creation(&current.1, &name)?;
         if let Some(source) = &p.source_workspace_id {
-            self.model.workspace_info(source)?;
+            self.model.require_workspace(source)?;
         }
         let source = p
             .source_workspace_id
@@ -218,12 +215,8 @@ impl Session {
             }),
             String::new(),
         );
-        let (tab, root_pane) = self.spawn_app_tab(current, plan, cwd, p.env, p.focus, None)?;
-        Ok(ActionResult::WorkspaceCreated {
-            workspace: Box::new(self.model.workspace_info(&tab.workspace_id)?),
-            tab,
-            root_pane,
-        })
+        self.spawn_app_tab(current, plan, cwd, p.env, p.focus, None)?;
+        Ok(ActionResult::Ok {})
     }
 
     fn app_spawn_cwd(&self, value: &Value, workspace: &str) -> Option<String> {
@@ -246,7 +239,7 @@ impl Session {
         env: HashMap<String, String>,
         focus: bool,
         editor_file: Option<crate::platform::ScrollbackFile>,
-    ) -> io::Result<(TabInfo, PaneInfo)> {
+    ) -> io::Result<()> {
         let argv = editor_file.as_ref().map(|file| file.argv()).transpose()?;
         // Until the layout is confirmed, do not advertise the placement via
         // labels: the desktop App would independently adopt the new terminal.
@@ -290,10 +283,10 @@ impl Session {
         {
             tracing::warn!(%error, %address, "new App tab is published but placement labels could not be set");
         }
-        Ok((
-            self.model.tab_info(&plan.tab)?,
-            self.pane_info(self.target(Some(&address))?)?,
-        ))
+        // A published tab must still be in the installed projection, including
+        // for background creation where focus_tab did not validate the tab.
+        self.model.require_tab(&plan.tab)?;
+        self.model.require_pane_context(self.target(&address)?)
     }
 }
 

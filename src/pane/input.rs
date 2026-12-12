@@ -260,52 +260,41 @@ fn cell_center_px(index: u32, count: u32, extent: u32) -> Option<u32> {
     u32::try_from(start + end.saturating_sub(start) / 2).ok()
 }
 
-pub(super) fn ghostty_mouse_event_from_button_kind(
+pub(super) fn ghostty_mouse_event(
     kind: crossterm::event::MouseEventKind,
-    column: u16,
-    row: u16,
     modifiers: crossterm::event::KeyModifiers,
 ) -> Option<crate::ghostty::MouseEvent> {
-    let mut event = crate::ghostty::MouseEvent::new().ok()?;
-    let (action, button) = match kind {
-        crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left) => (
-            crate::ghostty::MOUSE_ACTION_PRESS,
-            Some(crate::ghostty::MOUSE_BUTTON_LEFT),
-        ),
-        crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Middle) => (
-            crate::ghostty::MOUSE_ACTION_PRESS,
-            Some(crate::ghostty::MOUSE_BUTTON_MIDDLE),
-        ),
-        crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Right) => (
-            crate::ghostty::MOUSE_ACTION_PRESS,
-            Some(crate::ghostty::MOUSE_BUTTON_RIGHT),
-        ),
-        crossterm::event::MouseEventKind::Up(crossterm::event::MouseButton::Left) => (
-            crate::ghostty::MOUSE_ACTION_RELEASE,
-            Some(crate::ghostty::MOUSE_BUTTON_LEFT),
-        ),
-        crossterm::event::MouseEventKind::Up(crossterm::event::MouseButton::Middle) => (
-            crate::ghostty::MOUSE_ACTION_RELEASE,
-            Some(crate::ghostty::MOUSE_BUTTON_MIDDLE),
-        ),
-        crossterm::event::MouseEventKind::Up(crossterm::event::MouseButton::Right) => (
-            crate::ghostty::MOUSE_ACTION_RELEASE,
-            Some(crate::ghostty::MOUSE_BUTTON_RIGHT),
-        ),
-        crossterm::event::MouseEventKind::Drag(crossterm::event::MouseButton::Left) => (
-            crate::ghostty::MOUSE_ACTION_MOTION,
-            Some(crate::ghostty::MOUSE_BUTTON_LEFT),
-        ),
-        crossterm::event::MouseEventKind::Drag(crossterm::event::MouseButton::Middle) => (
-            crate::ghostty::MOUSE_ACTION_MOTION,
-            Some(crate::ghostty::MOUSE_BUTTON_MIDDLE),
-        ),
-        crossterm::event::MouseEventKind::Drag(crossterm::event::MouseButton::Right) => (
-            crate::ghostty::MOUSE_ACTION_MOTION,
-            Some(crate::ghostty::MOUSE_BUTTON_RIGHT),
-        ),
-        _ => return None,
+    use crate::ghostty;
+    use crossterm::event::{MouseButton, MouseEventKind::*};
+
+    let button = |button| match button {
+        MouseButton::Left => ghostty::MOUSE_BUTTON_LEFT,
+        MouseButton::Middle => ghostty::MOUSE_BUTTON_MIDDLE,
+        MouseButton::Right => ghostty::MOUSE_BUTTON_RIGHT,
     };
+    let (action, button) = match kind {
+        Down(b) => (ghostty::MOUSE_ACTION_PRESS, Some(button(b))),
+        Up(b) => (ghostty::MOUSE_ACTION_RELEASE, Some(button(b))),
+        Drag(b) => (ghostty::MOUSE_ACTION_MOTION, Some(button(b))),
+        Moved => (ghostty::MOUSE_ACTION_MOTION, None),
+        ScrollUp => (
+            ghostty::MOUSE_ACTION_PRESS,
+            Some(ghostty::MOUSE_BUTTON_WHEEL_UP),
+        ),
+        ScrollDown => (
+            ghostty::MOUSE_ACTION_PRESS,
+            Some(ghostty::MOUSE_BUTTON_WHEEL_DOWN),
+        ),
+        ScrollLeft => (
+            ghostty::MOUSE_ACTION_PRESS,
+            Some(ghostty::MOUSE_BUTTON_WHEEL_LEFT),
+        ),
+        ScrollRight => (
+            ghostty::MOUSE_ACTION_PRESS,
+            Some(ghostty::MOUSE_BUTTON_WHEEL_RIGHT),
+        ),
+    };
+    let mut event = ghostty::MouseEvent::new().ok()?;
     event.set_action(action);
     if let Some(button) = button {
         event.set_button(button);
@@ -313,46 +302,6 @@ pub(super) fn ghostty_mouse_event_from_button_kind(
         event.clear_button();
     }
     event.set_mods(ghostty_mods_from_key_modifiers(modifiers));
-    event.set_position(column as f32, row as f32);
-    Some(event)
-}
-
-pub(super) fn ghostty_mouse_event_from_motion_kind(
-    kind: crossterm::event::MouseEventKind,
-    column: u16,
-    row: u16,
-    modifiers: crossterm::event::KeyModifiers,
-) -> Option<crate::ghostty::MouseEvent> {
-    if kind != crossterm::event::MouseEventKind::Moved {
-        return None;
-    }
-
-    let mut event = crate::ghostty::MouseEvent::new().ok()?;
-    event.set_action(crate::ghostty::MOUSE_ACTION_MOTION);
-    event.clear_button();
-    event.set_mods(ghostty_mods_from_key_modifiers(modifiers));
-    event.set_position(column as f32, row as f32);
-    Some(event)
-}
-
-pub(super) fn ghostty_mouse_event_from_wheel_kind(
-    kind: crossterm::event::MouseEventKind,
-    column: u16,
-    row: u16,
-    modifiers: crossterm::event::KeyModifiers,
-) -> Option<crate::ghostty::MouseEvent> {
-    let mut event = crate::ghostty::MouseEvent::new().ok()?;
-    event.set_action(crate::ghostty::MOUSE_ACTION_PRESS);
-    let button = match kind {
-        crossterm::event::MouseEventKind::ScrollUp => crate::ghostty::MOUSE_BUTTON_WHEEL_UP,
-        crossterm::event::MouseEventKind::ScrollDown => crate::ghostty::MOUSE_BUTTON_WHEEL_DOWN,
-        crossterm::event::MouseEventKind::ScrollLeft => crate::ghostty::MOUSE_BUTTON_WHEEL_LEFT,
-        crossterm::event::MouseEventKind::ScrollRight => crate::ghostty::MOUSE_BUTTON_WHEEL_RIGHT,
-        _ => return None,
-    };
-    event.set_button(button);
-    event.set_mods(ghostty_mods_from_key_modifiers(modifiers));
-    event.set_position(column as f32, row as f32);
     Some(event)
 }
 
@@ -380,34 +329,8 @@ fn ghostty_key_from_key_code(
         KeyCode::Delete => Some(ffi::GhosttyKey_GHOSTTY_KEY_DELETE),
         KeyCode::Insert => Some(ffi::GhosttyKey_GHOSTTY_KEY_INSERT),
         KeyCode::Esc => Some(ffi::GhosttyKey_GHOSTTY_KEY_ESCAPE),
-        KeyCode::F(n) => Some(match n {
-            1 => ffi::GhosttyKey_GHOSTTY_KEY_F1,
-            2 => ffi::GhosttyKey_GHOSTTY_KEY_F2,
-            3 => ffi::GhosttyKey_GHOSTTY_KEY_F3,
-            4 => ffi::GhosttyKey_GHOSTTY_KEY_F4,
-            5 => ffi::GhosttyKey_GHOSTTY_KEY_F5,
-            6 => ffi::GhosttyKey_GHOSTTY_KEY_F6,
-            7 => ffi::GhosttyKey_GHOSTTY_KEY_F7,
-            8 => ffi::GhosttyKey_GHOSTTY_KEY_F8,
-            9 => ffi::GhosttyKey_GHOSTTY_KEY_F9,
-            10 => ffi::GhosttyKey_GHOSTTY_KEY_F10,
-            11 => ffi::GhosttyKey_GHOSTTY_KEY_F11,
-            12 => ffi::GhosttyKey_GHOSTTY_KEY_F12,
-            13 => ffi::GhosttyKey_GHOSTTY_KEY_F13,
-            14 => ffi::GhosttyKey_GHOSTTY_KEY_F14,
-            15 => ffi::GhosttyKey_GHOSTTY_KEY_F15,
-            16 => ffi::GhosttyKey_GHOSTTY_KEY_F16,
-            17 => ffi::GhosttyKey_GHOSTTY_KEY_F17,
-            18 => ffi::GhosttyKey_GHOSTTY_KEY_F18,
-            19 => ffi::GhosttyKey_GHOSTTY_KEY_F19,
-            20 => ffi::GhosttyKey_GHOSTTY_KEY_F20,
-            21 => ffi::GhosttyKey_GHOSTTY_KEY_F21,
-            22 => ffi::GhosttyKey_GHOSTTY_KEY_F22,
-            23 => ffi::GhosttyKey_GHOSTTY_KEY_F23,
-            24 => ffi::GhosttyKey_GHOSTTY_KEY_F24,
-            25 => ffi::GhosttyKey_GHOSTTY_KEY_F25,
-            _ => return None,
-        }),
+        // The pinned Ghostty ABI assigns consecutive codes to F1..F25.
+        KeyCode::F(n @ 1..=25) => Some(ffi::GhosttyKey_GHOSTTY_KEY_F1 + u32::from(n - 1)),
         KeyCode::CapsLock => Some(ffi::GhosttyKey_GHOSTTY_KEY_CAPS_LOCK),
         KeyCode::ScrollLock => Some(ffi::GhosttyKey_GHOSTTY_KEY_SCROLL_LOCK),
         KeyCode::NumLock => Some(ffi::GhosttyKey_GHOSTTY_KEY_NUM_LOCK),
@@ -462,42 +385,9 @@ fn ghostty_key_from_char(base: char) -> Option<crate::ghostty::ffi::GhosttyKey> 
     use crate::ghostty::ffi;
 
     match base {
-        'a' => Some(ffi::GhosttyKey_GHOSTTY_KEY_A),
-        'b' => Some(ffi::GhosttyKey_GHOSTTY_KEY_B),
-        'c' => Some(ffi::GhosttyKey_GHOSTTY_KEY_C),
-        'd' => Some(ffi::GhosttyKey_GHOSTTY_KEY_D),
-        'e' => Some(ffi::GhosttyKey_GHOSTTY_KEY_E),
-        'f' => Some(ffi::GhosttyKey_GHOSTTY_KEY_F),
-        'g' => Some(ffi::GhosttyKey_GHOSTTY_KEY_G),
-        'h' => Some(ffi::GhosttyKey_GHOSTTY_KEY_H),
-        'i' => Some(ffi::GhosttyKey_GHOSTTY_KEY_I),
-        'j' => Some(ffi::GhosttyKey_GHOSTTY_KEY_J),
-        'k' => Some(ffi::GhosttyKey_GHOSTTY_KEY_K),
-        'l' => Some(ffi::GhosttyKey_GHOSTTY_KEY_L),
-        'm' => Some(ffi::GhosttyKey_GHOSTTY_KEY_M),
-        'n' => Some(ffi::GhosttyKey_GHOSTTY_KEY_N),
-        'o' => Some(ffi::GhosttyKey_GHOSTTY_KEY_O),
-        'p' => Some(ffi::GhosttyKey_GHOSTTY_KEY_P),
-        'q' => Some(ffi::GhosttyKey_GHOSTTY_KEY_Q),
-        'r' => Some(ffi::GhosttyKey_GHOSTTY_KEY_R),
-        's' => Some(ffi::GhosttyKey_GHOSTTY_KEY_S),
-        't' => Some(ffi::GhosttyKey_GHOSTTY_KEY_T),
-        'u' => Some(ffi::GhosttyKey_GHOSTTY_KEY_U),
-        'v' => Some(ffi::GhosttyKey_GHOSTTY_KEY_V),
-        'w' => Some(ffi::GhosttyKey_GHOSTTY_KEY_W),
-        'x' => Some(ffi::GhosttyKey_GHOSTTY_KEY_X),
-        'y' => Some(ffi::GhosttyKey_GHOSTTY_KEY_Y),
-        'z' => Some(ffi::GhosttyKey_GHOSTTY_KEY_Z),
-        '0' => Some(ffi::GhosttyKey_GHOSTTY_KEY_DIGIT_0),
-        '1' => Some(ffi::GhosttyKey_GHOSTTY_KEY_DIGIT_1),
-        '2' => Some(ffi::GhosttyKey_GHOSTTY_KEY_DIGIT_2),
-        '3' => Some(ffi::GhosttyKey_GHOSTTY_KEY_DIGIT_3),
-        '4' => Some(ffi::GhosttyKey_GHOSTTY_KEY_DIGIT_4),
-        '5' => Some(ffi::GhosttyKey_GHOSTTY_KEY_DIGIT_5),
-        '6' => Some(ffi::GhosttyKey_GHOSTTY_KEY_DIGIT_6),
-        '7' => Some(ffi::GhosttyKey_GHOSTTY_KEY_DIGIT_7),
-        '8' => Some(ffi::GhosttyKey_GHOSTTY_KEY_DIGIT_8),
-        '9' => Some(ffi::GhosttyKey_GHOSTTY_KEY_DIGIT_9),
+        // As with function keys, each physical key range is contiguous.
+        'a'..='z' => Some(ffi::GhosttyKey_GHOSTTY_KEY_A + (base as u32 - 'a' as u32)),
+        '0'..='9' => Some(ffi::GhosttyKey_GHOSTTY_KEY_DIGIT_0 + (base as u32 - '0' as u32)),
         '`' => Some(ffi::GhosttyKey_GHOSTTY_KEY_BACKQUOTE),
         '\\' => Some(ffi::GhosttyKey_GHOSTTY_KEY_BACKSLASH),
         '[' => Some(ffi::GhosttyKey_GHOSTTY_KEY_BRACKET_LEFT),

@@ -31,136 +31,35 @@ pub(super) struct DefaultColorTrackedEvent {
     pub(super) event: DefaultColorEvent,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum DefaultColorEventTrackerState {
-    #[default]
-    Ground,
-    Escape,
-    OscBody,
-    OscEscape,
-    IgnoreString,
-    IgnoreStringEscape,
-    OversizedOsc,
-    OversizedOscEscape,
-}
-
-fn is_ignored_string_intro(byte: u8) -> bool {
-    matches!(byte, b'P' | b'_' | b'^' | b'X')
-}
-
 #[derive(Debug, Default)]
 pub(super) struct DefaultColorEventTracker {
-    state: DefaultColorEventTrackerState,
-    body: Vec<u8>,
+    collector: OscStreamCollector,
     pending: Vec<DefaultColorTrackedEvent>,
 }
 
 impl DefaultColorEventTracker {
     pub(super) fn observe(&mut self, bytes: &[u8]) {
-        let mut cursor = 0;
-        while cursor < bytes.len() {
-            if matches!(
-                self.state,
-                DefaultColorEventTrackerState::Ground | DefaultColorEventTrackerState::IgnoreString
-            ) {
-                let Some(offset) = bytes[cursor..].iter().position(|&byte| byte == 0x1b) else {
-                    break;
-                };
-                cursor += offset;
-            }
-            let index = cursor;
-            let byte = bytes[cursor];
-            cursor += 1;
-            match self.state {
-                DefaultColorEventTrackerState::Ground => {
-                    if byte == 0x1b {
-                        self.state = DefaultColorEventTrackerState::Escape;
-                    }
-                }
-                DefaultColorEventTrackerState::Escape => {
-                    if byte == b']' {
-                        self.body.clear();
-                        self.state = DefaultColorEventTrackerState::OscBody;
-                    } else if is_ignored_string_intro(byte) {
-                        self.body.clear();
-                        self.state = DefaultColorEventTrackerState::IgnoreString;
-                    } else if byte == 0x1b {
-                        self.state = DefaultColorEventTrackerState::Escape;
-                    } else {
-                        self.state = DefaultColorEventTrackerState::Ground;
-                    }
-                }
-                DefaultColorEventTrackerState::OscBody => match byte {
-                    0x07 => {
-                        self.finalize(index + 1);
-                        self.state = DefaultColorEventTrackerState::Ground;
-                    }
-                    0x1b => self.state = DefaultColorEventTrackerState::OscEscape,
-                    _ => self.body.push(byte),
-                },
-                DefaultColorEventTrackerState::OscEscape => {
-                    if byte == b'\\' {
-                        self.finalize(index + 1);
-                        self.state = DefaultColorEventTrackerState::Ground;
-                    } else {
-                        self.body.push(0x1b);
-                        self.body.push(byte);
-                        self.state = DefaultColorEventTrackerState::OscBody;
-                    }
-                }
-                DefaultColorEventTrackerState::IgnoreString => {
-                    if byte == 0x1b {
-                        self.state = DefaultColorEventTrackerState::IgnoreStringEscape;
-                    }
-                }
-                DefaultColorEventTrackerState::IgnoreStringEscape => {
-                    if byte == b'\\' {
-                        self.state = DefaultColorEventTrackerState::Ground;
-                    } else if byte != 0x1b {
-                        self.state = DefaultColorEventTrackerState::IgnoreString;
-                    }
-                }
-                DefaultColorEventTrackerState::OversizedOsc => {
-                    if byte == 0x1b {
-                        self.state = DefaultColorEventTrackerState::OversizedOscEscape;
-                    } else if byte == 0x07 {
-                        self.state = DefaultColorEventTrackerState::Ground;
-                    }
-                }
-                DefaultColorEventTrackerState::OversizedOscEscape => {
-                    if byte == b'\\' {
-                        self.state = DefaultColorEventTrackerState::Ground;
-                    } else if byte != 0x1b {
-                        self.state = DefaultColorEventTrackerState::OversizedOsc;
-                    }
-                }
-            }
-
-            if self.body.len() > 1024 {
-                self.body.clear();
-                self.state = DefaultColorEventTrackerState::OversizedOsc;
-            }
-        }
-    }
-
-    fn finalize(&mut self, end_offset: usize) {
-        self.pending.extend(
-            parse_default_color_events(&self.body)
-                .into_iter()
-                .map(|event| DefaultColorTrackedEvent { end_offset, event }),
-        );
-        self.body.clear();
+        self.collector
+            .scan(bytes, OscPurpose::Color, |end_offset, body| {
+                self.pending.extend(
+                    parse_default_color_events(body)
+                        .into_iter()
+                        .map(|event| DefaultColorTrackedEvent { end_offset, event }),
+                );
+            });
     }
 
     pub(super) fn in_progress_event(&self) -> Option<DefaultColorEvent> {
         if !matches!(
-            self.state,
-            DefaultColorEventTrackerState::OscBody | DefaultColorEventTrackerState::OscEscape
+            self.collector.state,
+            OscStreamState::Body | OscStreamState::BodyEscape
         ) {
             return None;
         }
-        let mut events = parse_default_color_events(&self.body);
-        (events.len() == 1).then(|| events.remove(0))
+        match parse_default_color_events(&self.collector.body).as_slice() {
+            [event] => Some(*event),
+            _ => None,
+        }
     }
 
     pub(super) fn drain_pending(&mut self) -> Vec<DefaultColorTrackedEvent> {
@@ -256,16 +155,26 @@ enum OscStreamState {
     DiscardingEscape,
 }
 
-impl OscStreamCollector {
-    const MAX_BODY_BYTES: usize = 4096;
+#[derive(Clone, Copy)]
+enum OscPurpose {
+    Color,
+    Metadata,
+}
 
+impl OscStreamCollector {
     fn observe(&mut self, bytes: &[u8], mut receive: impl FnMut(&[u8])) {
+        self.scan(bytes, OscPurpose::Metadata, |_, body| receive(body));
+    }
+
+    fn scan(&mut self, bytes: &[u8], purpose: OscPurpose, mut receive: impl FnMut(usize, &[u8])) {
+        use OscStreamState::*;
+        let limit = match purpose {
+            OscPurpose::Color => 1024,
+            OscPurpose::Metadata => 4096,
+        };
         let mut cursor = 0;
         while cursor < bytes.len() {
-            if matches!(
-                self.state,
-                OscStreamState::Ground | OscStreamState::IgnoringString
-            ) {
+            if matches!(self.state, Ground | IgnoringString) {
                 let Some(offset) = bytes[cursor..].iter().position(|&byte| byte == 0x1b) else {
                     break;
                 };
@@ -273,97 +182,53 @@ impl OscStreamCollector {
             }
             let byte = bytes[cursor];
             cursor += 1;
-            match self.state {
-                OscStreamState::Ground => {
-                    if byte == 0x1b {
-                        self.state = OscStreamState::Escape;
-                    }
+            self.state = match (self.state, byte) {
+                (Ground | Escape, 0x1b) => Escape,
+                (Escape, b']') => Body,
+                (Escape, b'P' | b'_' | b'^' | b'X') => IgnoringString,
+                (Ground | Escape, _) => Ground,
+                (IgnoringStringEscape | DiscardingEscape, b'\\') | (Discarding, 0x07) => Ground,
+                (IgnoringString | IgnoringStringEscape, 0x1b) => IgnoringStringEscape,
+                (IgnoringString | IgnoringStringEscape, _) => IgnoringString,
+                (Discarding | DiscardingEscape, 0x1b) => DiscardingEscape,
+                (Discarding | DiscardingEscape, _) => Discarding,
+                (Body, 0x1b) => BodyEscape,
+                (Body, 0x07) | (BodyEscape, b'\\') => {
+                    receive(cursor, &self.body);
+                    self.body.clear();
+                    Ground
                 }
-                OscStreamState::Escape => match byte {
-                    b']' => {
-                        self.body.clear();
-                        self.state = OscStreamState::Body;
+                // Color replies treat a non-ST escape and the following byte
+                // as literal data. Metadata reinterprets BEL/ESC as delimiters.
+                (BodyEscape, 0x07) if matches!(purpose, OscPurpose::Metadata) => {
+                    if self.body.len() < limit {
+                        self.body.push(0x1b);
+                        receive(cursor, &self.body);
                     }
-                    0x1b => self.state = OscStreamState::Escape,
-                    byte if is_ignored_string_intro(byte) => {
-                        self.state = OscStreamState::IgnoringString;
-                    }
-                    _ => self.state = OscStreamState::Ground,
-                },
-                OscStreamState::Body => match byte {
-                    0x07 => self.finish(&mut receive),
-                    0x1b => self.state = OscStreamState::BodyEscape,
-                    _ => self.push(byte),
-                },
-                OscStreamState::BodyEscape => match byte {
-                    b'\\' => self.finish(&mut receive),
-                    0x07 => {
-                        self.push(0x1b);
-                        if matches!(self.state, OscStreamState::Body) {
-                            self.finish(&mut receive);
-                        } else {
-                            self.state = OscStreamState::Ground;
-                        }
-                    }
-                    0x1b => {
-                        self.push(0x1b);
-                        self.state = match self.state {
-                            OscStreamState::Body => OscStreamState::BodyEscape,
-                            OscStreamState::Discarding => OscStreamState::DiscardingEscape,
-                            state => state,
-                        };
-                    }
-                    _ => {
-                        self.push(0x1b);
-                        if matches!(self.state, OscStreamState::Body) {
-                            self.push(byte);
-                        }
-                    }
-                },
-                OscStreamState::IgnoringString => {
-                    if byte == 0x1b {
-                        self.state = OscStreamState::IgnoringStringEscape;
-                    }
+                    self.body.clear();
+                    Ground
                 }
-                OscStreamState::IgnoringStringEscape => {
-                    if byte == b'\\' {
-                        self.state = OscStreamState::Ground;
-                    } else if byte != 0x1b {
-                        self.state = OscStreamState::IgnoringString;
-                    }
+                (BodyEscape, 0x1b) if matches!(purpose, OscPurpose::Metadata) => {
+                    self.body.push(0x1b);
+                    BodyEscape
                 }
-                OscStreamState::Discarding => {
-                    if byte == 0x07 {
-                        self.state = OscStreamState::Ground;
-                    } else if byte == 0x1b {
-                        self.state = OscStreamState::DiscardingEscape;
+                (Body | BodyEscape, _) => {
+                    if self.state == BodyEscape {
+                        self.body.push(0x1b);
                     }
+                    self.body.push(byte);
+                    Body
                 }
-                OscStreamState::DiscardingEscape => {
-                    if byte == b'\\' {
-                        self.state = OscStreamState::Ground;
-                    } else if byte != 0x1b {
-                        self.state = OscStreamState::Discarding;
-                    }
-                }
+            };
+            if self.body.len() > limit {
+                self.body.clear();
+                self.state = if self.state == BodyEscape {
+                    DiscardingEscape
+                } else {
+                    Discarding
+                };
             }
         }
-    }
-
-    fn push(&mut self, byte: u8) {
-        self.body.push(byte);
-        if self.body.len() > Self::MAX_BODY_BYTES {
-            self.body.clear();
-            self.state = OscStreamState::Discarding;
-        } else {
-            self.state = OscStreamState::Body;
-        }
-    }
-
-    fn finish(&mut self, receive: &mut impl FnMut(&[u8])) {
-        receive(&self.body);
-        self.body.clear();
-        self.state = OscStreamState::Ground;
     }
 }
 
@@ -430,13 +295,13 @@ impl AgentOscStateTracker {
 
     /// Returns the latest retained OSC title, or `""` if none has been seen or
     /// the last title was an empty clear.
-    #[allow(dead_code)] // used by terminal.rs; full call chain wired in Stage C
+    #[cfg(test)]
     pub(super) fn latest_title(&self) -> &str {
         self.latest_title.as_deref().unwrap_or("")
     }
 
     /// Returns the latest retained OSC 9 progress payload, or `""` if none.
-    #[allow(dead_code)] // used by terminal.rs; full call chain wired in Stage C
+    #[cfg(test)]
     pub(super) fn latest_progress(&self) -> &str {
         self.latest_progress.as_deref().unwrap_or("")
     }
@@ -528,9 +393,7 @@ fn osc_debug_enabled_from_env() -> bool {
 }
 
 fn parse_osc_debug_event(body: &[u8]) -> Option<OscDebugEvent> {
-    let separator = body.iter().position(|byte| *byte == b';')?;
-    let command = &body[..separator];
-    let payload = &body[separator + 1..];
+    let (command, payload) = parse_agent_osc_body(body)?;
     if !matches!(command, b"0" | b"2" | b"9" | b"21337") {
         return None;
     }
@@ -634,8 +497,8 @@ mod tests {
                 bulk_stream.observe(chunk, |body| bodies.push(body.to_vec()));
                 assert_eq!(bulk_events.drain_pending(), expected_events);
                 assert_eq!(
-                    (bulk_events.state, &bulk_events.body),
-                    (scalar_events.state, &scalar_events.body)
+                    (bulk_events.collector.state, &bulk_events.collector.body),
+                    (scalar_events.collector.state, &scalar_events.collector.body)
                 );
                 assert_eq!(bodies, expected_bodies);
                 assert_eq!(
@@ -674,6 +537,26 @@ mod tests {
         collector.observe(b"\x1b\\\x1b]2;b\x1b\x07", |body| bodies.push(body.to_vec()));
 
         assert_eq!(bodies, vec![b"9;a\x1b".to_vec(), b"2;b\x1b".to_vec()]);
+    }
+
+    #[test]
+    fn color_tracker_keeps_non_st_escape_pairs_literal_and_respects_its_limit() {
+        let mut tracker = DefaultColorEventTracker::default();
+        tracker.observe(b"\x1b]10;?\x1b");
+        tracker.observe(b"\x07\x1b]11;?\x07");
+        // The first BEL belongs to ESC+BEL, not a fresh OSC terminator.
+        assert_eq!(tracker.drain_pending().len(), 1);
+        let mut data = b"\x1b]10;".to_vec();
+        data.extend(std::iter::repeat_n(b'x', 1022));
+        data.extend_from_slice(b"\x07\x1b]11;?\x07");
+        tracker.observe(&data);
+        assert_eq!(
+            tracker.drain_pending(),
+            [DefaultColorTrackedEvent {
+                end_offset: data.len(),
+                event: DefaultColorEvent::Query(DefaultColorQuery::Background),
+            }]
+        );
     }
 
     #[test]

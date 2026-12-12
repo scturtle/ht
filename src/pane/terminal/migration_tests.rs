@@ -5,7 +5,7 @@ use super::*;
 use crate::protocol::CellData;
 
 struct Harness {
-    pane: PaneTerminal,
+    pane: GhosttyPaneTerminal,
     width: u16,
     height: u16,
     effects: Effects,
@@ -37,7 +37,7 @@ impl Harness {
     fn new(width: u16, height: u16) -> Self {
         let terminal = crate::ghostty::Terminal::new(width, height, 256).unwrap();
         Self {
-            pane: PaneTerminal::new(GhosttyPaneTerminal::new(terminal).unwrap()),
+            pane: GhosttyPaneTerminal::new(terminal).unwrap(),
             width,
             height,
             effects: Effects::default(),
@@ -324,7 +324,7 @@ fn sparse_dirty_patches_preserve_coordinates_and_clipped_rows() {
         );
         assert!(patch.rows.iter().all(|(_, cells)| cells.len() == 8));
 
-        let core = terminal.pane.ghostty.core.lock().unwrap();
+        let core = terminal.pane.core.lock().unwrap();
         let mut iterator = crate::ghostty::RowIterator::new().unwrap();
         let mut rows = core
             .render_state
@@ -349,7 +349,7 @@ fn dirty_patch_fallback_keeps_previously_collected_rows_dirty() {
         terminal.pane.collect_dirty_patch(8, 6),
         TerminalDirtyPatchOutcome::Fallback
     ));
-    let core = terminal.pane.ghostty.core.lock().unwrap();
+    let core = terminal.pane.core.lock().unwrap();
     let mut iterator = crate::ghostty::RowIterator::new().unwrap();
     let mut rows = core
         .render_state
@@ -374,7 +374,7 @@ fn complete_history_replay_supports_plain_append() {
     source.write(b"\x1b[31mred\x1b[0m\r\nplain");
     let ansi = source.pane.recent_unwrapped_ansi(32);
     let mut restored = Harness::new(24, 4);
-    restored.pane.ghostty.seed_history_ansi(&ansi);
+    restored.pane.seed_history_ansi(&ansi);
     assert_eq!(
         restored.pane.recent_text_snapshot(32),
         source.pane.recent_text_snapshot(32)
@@ -416,7 +416,7 @@ fn render_scale_profile_sparse_dirty_patches() {
                             b"\x1b[12;40HY"
                         };
                         for pane in &panes {
-                            pane.pane.ghostty.core.lock().unwrap().terminal.write(bytes);
+                            pane.pane.core.lock().unwrap().terminal.write(bytes);
                         }
                     }
                     let start = std::time::Instant::now();

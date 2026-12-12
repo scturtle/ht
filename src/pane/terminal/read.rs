@@ -3,13 +3,13 @@
 
 use super::text::{terminal_cell_text, RetainedTextBuffer};
 use super::{
-    GhosttyPaneCore, GhosttyPaneTerminal, PaneTerminal, TerminalReadSnapshot,
-    TerminalSearchDirection, TerminalSearchWindow, TerminalTextPoint, TerminalWordMotion,
+    GhosttyPaneCore, GhosttyPaneTerminal, TerminalReadSnapshot, TerminalSearchDirection,
+    TerminalSearchWindow, TerminalTextPoint, TerminalWordMotion,
 };
 
 pub(super) const DEFAULT_DETECTION_ROWS: usize = 24;
 
-impl PaneTerminal {
+impl GhosttyPaneTerminal {
     pub(crate) fn search_text_window(
         &self,
         query: &str,
@@ -38,7 +38,7 @@ impl PaneTerminal {
         origin: TerminalTextPoint,
         right: bool,
     ) -> Option<TerminalTextPoint> {
-        let core = self.ghostty.core.lock().ok()?;
+        let core = self.core.lock().ok()?;
         let last_col = core.terminal.cols().ok()?.checked_sub(1)?;
         let next = if right {
             origin.col.saturating_add(1).min(last_col)
@@ -67,7 +67,7 @@ impl PaneTerminal {
         col: u16,
         motion: TerminalWordMotion,
     ) -> Option<TerminalTextPoint> {
-        let core = self.ghostty.core.lock().ok()?;
+        let core = self.core.lock().ok()?;
         let cols = core.terminal.cols().ok()?;
         let total_rows = core.terminal.total_rows().ok()?;
         let row = usize::try_from(row).ok()?;
@@ -130,7 +130,7 @@ impl PaneTerminal {
 
     /// Retained-buffer coordinates, independent of the user's scroll viewport.
     pub(crate) fn text_dimensions(&self) -> Option<(u16, usize)> {
-        let core = self.ghostty.core.lock().ok()?;
+        let core = self.core.lock().ok()?;
         Some((core.terminal.cols().ok()?, core.terminal.total_rows().ok()?))
     }
 
@@ -139,7 +139,7 @@ impl PaneTerminal {
         row: u32,
         direction: i8,
     ) -> Option<TerminalTextPoint> {
-        let core = self.ghostty.core.lock().ok()?;
+        let core = self.core.lock().ok()?;
         let total_rows = core.terminal.total_rows().ok()?;
         let current = usize::try_from(row).ok()?;
         if current >= total_rows || direction == 0 {
@@ -177,7 +177,7 @@ impl PaneTerminal {
 
     fn retained_text_buffer(&self) -> Option<(RetainedTextBuffer, crate::ghostty::ActiveScreen)> {
         let (cols, rows, active_screen) = {
-            let core = self.ghostty.core.lock().ok()?;
+            let core = self.core.lock().ok()?;
             let cols = core.terminal.cols().ok()?;
             let rows = core.terminal.screen_text_rows().ok()?;
             let active_screen = core.terminal.active_screen().ok()?;
@@ -185,9 +185,7 @@ impl PaneTerminal {
         };
         Some((RetainedTextBuffer::new_search(cols, rows, 0), active_screen))
     }
-}
 
-impl GhosttyPaneTerminal {
     pub fn extract_selection(&self, selection: &crate::selection::Selection) -> Option<String> {
         self.core
             .lock()

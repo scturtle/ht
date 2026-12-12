@@ -47,7 +47,7 @@ pub(super) fn image_source(
 }
 
 pub(super) fn set_forwarding(terminal: ffi::GhosttyTerminal, enabled: bool) -> Result<(), Error> {
-    let callback = if enabled && cfg!(target_os = "linux") {
+    let callback = if enabled {
         snapshot as *const () as *const c_void
     } else {
         ptr::null()
@@ -69,7 +69,7 @@ unsafe extern "C" fn snapshot(
     out: *mut ffi::GhosttyKittyImageFileBacking,
 ) -> bool {
     std::panic::catch_unwind(|| {
-        if request.is_null() || out.is_null() || !cfg!(target_os = "linux") {
+        if request.is_null() || out.is_null() {
             return false;
         }
         let request = unsafe { &*request };

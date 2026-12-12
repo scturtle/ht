@@ -6,9 +6,6 @@ mod actions;
 mod build_info;
 mod cli;
 mod client;
-// Historical configuration keys and projections remain parseable even when Core
-// does not implement the corresponding feature; no runtime is constructed here.
-#[allow(dead_code)]
 mod config;
 mod copy_mode;
 mod input;
@@ -18,7 +15,6 @@ mod logging;
 mod pane;
 mod platform;
 // Shared semantic messages and presentation data, not a legacy socket codec.
-#[allow(dead_code)]
 mod protocol;
 mod raw_input;
 mod render_prof;
@@ -79,8 +75,6 @@ const DEFAULT_CONFIG: &str = r##"# ~/.config/herdr/config.toml — uncomment set
 [advanced]
 # scrollback_limit_lines = 1000  # rows per pane at startup; 0 disables history
 "##;
-
-// Bundled at build time so the printed skill always matches this binary's release.
 
 fn args_as_utf8<I>(args: I) -> Result<Vec<String>, String>
 where

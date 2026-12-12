@@ -10,13 +10,10 @@ pub(super) fn continuation_only(events: &[ClientPaneInputEvent]) -> bool {
         matches!(
             event,
             ClientPaneInputEvent::Key {
-                kind: crate::protocol::ClientKeyKind::Release
-                    | crate::protocol::ClientKeyKind::Repeat,
+                kind: KeyEventKind::Release | KeyEventKind::Repeat,
                 ..
             } | ClientPaneInputEvent::Mouse {
-                kind: crate::protocol::ClientMouseKind::Up(_)
-                    | crate::protocol::ClientMouseKind::Drag(_)
-                    | crate::protocol::ClientMouseKind::Moved,
+                kind: MouseEventKind::Up(_) | MouseEventKind::Drag(_) | MouseEventKind::Moved,
                 ..
             }
         )
@@ -71,7 +68,7 @@ pub(in crate::client) fn encode(view: &View, events: &[ClientPaneInputEvent]) ->
                 modifiers,
                 lines,
             } => {
-                let kind = kind.to_crossterm();
+                let kind = *kind;
                 let modifiers = KeyModifiers::from_bits_truncate(*modifiers);
                 let position = match *position {
                     ClientMousePosition::Cell { column, row } => {
@@ -102,9 +99,7 @@ pub(in crate::client) fn encode(view: &View, events: &[ClientPaneInputEvent]) ->
                     match terminal.wheel_routing() {
                         Some(crate::pane::WheelRouting::MouseReport) => {
                             terminal.scroll_reset();
-                            if let Some(bytes) =
-                                terminal.encode_mouse_wheel(kind, position, modifiers)
-                            {
+                            if let Some(bytes) = terminal.encode_mouse(kind, position, modifiers) {
                                 output.extend(bytes);
                             }
                         }
@@ -129,16 +124,7 @@ pub(in crate::client) fn encode(view: &View, events: &[ClientPaneInputEvent]) ->
                     }
                     continue;
                 }
-                let bytes = match kind {
-                    MouseEventKind::Down(_) | MouseEventKind::Up(_) | MouseEventKind::Drag(_) => {
-                        terminal.encode_mouse_button(kind, position, modifiers)
-                    }
-                    MouseEventKind::Moved => {
-                        terminal.encode_mouse_motion(kind, position, modifiers)
-                    }
-                    _ => terminal.encode_mouse_wheel(kind, position, modifiers),
-                };
-                if let Some(bytes) = bytes {
+                if let Some(bytes) = terminal.encode_mouse(kind, position, modifiers) {
                     if kind != MouseEventKind::Moved {
                         terminal.scroll_reset();
                     }
@@ -153,10 +139,10 @@ pub(in crate::client) fn encode(view: &View, events: &[ClientPaneInputEvent]) ->
                 generated_text,
             } => {
                 let mut key = crate::input::TerminalKey::new(
-                    code.to_crossterm(),
+                    *code,
                     KeyModifiers::from_bits_truncate(*modifiers),
                 )
-                .with_kind(kind.to_crossterm())
+                .with_kind(*kind)
                 .with_generated_text(generated_text.clone());
                 if let Some(shifted) = shifted_codepoint {
                     key = key.with_shifted_codepoint(*shifted);

@@ -32,7 +32,7 @@ impl Session {
         &mut self,
         params: actions::PaneRenameParams,
     ) -> io::Result<actions::ActionResult> {
-        let id = self.target(Some(&params.pane_id))?;
+        let id = self.target(&params.pane_id)?;
         let address = self.model.records[&id].address.clone();
         let label = manual_pane_label(params.label.as_deref());
         // Existing Core contract: an empty value removes this key. No input,
@@ -53,9 +53,8 @@ impl Session {
             .facts = facts;
         self.model.revision += 1;
         self.snapshot_dirty = true;
-        Ok(actions::ActionResult::PaneInfo {
-            pane: self.pane_info(id)?,
-        })
+        self.model.require_pane_context(id)?;
+        Ok(actions::ActionResult::Ok {})
     }
 }
 

@@ -24,53 +24,11 @@ pub struct ClientSurfaceSize {
     pub rows: u16,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClientKeyKind {
-    Press,
-    Repeat,
-    Release,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum ClientKeyCode {
-    Backspace,
-    Enter,
-    Left,
-    Right,
-    Up,
-    Down,
-    Home,
-    End,
-    PageUp,
-    PageDown,
-    Tab,
-    BackTab,
-    Delete,
-    Insert,
-    Esc,
-    Char(char),
-    F(u8),
-    Null,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ClientMouseButton {
-    Left,
-    Right,
-    Middle,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClientMouseKind {
-    Down(ClientMouseButton),
-    Up(ClientMouseButton),
-    Drag(ClientMouseButton),
-    Moved,
-    ScrollUp,
-    ScrollDown,
-    ScrollLeft,
-    ScrollRight,
-}
+#[cfg(test)]
+pub use crossterm::event::MouseButton as ClientMouseButton;
+pub use crossterm::event::{
+    KeyCode as ClientKeyCode, KeyEventKind as ClientKeyKind, MouseEventKind as ClientMouseKind,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClientMousePosition {
@@ -118,167 +76,28 @@ pub enum ClientPaneInputEvent {
     Paste(String),
 }
 
-impl ClientKeyKind {
-    pub(crate) fn from_crossterm(kind: crossterm::event::KeyEventKind) -> Self {
-        match kind {
-            crossterm::event::KeyEventKind::Press => Self::Press,
-            crossterm::event::KeyEventKind::Repeat => Self::Repeat,
-            crossterm::event::KeyEventKind::Release => Self::Release,
-        }
-    }
-
-    pub(crate) fn to_crossterm(self) -> crossterm::event::KeyEventKind {
-        match self {
-            Self::Press => crossterm::event::KeyEventKind::Press,
-            Self::Repeat => crossterm::event::KeyEventKind::Repeat,
-            Self::Release => crossterm::event::KeyEventKind::Release,
-        }
-    }
-}
-
-impl ClientKeyCode {
-    pub(crate) fn from_crossterm(code: crossterm::event::KeyCode) -> Option<Self> {
-        use crossterm::event::KeyCode;
-        Some(match code {
-            KeyCode::Backspace => Self::Backspace,
-            KeyCode::Enter => Self::Enter,
-            KeyCode::Left => Self::Left,
-            KeyCode::Right => Self::Right,
-            KeyCode::Up => Self::Up,
-            KeyCode::Down => Self::Down,
-            KeyCode::Home => Self::Home,
-            KeyCode::End => Self::End,
-            KeyCode::PageUp => Self::PageUp,
-            KeyCode::PageDown => Self::PageDown,
-            KeyCode::Tab => Self::Tab,
-            KeyCode::BackTab => Self::BackTab,
-            KeyCode::Delete => Self::Delete,
-            KeyCode::Insert => Self::Insert,
-            KeyCode::Esc => Self::Esc,
-            KeyCode::Char(ch) => Self::Char(ch),
-            KeyCode::F(n) => Self::F(n),
-            KeyCode::Null => Self::Null,
-            _ => return None,
-        })
-    }
-
-    pub(crate) fn to_crossterm(&self) -> crossterm::event::KeyCode {
-        use crossterm::event::KeyCode;
-        match self {
-            Self::Backspace => KeyCode::Backspace,
-            Self::Enter => KeyCode::Enter,
-            Self::Left => KeyCode::Left,
-            Self::Right => KeyCode::Right,
-            Self::Up => KeyCode::Up,
-            Self::Down => KeyCode::Down,
-            Self::Home => KeyCode::Home,
-            Self::End => KeyCode::End,
-            Self::PageUp => KeyCode::PageUp,
-            Self::PageDown => KeyCode::PageDown,
-            Self::Tab => KeyCode::Tab,
-            Self::BackTab => KeyCode::BackTab,
-            Self::Delete => KeyCode::Delete,
-            Self::Insert => KeyCode::Insert,
-            Self::Esc => KeyCode::Esc,
-            Self::Char(ch) => KeyCode::Char(*ch),
-            Self::F(n) => KeyCode::F(*n),
-            Self::Null => KeyCode::Null,
-        }
-    }
-}
-
-impl ClientMouseButton {
-    pub(crate) fn from_crossterm(button: crossterm::event::MouseButton) -> Self {
-        match button {
-            crossterm::event::MouseButton::Left => Self::Left,
-            crossterm::event::MouseButton::Right => Self::Right,
-            crossterm::event::MouseButton::Middle => Self::Middle,
-        }
-    }
-
-    pub(crate) fn to_crossterm(self) -> crossterm::event::MouseButton {
-        match self {
-            Self::Left => crossterm::event::MouseButton::Left,
-            Self::Right => crossterm::event::MouseButton::Right,
-            Self::Middle => crossterm::event::MouseButton::Middle,
-        }
-    }
-}
-
-impl ClientMouseKind {
-    pub(crate) fn from_crossterm(kind: crossterm::event::MouseEventKind) -> Option<Self> {
-        use crossterm::event::MouseEventKind;
-        Some(match kind {
-            MouseEventKind::Down(button) => Self::Down(ClientMouseButton::from_crossterm(button)),
-            MouseEventKind::Up(button) => Self::Up(ClientMouseButton::from_crossterm(button)),
-            MouseEventKind::Drag(button) => Self::Drag(ClientMouseButton::from_crossterm(button)),
-            MouseEventKind::Moved => Self::Moved,
-            MouseEventKind::ScrollUp => Self::ScrollUp,
-            MouseEventKind::ScrollDown => Self::ScrollDown,
-            MouseEventKind::ScrollLeft => Self::ScrollLeft,
-            MouseEventKind::ScrollRight => Self::ScrollRight,
-        })
-    }
-
-    pub(crate) fn to_crossterm(self) -> crossterm::event::MouseEventKind {
-        use crossterm::event::MouseEventKind;
-        match self {
-            Self::Down(button) => MouseEventKind::Down(button.to_crossterm()),
-            Self::Up(button) => MouseEventKind::Up(button.to_crossterm()),
-            Self::Drag(button) => MouseEventKind::Drag(button.to_crossterm()),
-            Self::Moved => MouseEventKind::Moved,
-            Self::ScrollUp => MouseEventKind::ScrollUp,
-            Self::ScrollDown => MouseEventKind::ScrollDown,
-            Self::ScrollLeft => MouseEventKind::ScrollLeft,
-            Self::ScrollRight => MouseEventKind::ScrollRight,
-        }
-    }
-}
-
 impl ClientPaneInputEvent {
     pub(crate) fn from_terminal_key(key: crate::input::TerminalKey) -> Option<Self> {
+        use ClientKeyCode::*;
+        // Only forward keys supported by the pane encoder.
+        match key.code {
+            Backspace | Enter | Left | Right | Up | Down | Home | End | PageUp | PageDown | Tab
+            | BackTab | Delete | Insert | Esc | Char(_) | F(_) | Null => {}
+            _ => return None,
+        }
         Some(Self::Key {
-            code: ClientKeyCode::from_crossterm(key.code)?,
+            code: key.code,
             modifiers: key.modifiers.bits(),
-            kind: ClientKeyKind::from_crossterm(key.kind),
+            kind: key.kind,
             shifted_codepoint: key.shifted_codepoint,
             generated_text: key.generated_text,
         })
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ClientHostColor {
-    pub r: u8,
-    pub g: u8,
-    pub b: u8,
-}
-
-impl From<crate::terminal::RgbColor> for ClientHostColor {
-    fn from(color: crate::terminal::RgbColor) -> Self {
-        Self {
-            r: color.r,
-            g: color.g,
-            b: color.b,
-        }
-    }
-}
-
-impl From<ClientHostColor> for crate::terminal::RgbColor {
-    fn from(color: ClientHostColor) -> Self {
-        Self {
-            r: color.r,
-            g: color.g,
-            b: color.b,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClientHostDefaultColorKind {
-    Foreground,
-    Background,
-}
+pub use crate::terminal::{
+    DefaultColorKind as ClientHostDefaultColorKind, RgbColor as ClientHostColor,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientHostThemeUpdate {
@@ -600,12 +419,7 @@ pub struct SurfaceGraphicsSource {
     pub image_id: u32,
 }
 
-#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
-pub enum SurfaceGraphicsFormat {
-    Rgb,
-    Rgba,
-    Png,
-}
+pub use crate::ghostty::KittyImageFormat as SurfaceGraphicsFormat;
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
 pub struct SurfaceGraphicsAssetKey {

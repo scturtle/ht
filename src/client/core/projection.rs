@@ -1,14 +1,10 @@
 //! Existing endpoint/TUI projections of the shared organization and local focus.
 use super::{
-    model::{invalid, status, Model},
-    organization::{Tab, Workspace},
+    model::{status, Model},
+    organization::Workspace,
     tab_layout::TabLayout,
 };
-use crate::{
-    actions::{self, AgentStatus},
-    protocol::*,
-};
-use std::io;
+use crate::{actions::AgentStatus, protocol::*};
 
 fn higher_priority_status(left: AgentStatus, right: AgentStatus) -> AgentStatus {
     std::cmp::max_by_key(left, right, |state| match state {
@@ -20,21 +16,7 @@ fn higher_priority_status(left: AgentStatus, right: AgentStatus) -> AgentStatus 
     })
 }
 
-fn aggregate(values: impl Iterator<Item = AgentStatus>) -> AgentStatus {
-    values.fold(AgentStatus::Unknown, higher_priority_status)
-}
-
 impl Model {
-    fn tab_status(&self, tab: &Tab<TabLayout>) -> AgentStatus {
-        aggregate(
-            tab.panes
-                .pane_ids()
-                .iter()
-                .filter_map(|id| self.records.get(id))
-                .map(|r| status(&r.facts)),
-        )
-    }
-
     fn workspace_name(&self, workspace: &Workspace<TabLayout>) -> String {
         if !workspace.label.is_empty() {
             return workspace.label.clone();
@@ -51,49 +33,6 @@ impl Model {
             )
     }
 
-    pub fn workspace_info(&self, key: &str) -> io::Result<actions::WorkspaceInfo> {
-        let (index, w) = self
-            .organization
-            .workspaces
-            .iter()
-            .enumerate()
-            .find(|(_, w)| w.id == key)
-            .ok_or_else(|| invalid("Core workspace not found"))?;
-        Ok(actions::WorkspaceInfo {
-            workspace_id: w.id.clone(),
-            // The original reported the workspace's position, not a counter.
-            number: index + 1,
-            label: self.workspace_name(w),
-            focused: self.active_workspace == key,
-            pane_count: w.tabs.iter().map(|t| t.panes.pane_ids().len()).sum(),
-            tab_count: w.tabs.len(),
-            active_tab_id: self.active_tabs.get(key).cloned().unwrap_or_default(),
-            agent_status: aggregate(w.tabs.iter().map(|t| self.tab_status(t))),
-        })
-    }
-    pub fn tab_info(&self, key: &str) -> io::Result<actions::TabInfo> {
-        let (w, index, t) = self
-            .organization
-            .workspaces
-            .iter()
-            .find_map(|w| {
-                w.tabs
-                    .iter()
-                    .enumerate()
-                    .find(|(_, t)| t.id == key)
-                    .map(|(i, t)| (w, i, t))
-            })
-            .ok_or_else(|| invalid("Core tab not found"))?;
-        Ok(actions::TabInfo {
-            tab_id: t.id.clone(),
-            workspace_id: w.id.clone(),
-            number: index + 1,
-            label: t.display_name(index),
-            focused: self.active_workspace == w.id && self.active_tab() == Some(key),
-            pane_count: t.panes.pane_ids().len(),
-            agent_status: self.tab_status(t),
-        })
-    }
     pub fn snapshot(&self) -> ClientShellSnapshot {
         let mut panes = Vec::new();
         let mut agents = Vec::new();

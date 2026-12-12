@@ -127,10 +127,27 @@ impl Model {
             .flat_map(|w| &w.tabs)
             .map(|t| (t.id.as_str(), &t.panes))
     }
-    pub fn focus_workspace(&mut self, id: &str) -> io::Result<()> {
+    pub fn require_workspace(&self, id: &str) -> io::Result<()> {
         if !self.organization.workspaces.iter().any(|w| w.id == id) {
             return Err(invalid("Core workspace not found"));
         }
+        Ok(())
+    }
+
+    pub fn require_tab(&self, id: &str) -> io::Result<()> {
+        self.tab_layout(id)
+            .ok_or_else(|| invalid("Core tab not found"))?;
+        Ok(())
+    }
+
+    pub fn require_pane_context(&self, id: PaneId) -> io::Result<()> {
+        self.context(id)
+            .ok_or_else(|| invalid("pane has no workspace"))?;
+        Ok(())
+    }
+
+    pub fn focus_workspace(&mut self, id: &str) -> io::Result<()> {
+        self.require_workspace(id)?;
         self.active_workspace = id.into();
         self.record_focus();
         self.revision += 1;

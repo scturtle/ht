@@ -477,13 +477,13 @@ impl Session {
                     ClientHostDefaultColorKind::Foreground => ("fg", &mut self.theme.foreground),
                     ClientHostDefaultColorKind::Background => ("bg", &mut self.theme.background),
                 };
-                *target = Some(color.into());
+                *target = Some(color);
                 self.display[key] =
                     json!(format!("#{:02x}{:02x}{:02x}", color.r, color.g, color.b));
             }
             ClientHostThemeUpdate::PaletteColors(colors) => {
                 for (index, color) in colors {
-                    self.theme = self.theme.with_palette_color(index, color.into());
+                    self.theme = self.theme.with_palette_color(index, color);
                 }
             }
         }

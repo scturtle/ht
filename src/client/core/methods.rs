@@ -1,7 +1,7 @@
 //! Typed UI action support and dispatch for the Core adapter.
 use super::{
     input,
-    model::{invalid, status, MAX_PANES},
+    model::{invalid, MAX_PANES},
     session::Session,
     transport::DATA,
     CoreCommand, CoreEvent,
@@ -41,55 +41,18 @@ impl Session {
             "size":{"cols":self.size.cols.max(4),"rows":self.size.rows.max(2)},"display":{}}),
         )
     }
-    pub(super) fn target(&self, address: Option<&str>) -> io::Result<PaneId> {
-        match address {
-            Some(address) => self.model.id(address),
-            None => self.model.focused(),
-        }
-        .ok_or_else(|| invalid("Core pane not found"))
+    pub(super) fn target(&self, address: &str) -> io::Result<PaneId> {
+        self.model
+            .id(address)
+            .ok_or_else(|| invalid("Core pane not found"))
     }
-    pub(super) fn pane_info(&self, id: PaneId) -> io::Result<actions::PaneInfo> {
-        let record = self
-            .model
-            .records
+    fn target_view(&self, address: &str) -> io::Result<(PaneId, &super::view::View)> {
+        let id = self.target(address)?;
+        let view = self
+            .views
             .get(&id)
-            .ok_or_else(|| invalid("Core pane not found"))?;
-        let facts = &record.facts;
-        let view = self.views.get(&id);
-        let text = |key| facts[key].as_str().map(str::to_owned);
-        Ok(actions::PaneInfo {
-            pane_id: record.address.clone(),
-            terminal_id: record.address.clone(),
-            workspace_id: self
-                .model
-                .context(id)
-                .ok_or_else(|| invalid("pane has no workspace"))?
-                .0
-                .id
-                .clone(),
-            tab_id: self
-                .model
-                .context(id)
-                .ok_or_else(|| invalid("pane has no tab"))?
-                .1
-                .id
-                .clone(),
-            focused: self.model.focused() == Some(id),
-            cwd: text("cwd"),
-            foreground_cwd: text("last_cwd"),
-            label: super::metadata::pane_label(facts),
-            terminal_title: text("title"),
-            display_agent: facts["status"]["app"].as_str().map(str::to_owned),
-            agent_status: status(facts),
-            scroll: view.and_then(|v| v.terminal.scroll_metrics()).map(|s| {
-                actions::PaneScrollInfo {
-                    offset_from_bottom: s.offset_from_bottom as u64,
-                    max_offset_from_bottom: s.max_offset_from_bottom as u64,
-                    viewport_rows: s.viewport_rows as u64,
-                }
-            }),
-            revision: view.map_or(0, |v| v.revision),
-        })
+            .ok_or_else(|| invalid("Core view missing"))?;
+        Ok((id, view))
     }
 
     fn execute(&mut self, method: actions::Action) -> io::Result<actions::ActionResult> {
@@ -104,11 +67,9 @@ impl Session {
             | M::TabRename(_)
             | M::TabMove(_) => self.organization_action(method),
             M::PaneFocus(p) => {
-                let id = self.target(Some(&p.pane_id))?;
+                let id = self.target(&p.pane_id)?;
                 self.model.focus(id)?;
-                Ok(R::PaneInfo {
-                    pane: self.pane_info(id)?,
-                })
+                Ok(R::Ok {})
             }
             M::PaneFocusPrevious(()) => {
                 self.model.focus_previous()?;
@@ -117,47 +78,36 @@ impl Session {
             M::PaneRename(p) => self.rename_pane(p),
             M::PaneEditScrollback(p) => self.create_app_scrollback_tab(p),
             M::PaneClose(p) => {
-                let id = self.target(Some(&p.pane_id))?;
+                let id = self.target(&p.pane_id)?;
                 let address = self.model.records[&id].address.clone();
                 super::app_layout::close_terminal(&mut self.core, &address)?;
                 self.model.remove(id);
                 Ok(R::Ok {})
             }
             M::PaneScroll(p) => {
-                let id = self.target(Some(&p.pane_id))?;
-                let view = self
-                    .views
-                    .get(&id)
-                    .ok_or_else(|| invalid("Core view missing"))?;
+                let (id, view) = self.target_view(&p.pane_id)?;
                 view.terminal.set_scroll_offset_from_bottom(
                     usize::try_from(p.offset_from_bottom).unwrap_or(usize::MAX),
                 );
-                Ok(R::PaneInfo {
-                    pane: self.pane_info(id)?,
+                self.model.require_pane_context(id)?;
+                Ok(R::PaneScrolled {
+                    pane_id: p.pane_id,
+                    offset_from_bottom: view
+                        .terminal
+                        .scroll_metrics()
+                        .map(|s| s.offset_from_bottom),
                 })
             }
             M::PaneCopyMotion(p) => {
-                let id = self.target(Some(&p.pane_id))?;
-                let view = self
-                    .views
-                    .get(&id)
-                    .ok_or_else(|| invalid("Core view missing"))?;
+                let (id, view) = self.target_view(&p.pane_id)?;
                 super::copy::motion(view, id, p)
             }
             M::PaneCopySearch(p) => {
-                let id = self.target(Some(&p.pane_id))?;
-                let view = self
-                    .views
-                    .get(&id)
-                    .ok_or_else(|| invalid("Core view missing"))?;
+                let (_, view) = self.target_view(&p.pane_id)?;
                 super::copy::search(view, p)
             }
             M::PaneSelectionRead(p) => {
-                let id = self.target(Some(&p.pane_id))?;
-                let view = self
-                    .views
-                    .get(&id)
-                    .ok_or_else(|| invalid("Core view missing"))?;
+                let (id, view) = self.target_view(&p.pane_id)?;
                 if p.content_revision.is_some_and(|r| r != view.revision) {
                     return Err(io::Error::other("stale_content"));
                 }
@@ -255,20 +205,17 @@ impl Session {
                         Ok(result)
                     }
                     Err(error) => {
-                        let code = if error.to_string() == "stale_content" {
-                            "stale_content"
-                        } else if error.to_string() == "query_too_large" {
-                            "query_too_large"
-                        } else if error.to_string() == "copy_motion_unavailable" {
-                            "copy_motion_unavailable"
-                        } else if error.kind() == io::ErrorKind::Unsupported {
-                            "unsupported_method"
-                        } else {
-                            "core_action_failed"
+                        let message = error.to_string();
+                        let code = match message.as_str() {
+                            "stale_content" | "query_too_large" | "copy_motion_unavailable" => {
+                                message.as_str()
+                            }
+                            _ if error.kind() == io::ErrorKind::Unsupported => "unsupported_method",
+                            _ => "core_action_failed",
                         };
                         Err(CoreActionError {
                             code: Some(code.to_owned()),
-                            message: error.to_string(),
+                            message,
                         })
                     }
                 };

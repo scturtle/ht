@@ -17,28 +17,18 @@ fn is_ctrl_bracket_key(key: &crate::input::TerminalKey) -> bool {
 }
 
 fn host_theme_update(event: &RawInputEvent) -> Option<crate::protocol::ClientHostThemeUpdate> {
-    use crate::protocol::{ClientHostDefaultColorKind, ClientHostThemeUpdate};
+    use crate::protocol::ClientHostThemeUpdate;
 
     match event {
         RawInputEvent::HostDefaultColor { kind, color } => {
             Some(ClientHostThemeUpdate::DefaultColor {
-                kind: match kind {
-                    crate::terminal::DefaultColorKind::Foreground => {
-                        ClientHostDefaultColorKind::Foreground
-                    }
-                    crate::terminal::DefaultColorKind::Background => {
-                        ClientHostDefaultColorKind::Background
-                    }
-                },
-                color: (*color).into(),
+                kind: *kind,
+                color: *color,
             })
         }
-        RawInputEvent::HostPaletteColors { colors } => Some(ClientHostThemeUpdate::PaletteColors(
-            colors
-                .iter()
-                .map(|(index, color)| (*index, (*color).into()))
-                .collect(),
-        )),
+        RawInputEvent::HostPaletteColors { colors } => {
+            Some(ClientHostThemeUpdate::PaletteColors(colors.clone()))
+        }
         _ => None,
     }
 }
@@ -281,9 +271,7 @@ impl ClientShellState {
         if let Some(gesture) = self.pane_mouse_gesture.take() {
             self.send_pane_mouse(
                 &gesture.hit,
-                crate::protocol::ClientMouseKind::Up(
-                    crate::protocol::ClientMouseButton::from_crossterm(gesture.button),
-                ),
+                crossterm::event::MouseEventKind::Up(gesture.button),
                 gesture.last_position,
                 gesture.last_modifiers,
                 outcome,

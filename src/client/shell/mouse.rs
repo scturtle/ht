@@ -1002,9 +1002,7 @@ impl ClientShellState {
         outcome: &mut ClientShellInput,
     ) {
         let position = self.pane_mouse_position(&hit, mouse);
-        let kind = crate::protocol::ClientMouseKind::Down(
-            crate::protocol::ClientMouseButton::from_crossterm(button),
-        );
+        let kind = MouseEventKind::Down(button);
         self.send_pane_mouse(&hit, kind, position, mouse.modifiers, outcome);
         self.pane_mouse_gesture = Some(ClientPaneMouseGesture {
             hit,
@@ -1048,12 +1046,9 @@ impl ClientShellState {
         mouse: MouseEvent,
         outcome: &mut ClientShellInput,
     ) {
-        let Some(kind) = crate::protocol::ClientMouseKind::from_crossterm(mouse.kind) else {
-            return;
-        };
         self.send_pane_mouse(
             hit,
-            kind,
+            mouse.kind,
             self.pane_mouse_position(hit, mouse),
             mouse.modifiers,
             outcome,
@@ -1063,7 +1058,7 @@ impl ClientShellState {
     pub(super) fn send_pane_mouse(
         &self,
         hit: &PaneHit,
-        kind: crate::protocol::ClientMouseKind,
+        kind: MouseEventKind,
         position: ClientMousePosition,
         modifiers: crossterm::event::KeyModifiers,
         outcome: &mut ClientShellInput,

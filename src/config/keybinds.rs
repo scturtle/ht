@@ -63,44 +63,15 @@ impl BindingConfig {
         Self::One(String::new())
     }
 
-    fn values(&self) -> Vec<&str> {
+    fn values(&self) -> &[String] {
         match self {
-            Self::One(value) => vec![value.as_str()],
-            Self::Many(values) => values.iter().map(String::as_str).collect(),
+            Self::One(value) => std::slice::from_ref(value),
+            Self::Many(values) => values,
         }
-    }
-
-    pub(crate) fn has_values(&self) -> bool {
-        self.values().iter().any(|value| !value.trim().is_empty())
-    }
-
-    pub(crate) fn indexed_labels(&self) -> Vec<String> {
-        let mut labels = Vec::new();
-        for raw in self.values() {
-            let raw = raw.trim();
-            if raw.is_empty() {
-                continue;
-            }
-            match parse_binding_string(raw) {
-                Some(ParsedBinding::Single(binding)) => {
-                    if matches!(binding.trigger.combo().0, KeyCode::Char('1'..='9')) {
-                        labels.push(binding.label);
-                    }
-                }
-                Some(ParsedBinding::Range(range)) => {
-                    labels.extend(range.into_iter().filter_map(|binding| {
-                        matches!(binding.trigger.combo().0, KeyCode::Char('1'..='9'))
-                            .then_some(binding.label)
-                    }));
-                }
-                None => {}
-            }
-        }
-        labels
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BindingTrigger {
     Direct(KeyCombo),
     Prefix(KeyCombo),
@@ -232,13 +203,9 @@ impl ActionKeybinds {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IndexedKeybind {
-    pub trigger: BindingTrigger,
-    pub label: String,
-}
+pub type IndexedKeybind = ResolvedBinding;
 
-impl IndexedKeybind {
+impl ResolvedBinding {
     pub fn matched_index(&self, key: &TerminalKey) -> Option<usize> {
         let combo = self.trigger.combo();
         let (expected_code, _) = normalize_key_combo(combo);
@@ -256,30 +223,43 @@ impl IndexedKeybind {
     }
 }
 
-/// Parsed keybinds for Herdr actions.
-#[derive(Debug, Clone)]
-pub struct Keybinds {
-    pub help: ActionKeybinds,
-    pub new_workspace: ActionKeybinds,
-    pub rename_workspace: ActionKeybinds,
-    pub close_workspace: ActionKeybinds,
-    pub workspace_picker: ActionKeybinds,
-    pub goto: ActionKeybinds,
-    pub detach: ActionKeybinds,
-    pub reload_config: ActionKeybinds,
-    pub new_tab: ActionKeybinds,
-    pub rename_tab: ActionKeybinds,
-    pub previous_tab: ActionKeybinds,
-    pub next_tab: ActionKeybinds,
-    pub move_tab_previous: ActionKeybinds,
-    pub move_tab_next: ActionKeybinds,
-    pub switch_tab: Vec<IndexedKeybind>,
-    pub rename_pane: ActionKeybinds,
-    pub edit_scrollback: ActionKeybinds,
-    pub copy_mode: ActionKeybinds,
-    pub last_pane: ActionKeybinds,
-    pub close_pane: ActionKeybinds,
+// Drive storage and conflict precedence from the same list as the TOML fields.
+macro_rules! binding_type {
+    (action) => { ActionKeybinds };
+    (indexed) => { Vec<IndexedKeybind> };
 }
+
+macro_rules! define_keybinds {
+    ((); $( $section:ident {
+        $( $(#[$attr:meta])* $field:ident: $ty:ty = $default:expr => $kind:ident; )*
+    } )*) => {
+        #[derive(Debug, Clone)]
+        pub struct Keybinds {
+            $($(pub $field: binding_type!($kind),)*)*
+        }
+
+        impl Keybinds {
+            fn resolve(config: &Config, registry: &mut BindingRegistry) -> Self {
+                let mut keys = Self { $($($field: Default::default(),)*)* };
+                // Explicit bindings override defaults, even those earlier in the list.
+                for source in [BindingSource::User, BindingSource::Default] {
+                    $($(
+                        if config.binding_source(stringify!($field)) == source {
+                            keys.$field = registry.parse(
+                                concat!("keys.", stringify!($field)),
+                                &config.keys.$field,
+                                source,
+                            );
+                        }
+                    )*)*
+                }
+                keys
+            }
+        }
+    };
+}
+
+key_fields!(define_keybinds);
 
 impl Default for Keybinds {
     fn default() -> Self {
@@ -299,379 +279,153 @@ enum BindingSource {
     User,
 }
 
-struct RegisteredBinding {
-    field: String,
-    source: BindingSource,
-}
-
+#[derive(Default)]
 struct BindingRegistry {
-    prefix_combos: Vec<KeyCombo>,
-    prefix_source: BindingSource,
-    direct: std::collections::HashMap<KeyCombo, RegisteredBinding>,
-    prefix: std::collections::HashMap<KeyCombo, RegisteredBinding>,
-}
-
-impl BindingRegistry {
-    fn new(prefix_combos: Vec<KeyCombo>, prefix_source: BindingSource) -> Self {
-        let mut normalized: Vec<KeyCombo> =
-            prefix_combos.into_iter().map(normalize_key_combo).collect();
-        normalized.dedup();
-        Self {
-            prefix_combos: normalized,
-            prefix_source,
-            direct: std::collections::HashMap::new(),
-            prefix: std::collections::HashMap::new(),
-        }
-    }
-
-    fn reserve_direct(&mut self, combo: KeyCombo, field: &str, source: BindingSource) {
-        self.direct
-            .entry(normalize_key_combo(combo))
-            .or_insert_with(|| RegisteredBinding {
-                field: field.to_string(),
-                source,
-            });
-    }
-
-    /// Reserve every configured prefix key as a direct/modifier key so no
-    /// action can hijack it before prefix mode starts.
-    fn reserve_prefix_keys(&mut self, field: &str, source: BindingSource) {
-        let combos = self.prefix_combos.clone();
-        for combo in combos {
-            self.reserve_direct(combo, field, source);
-        }
-    }
-
-    fn prefix_rhs_is_reserved(&self, combo: KeyCombo) -> bool {
-        let combo = normalize_key_combo(combo);
-        self.prefix_combos.contains(&combo)
-    }
-
-    fn conflict(&self, binding: &ResolvedBinding) -> Option<&RegisteredBinding> {
-        match binding.trigger {
-            BindingTrigger::Direct(combo) => self.direct.get(&normalize_key_combo(combo)),
-            BindingTrigger::Prefix(combo) => self.prefix.get(&normalize_key_combo(combo)),
-        }
-    }
-
-    fn register(&mut self, binding: &ResolvedBinding, field: &str, source: BindingSource) {
-        let registered = || RegisteredBinding {
-            field: field.to_string(),
-            source,
-        };
-        match binding.trigger {
-            BindingTrigger::Direct(combo) => {
-                self.direct.insert(normalize_key_combo(combo), registered());
-            }
-            BindingTrigger::Prefix(combo) => {
-                self.prefix.insert(normalize_key_combo(combo), registered());
-            }
-        }
-    }
+    taken: std::collections::HashMap<BindingTrigger, (&'static str, BindingSource)>,
+    diagnostics: Vec<String>,
 }
 
 impl Config {
-    pub(super) fn validated_keybinds(
-        &self,
-    ) -> (Option<String>, Vec<KeyCombo>, Vec<String>, Keybinds) {
-        let (prefix_keys, prefix_diag, mut diagnostics) = parse_prefix_keys(&self.keys.prefix);
-        if let Some(diag) = &prefix_diag {
-            warn!(message = %diag, "config diagnostic");
-        }
-        for diag in &diagnostics {
-            warn!(message = %diag, "config diagnostic");
-        }
-
-        let prefix_source = if self.keys.key_field_is_user_configured("prefix") {
+    fn binding_source(&self, name: &str) -> BindingSource {
+        if self.keys.key_field_is_user_configured(name) {
             BindingSource::User
         } else {
             BindingSource::Default
+        }
+    }
+
+    pub(super) fn validated_keybinds(
+        &self,
+    ) -> (Option<String>, Vec<KeyCombo>, Vec<String>, Keybinds) {
+        let (prefix, prefix_diag, diagnostics) = parse_prefix_keys(&self.keys.prefix);
+        let mut registry = BindingRegistry {
+            diagnostics,
+            ..Default::default()
         };
-        let mut registry = BindingRegistry::new(prefix_keys.clone(), prefix_source);
-        registry.reserve_prefix_keys("keys.prefix", prefix_source);
-        let prefix = prefix_keys;
-
-        macro_rules! empty_action {
-            () => {
-                ActionKeybinds::default()
-            };
+        // The prefix starts prefix mode; pressing it twice sends a literal prefix.
+        let source = self.binding_source("prefix");
+        for combo in prefix.iter().copied().map(normalize_key_combo) {
+            for trigger in [BindingTrigger::Direct(combo), BindingTrigger::Prefix(combo)] {
+                registry.taken.insert(trigger, ("keys.prefix", source));
+            }
         }
+        let keys = Keybinds::resolve(self, &mut registry);
+        for diag in prefix_diag.iter().chain(&registry.diagnostics) {
+            warn!(message = %diag, "config diagnostic");
+        }
+        (prefix_diag, prefix, registry.diagnostics, keys)
+    }
+}
 
-        let mut keybinds = Keybinds {
-            help: empty_action!(),
-            new_workspace: empty_action!(),
-            rename_workspace: empty_action!(),
-            close_workspace: empty_action!(),
-            workspace_picker: empty_action!(),
-            goto: empty_action!(),
-            detach: empty_action!(),
-            reload_config: empty_action!(),
-            new_tab: empty_action!(),
-            rename_tab: empty_action!(),
-            previous_tab: empty_action!(),
-            next_tab: empty_action!(),
-            move_tab_previous: empty_action!(),
-            move_tab_next: empty_action!(),
-            switch_tab: Vec::new(),
-            rename_pane: empty_action!(),
-            edit_scrollback: empty_action!(),
-            copy_mode: empty_action!(),
-            last_pane: empty_action!(),
-            close_pane: empty_action!(),
+trait BindingList: Default {
+    const INDEXED: bool;
+    fn push_binding(&mut self, binding: ResolvedBinding);
+}
+
+impl BindingList for ActionKeybinds {
+    const INDEXED: bool = false;
+    fn push_binding(&mut self, binding: ResolvedBinding) {
+        self.bindings.push(binding);
+    }
+}
+
+impl BindingList for Vec<IndexedKeybind> {
+    const INDEXED: bool = true;
+    fn push_binding(&mut self, binding: ResolvedBinding) {
+        self.push(binding);
+    }
+}
+
+impl BindingRegistry {
+    fn parse<T: BindingList>(
+        &mut self,
+        field: &'static str,
+        config: &BindingConfig,
+        source: BindingSource,
+    ) -> T {
+        let mut bindings = T::default();
+        for raw in config
+            .values()
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
+            match parse_binding_string(raw) {
+                Some(ParsedBinding::Single(binding)) => self.register(field, source, binding, &mut bindings),
+                Some(ParsedBinding::Range(range)) if T::INDEXED => {
+                    for binding in range {
+                        self.register(field, source, binding, &mut bindings);
+                    }
+                }
+                Some(ParsedBinding::Range(_)) => self.diagnostics.push(format!("range keybinding is only valid for indexed actions: {field} = {raw:?}; disabling binding")),
+                None => self.diagnostics.push(format!("invalid keybinding: {field} = {raw:?}; disabling binding")),
+            }
+        }
+        bindings
+    }
+
+    fn register<T: BindingList>(
+        &mut self,
+        field: &'static str,
+        source: BindingSource,
+        binding: ResolvedBinding,
+        bindings: &mut T,
+    ) {
+        let combo = binding.trigger.combo();
+        let label = &binding.label;
+        let trigger = match binding.trigger {
+            BindingTrigger::Direct(_) => BindingTrigger::Direct(normalize_key_combo(combo)),
+            BindingTrigger::Prefix(_) => BindingTrigger::Prefix(normalize_key_combo(combo)),
         };
-
-        macro_rules! field_source {
-            ($field:ident) => {
-                if self.keys.key_field_is_user_configured(stringify!($field)) {
-                    BindingSource::User
-                } else {
-                    BindingSource::Default
-                }
-            };
-        }
-        macro_rules! apply_binding {
-            ($parser:ident, $registry:ident, $target:expr, $field:ident, $source:expr) => {
-                if field_source!($field) == $source {
-                    $target = $parser(
-                        concat!("keys.", stringify!($field)),
-                        &self.keys.$field,
-                        &mut $registry,
-                        &mut diagnostics,
-                        $source,
-                    );
-                }
-            };
-        }
-        macro_rules! apply_key_field {
-            (action, $field:ident, $source:expr) => {
-                apply_binding!(
-                    parse_action_bindings,
-                    registry,
-                    keybinds.$field,
-                    $field,
-                    $source
-                );
-            };
-            (indexed, $field:ident, $source:expr) => {
-                apply_binding!(
-                    parse_indexed_bindings,
-                    registry,
-                    keybinds.$field,
-                    $field,
-                    $source
-                );
-            };
-        }
-        macro_rules! apply_key_fields {
-            (($source:expr); $( $section:ident {
-                $( $(#[$attr:meta])* $field:ident: $ty:ty = $default:expr => $kind:ident; )*
-            } )*) => {
-                $($( apply_key_field!($kind, $field, $source); )*)*
-            };
-        }
-
-        for source in [BindingSource::User, BindingSource::Default] {
-            key_fields!(apply_key_fields source);
-        }
-
-        (prefix_diag, prefix, diagnostics, keybinds)
-    }
-}
-
-fn parse_action_bindings(
-    field: &str,
-    config: &BindingConfig,
-    registry: &mut BindingRegistry,
-    diagnostics: &mut Vec<String>,
-    source: BindingSource,
-) -> ActionKeybinds {
-    let mut bindings = Vec::new();
-    for raw in config.values() {
-        let raw = raw.trim();
-        if raw.is_empty() {
-            continue;
-        }
-        match parse_binding_string(raw) {
-            Some(ParsedBinding::Single(binding)) => {
-                if reject_binding(field, &binding, registry, diagnostics, source) {
-                    continue;
-                }
-                registry.register(&binding, field, source);
-                bindings.push(binding);
+        let diagnostic = if T::INDEXED && !matches!(combo.0, KeyCode::Char('1'..='9')) {
+            format!("indexed keybinding must use 1..9: {field} = {label:?}; disabling binding")
+        } else if let Some(&(first, owner)) = self.taken.get(&trigger) {
+            if source == BindingSource::Default && owner == BindingSource::User {
+                return;
             }
-            Some(ParsedBinding::Range(_)) => {
-                let diag = format!("range keybinding is only valid for indexed actions: {field} = {raw:?}; disabling binding");
-                warn!(message = %diag, "config diagnostic");
-                diagnostics.push(diag);
+            if first == "keys.prefix" && trigger.is_prefix() {
+                format!("reserved keybinding: {field} = {label:?} uses keys.prefix as the prefix-mode key; pressing the prefix twice sends a literal prefix key, so this binding is disabled")
+            } else {
+                format!("{label}: kept {first}, disabled {field}")
             }
-            None => {
-                let diag = format!("invalid keybinding: {field} = {raw:?}; disabling binding");
-                warn!(message = %diag, "config diagnostic");
-                diagnostics.push(diag);
-            }
-        }
+        } else if trigger.is_direct() && is_unmodified_printable(combo) {
+            let suggestion = format!("prefix+{label}");
+            format!("unsafe direct keybinding: {field} = {label:?} would intercept typing; use {suggestion:?} to require the prefix; disabling binding")
+        } else {
+            self.taken.insert(trigger, (field, source));
+            bindings.push_binding(binding);
+            return;
+        };
+        self.diagnostics.push(diagnostic);
     }
-    ActionKeybinds { bindings }
-}
-
-fn parse_indexed_bindings(
-    field: &'static str,
-    config: &BindingConfig,
-    registry: &mut BindingRegistry,
-    diagnostics: &mut Vec<String>,
-    source: BindingSource,
-) -> Vec<IndexedKeybind> {
-    let mut bindings = Vec::new();
-    for raw in config.values() {
-        let raw = raw.trim();
-        if raw.is_empty() {
-            continue;
-        }
-        match parse_binding_string(raw) {
-            Some(ParsedBinding::Single(binding)) => {
-                push_indexed_binding(field, binding, registry, diagnostics, source, &mut bindings);
-            }
-            Some(ParsedBinding::Range(range)) => {
-                for binding in range {
-                    push_indexed_binding(
-                        field,
-                        binding,
-                        registry,
-                        diagnostics,
-                        source,
-                        &mut bindings,
-                    );
-                }
-            }
-            None => {
-                let diag = format!("invalid keybinding: {field} = {raw:?}; disabling binding");
-                warn!(message = %diag, "config diagnostic");
-                diagnostics.push(diag);
-            }
-        }
-    }
-    bindings
-}
-
-fn push_indexed_binding(
-    field: &str,
-    binding: ResolvedBinding,
-    registry: &mut BindingRegistry,
-    diagnostics: &mut Vec<String>,
-    source: BindingSource,
-    bindings: &mut Vec<IndexedKeybind>,
-) {
-    if !matches!(binding.trigger.combo().0, KeyCode::Char('1'..='9')) {
-        let diag = format!(
-            "indexed keybinding must use 1..9: {field} = {:?}; disabling binding",
-            binding.label
-        );
-        warn!(message = %diag, "config diagnostic");
-        diagnostics.push(diag);
-        return;
-    }
-    if reject_binding(field, &binding, registry, diagnostics, source) {
-        return;
-    }
-    registry.register(&binding, field, source);
-    bindings.push(IndexedKeybind {
-        trigger: binding.trigger,
-        label: binding.label,
-    });
-}
-
-fn reject_binding(
-    field: &str,
-    binding: &ResolvedBinding,
-    registry: &BindingRegistry,
-    diagnostics: &mut Vec<String>,
-    source: BindingSource,
-) -> bool {
-    if binding.trigger.is_prefix() && registry.prefix_rhs_is_reserved(binding.trigger.combo()) {
-        if source == BindingSource::Default && registry.prefix_source == BindingSource::User {
-            return true;
-        }
-        let diag = format!(
-            "reserved keybinding: {field} = {:?} uses keys.prefix as the prefix-mode key; pressing the prefix twice sends a literal prefix key, so this binding is disabled",
-            binding.label
-        );
-        warn!(message = %diag, "config diagnostic");
-        diagnostics.push(diag);
-        return true;
-    }
-
-    if let Some(first_binding) = registry.conflict(binding) {
-        if source == BindingSource::Default && first_binding.source == BindingSource::User {
-            return true;
-        }
-        let first_field = &first_binding.field;
-        let diag = format!("{}: kept {first_field}, disabled {field}", binding.label);
-        warn!(message = %diag, "config diagnostic");
-        diagnostics.push(diag);
-        return true;
-    }
-
-    if binding.trigger.is_direct() && is_unmodified_printable(binding.trigger.combo()) {
-        let suggestion = format!("prefix+{}", binding.label);
-        let diag = format!(
-            "unsafe direct keybinding: {field} = {:?} would intercept typing; use {:?} to require the prefix; disabling binding",
-            binding.label, suggestion
-        );
-        warn!(message = %diag, "config diagnostic");
-        diagnostics.push(diag);
-        return true;
-    }
-
-    false
 }
 
 fn parse_binding_string(raw: &str) -> Option<ParsedBinding> {
     let trimmed = raw.trim();
-    let (trigger_prefix, body) = if let Some(rest) = trimmed.strip_prefix("prefix+") {
-        (true, rest)
-    } else {
-        (false, trimmed)
-    };
-
-    if let Some(range_modifiers) = parse_range_modifiers(body) {
-        let bindings = (1..=9)
-            .map(|idx| {
-                let combo = (
-                    KeyCode::Char(char::from_digit(idx, 10).unwrap_or('1')),
-                    range_modifiers,
-                );
-                let key_label = format_key_combo(combo);
-                ResolvedBinding {
-                    trigger: if trigger_prefix {
-                        BindingTrigger::Prefix(combo)
-                    } else {
-                        BindingTrigger::Direct(combo)
-                    },
-                    label: if trigger_prefix {
-                        format!("prefix+{key_label}")
-                    } else {
-                        key_label
-                    },
-                }
-            })
-            .collect();
-        return Some(ParsedBinding::Range(bindings));
-    }
-
-    let combo = parse_key_combo(body)?;
-    let label = if trigger_prefix {
-        format!("prefix+{}", format_key_combo(combo))
-    } else {
-        format_key_combo(combo)
-    };
-    Some(ParsedBinding::Single(ResolvedBinding {
-        trigger: if trigger_prefix {
-            BindingTrigger::Prefix(combo)
+    let prefix = trimmed.strip_prefix("prefix+");
+    let body = prefix.unwrap_or(trimmed);
+    let resolve = |combo| {
+        let label = format_key_combo(combo);
+        if prefix.is_some() {
+            ResolvedBinding {
+                trigger: BindingTrigger::Prefix(combo),
+                label: format!("prefix+{label}"),
+            }
         } else {
-            BindingTrigger::Direct(combo)
-        },
-        label,
-    }))
+            ResolvedBinding {
+                trigger: BindingTrigger::Direct(combo),
+                label,
+            }
+        }
+    };
+    if let Some(modifiers) = parse_range_modifiers(body) {
+        let range = ('1'..='9')
+            .map(|ch| resolve((KeyCode::Char(ch), modifiers)))
+            .collect();
+        Some(ParsedBinding::Range(range))
+    } else {
+        Some(ParsedBinding::Single(resolve(parse_key_combo(body)?)))
+    }
 }
 
 pub fn format_key_combo(binding: KeyCombo) -> String {
@@ -687,7 +441,7 @@ pub fn format_key_combo(binding: KeyCombo) -> String {
         parts.push("shift".to_string());
     }
     if modifiers.contains(KeyModifiers::SUPER) {
-        parts.push(super_modifier_label().to_string());
+        parts.push("super".to_string());
     }
     if modifiers.contains(KeyModifiers::HYPER) {
         parts.push("hyper".to_string());
@@ -722,14 +476,6 @@ pub fn format_key_combo(binding: KeyCombo) -> String {
 
     parts.push(key);
     parts.join("+")
-}
-
-fn super_modifier_label() -> &'static str {
-    if false {
-        "cmd"
-    } else {
-        "super"
-    }
 }
 
 fn parse_modifier_token(token: &str) -> Option<KeyModifiers> {

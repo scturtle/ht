@@ -361,50 +361,6 @@ pub(crate) fn test_encode_key_for_app(
     pane.encode_terminal_key(key)
 }
 
-impl PaneTerminal {
-    pub fn input_state(&self) -> Option<InputState> {
-        self.ghostty.input_state()
-    }
-
-    pub(crate) fn screen_text_snapshot(
-        &self,
-    ) -> Option<(
-        crate::ghostty::ActiveScreen,
-        u16,
-        Vec<crate::ghostty::ScreenTextRow>,
-    )> {
-        self.ghostty.screen_text_snapshot()
-    }
-
-    pub fn visible_text(&self) -> String {
-        self.ghostty.visible_text()
-    }
-
-    pub fn detection_text(&self) -> String {
-        self.ghostty.detection_text()
-    }
-
-    pub(crate) fn recent_text_snapshot(&self, lines: usize) -> TerminalReadSnapshot {
-        self.ghostty.recent_text_snapshot(lines)
-    }
-
-    pub fn recent_unwrapped_ansi(&self, lines: usize) -> String {
-        self.ghostty.recent_unwrapped_ansi(lines)
-    }
-
-    pub fn collect_dirty_patch(
-        &self,
-        area_width: u16,
-        area_height: u16,
-    ) -> TerminalDirtyPatchOutcome {
-        self.ghostty.collect_dirty_patch(area_width, area_height)
-    }
-
-    pub fn terminal_title(&self) -> Option<String> {
-        self.ghostty.terminal_title()
-    }
-}
-
 impl GhosttyPaneTerminal {
     pub fn has_transient_default_color_override(&self) -> bool {
         self.core
@@ -680,7 +636,7 @@ fn rgb(r: u8, g: u8, b: u8) -> crate::ghostty::RgbColor {
 fn dirty_full_collects_bounded_viewport_patch() {
     let mut terminal = crate::ghostty::Terminal::new(4, 3, 200).unwrap();
     terminal.write(b"one\r\ntwo\r\nthree");
-    let pane = PaneTerminal::new(GhosttyPaneTerminal::new(terminal).unwrap());
+    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
 
     let patch = match pane.collect_dirty_patch(4, 3) {
         TerminalDirtyPatchOutcome::Patch(patch) => patch,
@@ -1261,7 +1217,7 @@ fn live_terminal_word_motion_expands_across_long_blank_history() {
         terminal.write(b"\r\n");
     }
     let last_row = terminal.total_rows().unwrap().saturating_sub(1) as u32;
-    let pane = PaneTerminal::new(GhosttyPaneTerminal::new(terminal).unwrap());
+    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
 
     assert_eq!(
         pane.word_motion_target(last_row, 0, TerminalWordMotion::PreviousStart),
@@ -1274,7 +1230,7 @@ fn live_terminal_word_end_expands_through_a_long_soft_wrap() {
     let mut terminal = crate::ghostty::Terminal::new(2, 3, 200).unwrap();
     let word = "a".repeat(132);
     terminal.write(word.as_bytes());
-    let pane = PaneTerminal::new(GhosttyPaneTerminal::new(terminal).unwrap());
+    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
     let text_match = pane
         .search_text_window(
             &word,
@@ -1300,7 +1256,7 @@ fn live_terminal_word_end_expands_through_a_long_soft_wrap() {
 fn backward_retained_search_finds_the_previous_occurrence() {
     let mut terminal = crate::ghostty::Terminal::new(80, 24, 100).unwrap();
     terminal.write(b"needle first\r\nneedle second\r\n");
-    let pane = PaneTerminal::new(GhosttyPaneTerminal::new(terminal).unwrap());
+    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
     let found = pane.search_text_window(
         "needle",
         true,
@@ -1318,7 +1274,7 @@ fn live_terminal_word_end_expands_through_a_long_wide_soft_wrap() {
     let mut terminal = crate::ghostty::Terminal::new(2, 3, 200).unwrap();
     let word = "界".repeat(66);
     terminal.write(word.as_bytes());
-    let pane = PaneTerminal::new(GhosttyPaneTerminal::new(terminal).unwrap());
+    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
     let text_match = pane
         .search_text_window(
             &word,
@@ -2352,7 +2308,7 @@ fn wheel_routing_follows_tracking_screen_and_alternate_scroll_modes() {
                 } else {
                     fallback
                 };
-                let pane = PaneTerminal::new(GhosttyPaneTerminal::new(terminal).unwrap());
+                let pane = GhosttyPaneTerminal::new(terminal).unwrap();
                 assert_eq!(pane.wheel_routing(), Some(expected),
                     "mouse_mode={mouse_mode:?}, alternate_screen={alternate_screen}, alternate_scroll={alternate_scroll}");
                 assert_eq!(pane.mouse_reporting_enabled(), mouse_mode.is_some());
@@ -2381,7 +2337,7 @@ fn wheel_routing_mouse_encoding_alone_does_not_enable_tracking() {
                 terminal.write(b"\x1b[?1049h");
             }
             terminal.write(format!("\x1b[?1007h\x1b[?{encoding}h").as_bytes());
-            let pane = PaneTerminal::new(GhosttyPaneTerminal::new(terminal).unwrap());
+            let pane = GhosttyPaneTerminal::new(terminal).unwrap();
             assert!(!pane.mouse_reporting_enabled());
             assert_eq!(
                 pane.wheel_routing(),
@@ -2401,7 +2357,7 @@ fn ghostty_mouse_button_encoding_uses_live_terminal_state() {
     terminal.write(b"\x1b[?1000h\x1b[?1006h");
     let pane = GhosttyPaneTerminal::new(terminal).unwrap();
 
-    let encoded = pane.encode_mouse_button(
+    let encoded = pane.encode_mouse(
         crossterm::event::MouseEventKind::Up(crossterm::event::MouseButton::Left),
         crate::input::mouse::Position::Cell { column: 11, row: 9 },
         crossterm::event::KeyModifiers::empty(),
@@ -2416,7 +2372,7 @@ fn ghostty_mouse_drag_encoding_uses_motion_reporting_state() {
     terminal.write(b"\x1b[?1002h\x1b[?1006h");
     let pane = GhosttyPaneTerminal::new(terminal).unwrap();
 
-    let encoded = pane.encode_mouse_button(
+    let encoded = pane.encode_mouse(
         crossterm::event::MouseEventKind::Drag(crossterm::event::MouseButton::Left),
         crate::input::mouse::Position::Cell { column: 4, row: 6 },
         crossterm::event::KeyModifiers::SHIFT,
@@ -2431,7 +2387,7 @@ fn ghostty_mouse_drag_without_motion_reporting_is_not_forwarded() {
     terminal.write(b"\x1b[?1000h\x1b[?1006h");
     let pane = GhosttyPaneTerminal::new(terminal).unwrap();
 
-    let encoded = pane.encode_mouse_button(
+    let encoded = pane.encode_mouse(
         crossterm::event::MouseEventKind::Drag(crossterm::event::MouseButton::Left),
         crate::input::mouse::Position::Cell { column: 4, row: 6 },
         crossterm::event::KeyModifiers::empty(),
@@ -2446,7 +2402,7 @@ fn ghostty_mouse_moved_encoding_uses_any_motion_state() {
     terminal.write(b"\x1b[?1003h\x1b[?1006h");
     let pane = GhosttyPaneTerminal::new(terminal).unwrap();
 
-    let encoded = pane.encode_mouse_motion(
+    let encoded = pane.encode_mouse(
         crossterm::event::MouseEventKind::Moved,
         crate::input::mouse::Position::Cell { column: 4, row: 6 },
         crossterm::event::KeyModifiers::empty(),
@@ -2462,12 +2418,12 @@ fn ghostty_mouse_sgr_pixels_preserves_exact_and_scales_cell_input() {
     terminal.write(b"\x1b[?1003h\x1b[?1006h\x1b[?1016h");
     let pane = GhosttyPaneTerminal::new(terminal).unwrap();
 
-    let exact = pane.encode_mouse_motion(
+    let exact = pane.encode_mouse(
         crossterm::event::MouseEventKind::Moved,
         crate::input::mouse::Position::Pixels { x: 48, y: 139 },
         crossterm::event::KeyModifiers::empty(),
     );
-    let fallback = pane.encode_mouse_motion(
+    let fallback = pane.encode_mouse(
         crossterm::event::MouseEventKind::Moved,
         crate::input::mouse::Position::Cell { column: 4, row: 6 },
         crossterm::event::KeyModifiers::empty(),

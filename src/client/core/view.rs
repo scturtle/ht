@@ -10,7 +10,7 @@ use ratatui::{backend::TestBackend, layout::Rect, Terminal};
 
 use super::model::Model;
 use crate::layout::PaneId;
-use crate::pane::{GhosttyPaneTerminal, PaneTerminal};
+use crate::pane::PaneTerminal;
 use crate::protocol::*;
 
 pub(in crate::client) struct View {
@@ -130,7 +130,7 @@ impl View {
             .set_scrollback_limit_lines(scrollback.scrollback_limit_lines as usize)
             .map_err(io::Error::other)?;
         Ok(Self {
-            terminal: PaneTerminal::new(GhosttyPaneTerminal::new(terminal)?),
+            terminal: PaneTerminal::new(terminal)?,
             channel,
             revision: 2,
             size: (cols, rows, 0, 0),

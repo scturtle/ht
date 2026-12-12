@@ -264,7 +264,7 @@ fn selection_edge_drag_requests_scroll_and_timer_continues_it() {
     let tick = state.tick_selection(now);
     assert!(tick.actions.is_empty());
     let (_, next_scroll) =
-        state.handle_endpoint_result("boot-1", &drag_request_id, Ok(pane_scroll_result(3, 20, 3)));
+        state.handle_endpoint_result("boot-1", &drag_request_id, Ok(pane_scroll_result(3)));
     assert!(matches!(
         &next_scroll[..],
         [ClientShellAction::Endpoint { request, .. }]
@@ -340,7 +340,7 @@ fn keyboard_copy_mode_owns_cursor_selection_copy_and_scroll_to_bottom() {
         Some(0)
     );
     let (_, top_actions) =
-        state.handle_endpoint_result("boot-1", &page_request_id, Ok(pane_scroll_result(1, 20, 2)));
+        state.handle_endpoint_result("boot-1", &page_request_id, Ok(pane_scroll_result(1)));
     let [ClientShellAction::Endpoint { request, .. }] = &top_actions[..] else {
         panic!("latest queued scroll should follow the completed request");
     };
@@ -350,7 +350,7 @@ fn keyboard_copy_mode_owns_cursor_selection_copy_and_scroll_to_bottom() {
             if params.pane_id == "pane_1" && params.offset_from_bottom == 20
     ));
     let top_request_id = request.id.clone();
-    state.handle_endpoint_result("boot-1", &top_request_id, Ok(pane_scroll_result(20, 20, 2)));
+    state.handle_endpoint_result("boot-1", &top_request_id, Ok(pane_scroll_result(20)));
 
     state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
         KeyCode::Char('v'),
@@ -462,11 +462,7 @@ fn press_copy_scroll(state: &mut ClientShellState, key: &[u8], offset: u64) {
         matches!(&request.action, crate::actions::Action::PaneScroll(params)
         if params.pane_id == "pane_1" && params.offset_from_bottom == offset)
     );
-    state.handle_endpoint_result(
-        "boot-1",
-        &request.id,
-        Ok(pane_scroll_result(offset, 20, 10)),
-    );
+    state.handle_endpoint_result("boot-1", &request.id, Ok(pane_scroll_result(offset)));
 }
 
 #[test]
@@ -586,7 +582,7 @@ fn copy_exit_overrides_queued_page_scroll_to_return_to_live_output() {
         let (_, actions) = state.handle_endpoint_result(
             "boot-1",
             &request.id,
-            Ok(pane_scroll_result(first_offset, 20, 10)),
+            Ok(pane_scroll_result(first_offset)),
         );
         assert!(
             matches!(
@@ -1016,11 +1012,7 @@ fn copy_search_owns_prompt_repeat_highlights_selection_and_restore() {
             _ => None,
         })
         .expect("initial search scroll");
-    state.handle_endpoint_result(
-        "boot-1",
-        &initial_scroll_id,
-        Ok(pane_scroll_result(15, 20, 2)),
-    );
+    state.handle_endpoint_result("boot-1", &initial_scroll_id, Ok(pane_scroll_result(15)));
     let mut scrolled_surface = state.pane_surface.clone().expect("pane surface");
     scrolled_surface.panes[0]
         .scroll
@@ -1068,7 +1060,7 @@ fn copy_search_owns_prompt_repeat_highlights_selection_and_restore() {
         }
         _ => None,
     }) {
-        state.handle_endpoint_result("boot-1", &scroll_id, Ok(pane_scroll_result(6, 20, 2)));
+        state.handle_endpoint_result("boot-1", &scroll_id, Ok(pane_scroll_result(6)));
     }
     assert_eq!(
         state.copy_mode.as_ref().map(|mode| mode.cursor.row),
@@ -1105,7 +1097,7 @@ fn copy_search_owns_prompt_repeat_highlights_selection_and_restore() {
         }
         _ => None,
     }) {
-        state.handle_endpoint_result("boot-1", &scroll_id, Ok(pane_scroll_result(15, 20, 2)));
+        state.handle_endpoint_result("boot-1", &scroll_id, Ok(pane_scroll_result(15)));
     }
 
     state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(

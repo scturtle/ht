@@ -319,7 +319,9 @@ close_workspace = "f11"
             showing(narrow, "NEW_TAB_READY")
 
             publish([])
-            UI.until(lambda: "Shared QA Tab" not in screen(wide), "App layout becomes empty")
+            # The just-closed Space also lacks “Shared QA Tab”. Wait for the
+            # empty tab bar so prefix+c cannot target the stale workspace.
+            UI.until(lambda: tab_bar(wide).strip() == "+", "App layout becomes empty")
             wide.send(b"\x01c")
             UI.until(lambda: len(rpc.doc(DOC)["value"]["spaces"]) == 1, "prefix+c adds the first tab")
             wide.detach()

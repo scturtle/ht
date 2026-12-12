@@ -132,17 +132,6 @@ impl Config {
     }
 }
 
-pub(super) fn resolve_config_relative_path(path: &Path) -> PathBuf {
-    if path.is_absolute() {
-        return path.to_path_buf();
-    }
-
-    config_path()
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join(path)
-}
-
 pub fn config_path() -> PathBuf {
     if let Ok(path) = std::env::var(CONFIG_PATH_ENV_VAR) {
         return PathBuf::from(path);

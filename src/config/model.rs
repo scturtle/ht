@@ -32,15 +32,6 @@ pub enum StatusIndicatorStyle {
     Symbols,
 }
 
-impl StatusIndicatorStyle {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Dots => "dots",
-            Self::Symbols => "symbols",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(default)]
 pub struct ToastConfig {
@@ -54,20 +45,6 @@ pub struct ToastConfig {
 pub struct TerminalConfig {
     /// Executable used for new interactive panes. Empty means SHELL, then /bin/sh.
     pub default_shell: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ConfigReloadStatus {
-    Applied,
-    Partial,
-    Failed,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-pub struct ConfigReloadReport {
-    pub status: ConfigReloadStatus,
-    pub diagnostics: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]

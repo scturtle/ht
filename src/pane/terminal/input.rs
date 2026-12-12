@@ -5,9 +5,8 @@ use tracing::{debug, warn};
 
 use super::GhosttyPaneTerminal;
 use crate::pane::input::{
-    ghostty_key_event_from_terminal_key, ghostty_mouse_encoder_for_terminal,
-    ghostty_mouse_event_from_button_kind, ghostty_mouse_event_from_motion_kind,
-    ghostty_mouse_event_from_wheel_kind, legacy_shell_key, legacy_super_chord,
+    ghostty_key_event_from_terminal_key, ghostty_mouse_encoder_for_terminal, ghostty_mouse_event,
+    legacy_shell_key, legacy_super_chord,
 };
 
 pub(super) const MODE_MOUSE_ANY_MOTION: u16 = 1003;
@@ -87,53 +86,17 @@ impl GhosttyPaneTerminal {
         encode_key_with(&mut encoder, negotiated_nothing, key)
     }
 
-    pub(crate) fn encode_mouse_button(
+    pub(crate) fn encode_mouse(
         &self,
         kind: crossterm::event::MouseEventKind,
         position: crate::input::mouse::Position,
         modifiers: crossterm::event::KeyModifiers,
     ) -> Option<Vec<u8>> {
-        self.encode_mouse_event(
-            ghostty_mouse_event_from_button_kind(kind, 0, 0, modifiers)?,
-            position,
-            false,
-        )
-    }
-
-    pub(crate) fn encode_mouse_motion(
-        &self,
-        kind: crossterm::event::MouseEventKind,
-        position: crate::input::mouse::Position,
-        modifiers: crossterm::event::KeyModifiers,
-    ) -> Option<Vec<u8>> {
-        self.encode_mouse_event(
-            ghostty_mouse_event_from_motion_kind(kind, 0, 0, modifiers)?,
-            position,
-            true,
-        )
-    }
-
-    pub(crate) fn encode_mouse_wheel(
-        &self,
-        kind: crossterm::event::MouseEventKind,
-        position: crate::input::mouse::Position,
-        modifiers: crossterm::event::KeyModifiers,
-    ) -> Option<Vec<u8>> {
-        self.encode_mouse_event(
-            ghostty_mouse_event_from_wheel_kind(kind, 0, 0, modifiers)?,
-            position,
-            false,
-        )
-    }
-
-    fn encode_mouse_event(
-        &self,
-        mut event: crate::ghostty::MouseEvent,
-        position: crate::input::mouse::Position,
-        require_any_motion: bool,
-    ) -> Option<Vec<u8>> {
+        let mut event = ghostty_mouse_event(kind, modifiers)?;
         let core = self.core.lock().ok()?;
-        if require_any_motion && !core.terminal.mode_get(MODE_MOUSE_ANY_MOTION).ok()? {
+        if kind == crossterm::event::MouseEventKind::Moved
+            && !core.terminal.mode_get(MODE_MOUSE_ANY_MOTION).ok()?
+        {
             return None;
         }
         let (mut encoder, (x, y)) = ghostty_mouse_encoder_for_terminal(&core.terminal, position)?;

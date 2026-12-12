@@ -97,10 +97,13 @@ impl ClientShellState {
             return false;
         }
         match result {
-            Ok(ActionResult::PaneInfo { pane }) if pane.pane_id == pane_id => {
+            Ok(ActionResult::PaneScrolled {
+                pane_id: id,
+                offset_from_bottom,
+            }) if id == pane_id => {
                 state.in_flight = None;
-                if let (Some(target), Some(scroll)) = (&mut state.target, pane.scroll) {
-                    *target = usize::try_from(scroll.offset_from_bottom).unwrap_or(usize::MAX);
+                if let (Some(target), Some(offset)) = (&mut state.target, offset_from_bottom) {
+                    *target = offset;
                 }
                 if let Some(offset) = state.queued.take() {
                     self.push_pane_scroll_offset(pane_id, offset, outcome);

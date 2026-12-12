@@ -9,8 +9,8 @@ mod xtgettcap;
 #[cfg(test)]
 pub(crate) use terminal::test_encode_key_for_app;
 pub(crate) use terminal::{
-    GhosttyPaneTerminal, PaneTerminal, ProcessBytesResult, ScrollMetrics, TerminalSearchDirection,
-    TerminalTextPoint, TerminalWordMotion,
+    GhosttyPaneTerminal as PaneTerminal, ProcessBytesResult, ScrollMetrics,
+    TerminalSearchDirection, TerminalTextPoint, TerminalWordMotion,
 };
 pub(crate) const PANE_TERM: &str = crate::ghostty::TERM;
 pub(crate) const MIN_PANE_ROWS: u16 = 2;

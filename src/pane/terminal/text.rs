@@ -328,161 +328,47 @@ impl RetainedTextBuffer {
             atom.point
                 .is_some_and(|point| point.row == row && col >= point.col && col <= atom.end_col)
         })?;
+        use TerminalWordMotion::*;
+        use TextClass::Whitespace;
+        // WORD motions treat punctuation as part of the surrounding word.
+        let big = matches!(motion, NextBigStart | PreviousBigStart | NextBigEnd);
+        let class = |i: usize| match self.atoms[i].class {
+            TextClass::Separator if big => TextClass::Word,
+            other => other,
+        };
+
+        let mut index = current;
+        let len = self.atoms.len();
         match motion {
-            TerminalWordMotion::NextStart => self.next_word_start(current),
-            TerminalWordMotion::PreviousStart => self.previous_word_start(current),
-            TerminalWordMotion::NextEnd => self.next_word_end(current),
-            TerminalWordMotion::NextBigStart => self.next_big_word_start(current),
-            TerminalWordMotion::PreviousBigStart => self.previous_big_word_start(current),
-            TerminalWordMotion::NextBigEnd => self.next_big_word_end(current),
-        }
-    }
-
-    fn next_word_start(&self, current: usize) -> Option<TerminalTextPoint> {
-        let current_class = self.atoms.get(current)?.class;
-        let mut next = current.saturating_add(1);
-        if current_class != TextClass::Whitespace {
-            while self
-                .atoms
-                .get(next)
-                .is_some_and(|atom| atom.class == current_class)
-            {
-                next += 1;
+            NextStart | NextBigStart => {
+                let initial = class(current);
+                while index < len && class(index) == initial {
+                    index += 1;
+                }
+                while index < len && class(index) == Whitespace {
+                    index += 1;
+                }
+                return self.atoms[index..].iter().find_map(|atom| atom.point);
+            }
+            PreviousStart | PreviousBigStart => {
+                index = (0..current).rev().find(|&i| class(i) != Whitespace)?;
+                let target = class(index);
+                while index > 0 && class(index - 1) == target {
+                    index -= 1;
+                }
+            }
+            NextEnd | NextBigEnd => {
+                index = (current + 1..len).find(|&i| class(i) != Whitespace)?;
+                let target = class(index);
+                while index + 1 < len && class(index + 1) == target {
+                    index += 1;
+                }
             }
         }
-        while self
-            .atoms
-            .get(next)
-            .is_some_and(|atom| atom.class == TextClass::Whitespace)
-        {
-            next += 1;
-        }
-        self.next_point(next)
-    }
-
-    fn previous_word_start(&self, current: usize) -> Option<TerminalTextPoint> {
-        let mut previous = current.checked_sub(1)?;
-        while self
-            .atoms
-            .get(previous)
-            .is_some_and(|atom| atom.class == TextClass::Whitespace)
-        {
-            previous = previous.checked_sub(1)?;
-        }
-        let class = self.atoms.get(previous)?.class;
-        while previous > 0
-            && self
-                .atoms
-                .get(previous - 1)
-                .is_some_and(|atom| atom.class == class)
-        {
-            previous -= 1;
-        }
-        self.previous_point(previous)
-    }
-
-    fn next_word_end(&self, current: usize) -> Option<TerminalTextPoint> {
-        let mut next = current.saturating_add(1);
-        while self
-            .atoms
-            .get(next)
-            .is_some_and(|atom| atom.class == TextClass::Whitespace)
-        {
-            next += 1;
-        }
-        let class = self.atoms.get(next)?.class;
-        while self
-            .atoms
-            .get(next + 1)
-            .is_some_and(|atom| atom.class == class)
-        {
-            next += 1;
-        }
-        self.previous_point(next)
-    }
-
-    fn next_big_word_start(&self, current: usize) -> Option<TerminalTextPoint> {
-        let mut next = current.saturating_add(1);
-        if self
-            .atoms
-            .get(current)
-            .is_some_and(|atom| atom.class != TextClass::Whitespace)
-        {
-            while self
-                .atoms
-                .get(next)
-                .is_some_and(|atom| atom.class != TextClass::Whitespace)
-            {
-                next += 1;
-            }
-        }
-        while self
-            .atoms
-            .get(next)
-            .is_some_and(|atom| atom.class == TextClass::Whitespace)
-        {
-            next += 1;
-        }
-        self.next_point(next)
-    }
-
-    fn previous_big_word_start(&self, current: usize) -> Option<TerminalTextPoint> {
-        let mut previous = current.checked_sub(1)?;
-        while self
-            .atoms
-            .get(previous)
-            .is_some_and(|atom| atom.class == TextClass::Whitespace)
-        {
-            previous = previous.checked_sub(1)?;
-        }
-        while previous > 0
-            && self
-                .atoms
-                .get(previous - 1)
-                .is_some_and(|atom| atom.class != TextClass::Whitespace)
-        {
-            previous -= 1;
-        }
-        self.previous_point(previous)
-    }
-
-    fn next_big_word_end(&self, current: usize) -> Option<TerminalTextPoint> {
-        let mut next = current.saturating_add(1);
-        while self
-            .atoms
-            .get(next)
-            .is_some_and(|atom| atom.class == TextClass::Whitespace)
-        {
-            next += 1;
-        }
-        self.atoms.get(next)?;
-        while self
-            .atoms
-            .get(next + 1)
-            .is_some_and(|atom| atom.class != TextClass::Whitespace)
-        {
-            next += 1;
-        }
-        self.previous_point(next)
-    }
-
-    fn next_point(&self, mut index: usize) -> Option<TerminalTextPoint> {
-        while let Some(atom) = self.atoms.get(index) {
-            if let Some(point) = atom.point {
-                return Some(point);
-            }
-            index += 1;
-        }
-        None
-    }
-
-    fn previous_point(&self, mut index: usize) -> Option<TerminalTextPoint> {
-        loop {
-            if let Some(point) = self.atoms.get(index)?.point {
-                return Some(point);
-            }
-            index = index.checked_sub(1)?;
-        }
+        self.atoms[..=index]
+            .iter()
+            .rev()
+            .find_map(|atom| atom.point)
     }
 
     pub(super) fn point_is_final_atom(&self, point: TerminalTextPoint) -> bool {

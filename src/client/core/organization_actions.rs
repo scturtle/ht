@@ -13,18 +13,14 @@ impl Session {
             M::WorkspaceCreate(p) => self.create_app_workspace(p),
             M::WorkspaceFocus(p) => {
                 self.model.focus_workspace(&p.workspace_id)?;
-                Ok(R::WorkspaceInfo {
-                    workspace: self.model.workspace_info(&p.workspace_id)?,
-                })
+                Ok(R::Ok {})
             }
             M::WorkspaceRename(p) => self.rename_app_workspace(p),
             M::WorkspaceClose(p) => self.close_app_workspace(p),
             M::TabCreate(p) => self.create_app_tab(p),
             M::TabFocus(p) => {
                 self.model.focus_tab(&p.tab_id)?;
-                Ok(R::TabInfo {
-                    tab: self.model.tab_info(&p.tab_id)?,
-                })
+                Ok(R::Ok {})
             }
             M::TabRename(p) => self.rename_app_tab(p),
             M::TabMove(p) => self.move_app_tab(p),

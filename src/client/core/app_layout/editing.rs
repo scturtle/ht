@@ -178,9 +178,8 @@ impl Session {
                 .ok_or_else(|| invalid("App tab no longer exists"))?;
             rename(tab, name)
         })?;
-        Ok(ActionResult::TabInfo {
-            tab: self.model.tab_info(&p.tab_id)?,
-        })
+        self.model.require_tab(&p.tab_id)?;
+        Ok(ActionResult::Ok {})
     }
 
     pub(in crate::client::core) fn move_app_tab(
@@ -217,9 +216,8 @@ impl Session {
                 )
             })?;
         }
-        Ok(ActionResult::TabInfo {
-            tab: self.model.tab_info(&p.tab_id)?,
-        })
+        self.model.require_tab(&p.tab_id)?;
+        Ok(ActionResult::Ok {})
     }
 
     pub(in crate::client::core) fn rename_app_workspace(
@@ -229,9 +227,8 @@ impl Session {
         let name = p.label.trim();
         validate_label(name)?;
         self.edit_app_layout(|value| rename(find_workspace(value, &p.workspace_id)?, name))?;
-        Ok(ActionResult::WorkspaceInfo {
-            workspace: self.model.workspace_info(&p.workspace_id)?,
-        })
+        self.model.require_workspace(&p.workspace_id)?;
+        Ok(ActionResult::Ok {})
     }
 
     pub(in crate::client::core) fn close_app_workspace(

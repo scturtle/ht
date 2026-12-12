@@ -30,7 +30,6 @@ use std::slice;
 use std::sync::{Arc, Mutex, Once, OnceLock};
 
 use crate::pane_graphics_files::OwnedExport;
-#[cfg(target_os = "linux")]
 mod native_image_sources;
 mod native_source;
 pub mod pane_graphics_files;

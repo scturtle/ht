@@ -100,7 +100,7 @@ impl GhosttyPaneTerminal {
 
     /// Runtime timeout, never a drawing side effect. Release just this local
     /// parser's paint hold; no PTY input, reply, keyboard or mouse mode changes.
-    pub(super) fn end_synchronized_output(&self) {
+    pub(crate) fn end_synchronized_output(&self) {
         let Ok(mut core) = self.core.lock() else {
             error!("ghostty core lock poisoned while expiring synchronized output");
             return;

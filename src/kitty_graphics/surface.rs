@@ -10,11 +10,13 @@ use super::{
     clipped_placement, encode_graphics_output, HostCellSize, HostGraphicsCache, HostPlacement,
     HostSourceKey, ImageSignature,
 };
-use crate::ghostty::{KittyImageFormat, KittyImagePlacement, KittyPlacementRenderInfo};
+use crate::ghostty::{KittyImagePlacement, KittyPlacementRenderInfo};
 use crate::layout::PaneId;
+#[cfg(test)]
+use crate::protocol::SurfaceGraphicsFormat;
 use crate::protocol::{
-    SurfaceGraphicsAsset, SurfaceGraphicsAssetKey, SurfaceGraphicsFormat, SurfaceGraphicsPlacement,
-    SurfaceGraphicsScene, SurfaceGraphicsSource,
+    SurfaceGraphicsAsset, SurfaceGraphicsAssetKey, SurfaceGraphicsPlacement, SurfaceGraphicsScene,
+    SurfaceGraphicsSource,
 };
 
 pub(crate) const MAX_SURFACE_GRAPHICS_PLACEMENTS: usize = 4_096;
@@ -456,11 +458,7 @@ fn asset_key(
         source,
         image_width: placement.image_width,
         image_height: placement.image_height,
-        format: match placement.format {
-            KittyImageFormat::Rgb => SurfaceGraphicsFormat::Rgb,
-            KittyImageFormat::Rgba => SurfaceGraphicsFormat::Rgba,
-            KittyImageFormat::Png => SurfaceGraphicsFormat::Png,
-        },
+        format: placement.format,
         data_len: placement.data_len as u64,
         data_fingerprint: placement.data_fingerprint,
     }
@@ -703,13 +701,7 @@ fn client_host_piece(
         scope: scope.to_owned(),
         source: placement.asset.source.clone(),
     };
-    let signature = ImageSignature {
-        image_width: placement.asset.image_width,
-        image_height: placement.asset.image_height,
-        format_code: format_code(placement.asset.format),
-        data_len: usize::try_from(placement.asset.data_len).unwrap_or(usize::MAX),
-        data_fingerprint: placement.asset.data_fingerprint,
-    };
+    let signature = image_signature_from_asset(&placement.asset);
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     scope.hash(&mut hasher);
     placement.asset.source.hash(&mut hasher);
@@ -753,11 +745,7 @@ fn client_host_piece(
             },
             image_width: placement.asset.image_width,
             image_height: placement.asset.image_height,
-            format: match placement.asset.format {
-                SurfaceGraphicsFormat::Rgb => KittyImageFormat::Rgb,
-                SurfaceGraphicsFormat::Rgba => KittyImageFormat::Rgba,
-                SurfaceGraphicsFormat::Png => KittyImageFormat::Png,
-            },
+            format: placement.asset.format,
             data_len: usize::try_from(placement.asset.data_len).unwrap_or(usize::MAX),
             data_fingerprint: placement.asset.data_fingerprint,
             source_file: None,
@@ -806,19 +794,11 @@ fn piece_source_span(
     }
 }
 
-fn format_code(format: SurfaceGraphicsFormat) -> u32 {
-    match format {
-        SurfaceGraphicsFormat::Rgb => 24,
-        SurfaceGraphicsFormat::Rgba => 32,
-        SurfaceGraphicsFormat::Png => 100,
-    }
-}
-
 fn image_signature_from_asset(key: &SurfaceGraphicsAssetKey) -> ImageSignature {
     ImageSignature {
         image_width: key.image_width,
         image_height: key.image_height,
-        format_code: format_code(key.format),
+        format_code: super::kitty_format_code(key.format),
         data_len: usize::try_from(key.data_len).unwrap_or(usize::MAX),
         data_fingerprint: key.data_fingerprint,
     }

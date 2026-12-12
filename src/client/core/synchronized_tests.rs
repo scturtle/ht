@@ -339,7 +339,7 @@ fn synchronized_timeout_wakes_and_releases_only_the_local_paint_hold() {
     s.expire_synchronized(until);
     assert!(s.dirty);
     assert!(s.synchronized_deadline.is_none());
-    assert!(!s.views[&id].terminal.ghostty.synchronized_output_state().0);
+    assert!(!s.views[&id].terminal.synchronized_output_state().0);
     assert!(text(&surface(&mut s).unwrap()).contains("PARTIAL"));
     data(&mut s, id, b"_CONTINUED");
     assert!(s.synchronized_deadline.is_none());

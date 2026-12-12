@@ -151,31 +151,10 @@ fn cell_symbol_position(frame: &FrameData, area: Rect, needle: &str) -> (u16, u1
     panic!("symbol {needle:?} not found in {area:?}: {visible:?}");
 }
 
-fn pane_scroll_result(
-    offset_from_bottom: u64,
-    max_offset_from_bottom: u64,
-    viewport_rows: u64,
-) -> crate::actions::ActionResult {
-    crate::actions::ActionResult::PaneInfo {
-        pane: crate::actions::PaneInfo {
-            pane_id: "pane_1".into(),
-            terminal_id: "terminal_1".into(),
-            workspace_id: "ws_1".into(),
-            tab_id: "tab_1".into(),
-            focused: true,
-            cwd: None,
-            foreground_cwd: None,
-            label: None,
-            terminal_title: None,
-            display_agent: None,
-            agent_status: crate::actions::AgentStatus::Unknown,
-            scroll: Some(crate::actions::PaneScrollInfo {
-                offset_from_bottom,
-                max_offset_from_bottom,
-                viewport_rows,
-            }),
-            revision: 0,
-        },
+fn pane_scroll_result(offset_from_bottom: u64) -> crate::actions::ActionResult {
+    crate::actions::ActionResult::PaneScrolled {
+        pane_id: "pane_1".into(),
+        offset_from_bottom: Some(offset_from_bottom.try_into().unwrap()),
     }
 }
 

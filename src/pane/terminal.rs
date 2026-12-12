@@ -5,9 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
-use ratatui::{layout::Rect, Frame};
-
-use crate::layout::PaneId;
+#[cfg(test)]
+use {crate::layout::PaneId, ratatui::layout::Rect};
 
 mod input;
 mod read;
@@ -97,145 +96,6 @@ pub(crate) struct GhosttyPaneCore {
     pub osc_debug_tracker: OscDebugTracker,
     pub agent_osc_state: AgentOscStateTracker,
     decscusr_tracker: DecscusrTracker,
-}
-
-pub(crate) struct PaneTerminal {
-    pub(crate) ghostty: GhosttyPaneTerminal,
-}
-
-impl PaneTerminal {
-    pub(crate) fn new(ghostty: GhosttyPaneTerminal) -> Self {
-        Self { ghostty }
-    }
-
-    pub fn process_pty_bytes(&self, pane_id: PaneId, bytes: &[u8]) -> ProcessBytesResult {
-        self.ghostty.process_pty_bytes(pane_id, bytes)
-    }
-
-    pub fn end_synchronized_output(&self) {
-        self.ghostty.end_synchronized_output();
-    }
-
-    pub fn resize(
-        &self,
-        rows: u16,
-        cols: u16,
-        cell_width_px: u32,
-        cell_height_px: u32,
-    ) -> Vec<Bytes> {
-        self.ghostty
-            .resize(rows, cols, cell_width_px, cell_height_px)
-    }
-
-    pub fn scroll_up(&self, lines: usize) {
-        self.ghostty.scroll_up(lines);
-    }
-
-    pub fn scroll_down(&self, lines: usize) {
-        self.ghostty.scroll_down(lines);
-    }
-
-    pub fn scroll_reset(&self) {
-        self.ghostty.scroll_reset();
-    }
-
-    pub fn set_scroll_offset_from_bottom(&self, lines: usize) {
-        self.ghostty.set_scroll_offset_from_bottom(lines);
-    }
-
-    pub fn scroll_metrics(&self) -> Option<ScrollMetrics> {
-        self.ghostty.scroll_metrics()
-    }
-
-    pub fn bracketed_paste_enabled(&self) -> bool {
-        self.ghostty.bracketed_paste_enabled()
-    }
-
-    pub fn mouse_reporting_enabled(&self) -> bool {
-        self.ghostty.mouse_reporting_enabled()
-    }
-
-    pub fn sgr_pixel_mouse_enabled(&self) -> bool {
-        self.ghostty.sgr_pixel_mouse_enabled()
-    }
-
-    pub fn plain_page_keys_use_host_scrollback(&self) -> Option<bool> {
-        self.ghostty.plain_page_keys_use_host_scrollback()
-    }
-
-    pub fn alternate_screen_active(&self) -> bool {
-        self.ghostty.alternate_screen_active()
-    }
-
-    pub fn wheel_routing(&self) -> Option<crate::pane::WheelRouting> {
-        self.ghostty.wheel_routing()
-    }
-
-    pub fn cursor_state(&self) -> Option<TerminalCursorState> {
-        self.ghostty.cursor_state()
-    }
-
-    pub fn extract_selection(&self, selection: &crate::selection::Selection) -> Option<String> {
-        self.ghostty.extract_selection(selection)
-    }
-
-    pub fn kitty_image_placements_with_data_filter<F>(
-        &self,
-        needs_data: F,
-    ) -> Vec<crate::ghostty::KittyImagePlacement>
-    where
-        F: FnMut(crate::ghostty::KittyImageDescriptor) -> bool,
-    {
-        self.ghostty
-            .kitty_image_placements_with_data_filter(needs_data)
-    }
-
-    pub(crate) fn kitty_image_fingerprints(&self, image_ids: &[u32]) -> Vec<Option<u64>> {
-        self.ghostty.kitty_image_fingerprints(image_ids)
-    }
-
-    pub fn render(&self, frame: &mut Frame, area: Rect, show_cursor: bool) {
-        self.ghostty.render(frame, area, show_cursor);
-    }
-
-    pub fn visible_hyperlinks(&self, area: Rect) -> Vec<((u16, u16), String, String)> {
-        self.ghostty.visible_hyperlinks(area)
-    }
-
-    pub fn apply_host_terminal_theme(&self, theme: crate::terminal::TerminalTheme) {
-        self.ghostty.apply_host_terminal_theme(theme);
-    }
-
-    pub fn encode_terminal_key(&self, key: crate::input::TerminalKey) -> Vec<u8> {
-        self.ghostty.encode_terminal_key(key)
-    }
-
-    pub(crate) fn encode_mouse_button(
-        &self,
-        kind: crossterm::event::MouseEventKind,
-        position: crate::input::mouse::Position,
-        modifiers: crossterm::event::KeyModifiers,
-    ) -> Option<Vec<u8>> {
-        self.ghostty.encode_mouse_button(kind, position, modifiers)
-    }
-
-    pub(crate) fn encode_mouse_motion(
-        &self,
-        kind: crossterm::event::MouseEventKind,
-        position: crate::input::mouse::Position,
-        modifiers: crossterm::event::KeyModifiers,
-    ) -> Option<Vec<u8>> {
-        self.ghostty.encode_mouse_motion(kind, position, modifiers)
-    }
-
-    pub(crate) fn encode_mouse_wheel(
-        &self,
-        kind: crossterm::event::MouseEventKind,
-        position: crate::input::mouse::Position,
-        modifiers: crossterm::event::KeyModifiers,
-    ) -> Option<Vec<u8>> {
-        self.ghostty.encode_mouse_wheel(kind, position, modifiers)
-    }
 }
 
 impl GhosttyPaneTerminal {

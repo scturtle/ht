@@ -3,6 +3,14 @@
 
 use bytes::Bytes;
 
+/// Ghostty and the ANSI writer must agree on the two cells occupied by this pair.
+pub(crate) fn is_halfwidth_katakana_voiced_grapheme(symbol: &str) -> bool {
+    let mut chars = symbol.chars();
+    matches!(chars.next(), Some('\u{ff66}'..='\u{ff9d}'))
+        && matches!(chars.next(), Some('\u{ff9e}' | '\u{ff9f}'))
+        && chars.next().is_none()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RgbColor {
     pub r: u8,

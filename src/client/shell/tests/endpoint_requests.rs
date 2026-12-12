@@ -70,7 +70,7 @@ fn scroll_reply_and_surface_can_arrive_in_either_order_without_losing_the_queued
         let (_, next) = state.handle_endpoint_result(
             "boot-1",
             request_id(&first.actions),
-            Ok(pane_scroll_result(10, 10, 2)),
+            Ok(pane_scroll_result(10)),
         );
         assert!(
             matches!(next.as_slice(), [ClientShellAction::Endpoint { request, .. }]
@@ -79,11 +79,8 @@ fn scroll_reply_and_surface_can_arrive_in_either_order_without_losing_the_queued
         if surface_first {
             state.set_pane_surface(paint_at(40, 50));
         }
-        let (_, more) = state.handle_endpoint_result(
-            "boot-1",
-            request_id(&next),
-            Ok(pane_scroll_result(40, 50, 2)),
-        );
+        let (_, more) =
+            state.handle_endpoint_result("boot-1", request_id(&next), Ok(pane_scroll_result(40)));
         assert!(more.is_empty());
         assert_eq!(state.pane_scroll.has_target("pane_1"), !surface_first);
         if !surface_first {

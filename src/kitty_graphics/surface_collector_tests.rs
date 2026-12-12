@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::layout::PaneId;
-use crate::pane::{GhosttyPaneTerminal, PaneTerminal};
+use crate::pane::PaneTerminal;
 
 /// One 2x1 RGBA image placed at the cursor, exactly as a program uploads it.
 const UPLOAD: &[u8] = b"\x1b[H\x1b_Ga=T,f=32,i=7,p=1,s=1,v=1,c=1,r=1,q=2;/wAA/w==\x1b\\";
@@ -18,7 +18,7 @@ fn pane(width: u16, height: u16) -> PaneTerminal {
     terminal
         .resize(width, height, CELL.width_px, CELL.height_px)
         .unwrap();
-    PaneTerminal::new(GhosttyPaneTerminal::new(terminal).unwrap())
+    PaneTerminal::new(terminal).unwrap()
 }
 
 fn collect_for(

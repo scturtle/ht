@@ -170,7 +170,7 @@ fn pane_key_events(
         })
         .flatten()
         .filter_map(|event| match event {
-            ClientPaneInputEvent::Key { code, kind, .. } => Some((code.clone(), *kind)),
+            ClientPaneInputEvent::Key { code, kind, .. } => Some((*code, *kind)),
             _ => None,
         })
         .collect()

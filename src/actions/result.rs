@@ -1,27 +1,12 @@
-use super::panes::{PaneInfo, PaneTextPoint, PaneTextRange};
-use super::tabs::TabInfo;
-use super::workspaces::WorkspaceInfo;
+use super::panes::{PaneTextPoint, PaneTextRange};
 
+/// The snapshot carries organization and terminal metadata. Only return data
+/// required to finish an individual request before the next paint.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ActionResult {
-    WorkspaceInfo {
-        workspace: WorkspaceInfo,
-    },
-    WorkspaceCreated {
-        // Only creation needs all three records; keep other action results compact.
-        workspace: Box<WorkspaceInfo>,
-        tab: TabInfo,
-        root_pane: PaneInfo,
-    },
-    TabInfo {
-        tab: TabInfo,
-    },
-    TabCreated {
-        tab: TabInfo,
-        root_pane: PaneInfo,
-    },
-    PaneInfo {
-        pane: PaneInfo,
+    PaneScrolled {
+        pane_id: String,
+        offset_from_bottom: Option<usize>,
     },
     PaneSelection {
         pane_id: String,

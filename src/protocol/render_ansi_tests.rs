@@ -143,6 +143,24 @@ fn repeated_and_equivalent_styles_keep_text_and_link_changes() {
 }
 
 #[test]
+fn build_sgr_preserves_named_color_order_and_resets_unknown_tags() {
+    let codes = [
+        39, 30, 31, 32, 33, 34, 35, 36, 37, 90, 91, 92, 93, 94, 95, 96, 97,
+    ];
+    for (index, fg) in codes.into_iter().enumerate() {
+        assert_eq!(
+            build_sgr(index as u32, index as u32, 0),
+            format!("\x1b[0;{fg};{}m", fg + 10)
+        );
+    }
+    assert_eq!(build_sgr(17, 0xff000001, 0), "\x1b[0;39;49m");
+    assert_eq!(
+        build_sgr(0x010000fa, 0x020102ff, 0x1ff),
+        "\x1b[0;1;2;3;4;5;6;7;8;9;38;5;250;48;2;1;2;255m"
+    );
+}
+
+#[test]
 fn build_sgr_preserves_curly_underline_style() {
     let modifier = crate::protocol::modifier_to_u16(
         crate::protocol::modifier_with_underline_style(ratatui::style::Modifier::UNDERLINED, 3),
