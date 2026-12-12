@@ -3130,23 +3130,6 @@ impl KeyEncoder {
         let _ = unsafe { ffi::ghostty_key_encoder_set_from_terminal(self.raw, terminal.raw()) };
     }
 
-    /// Whether macOS Option acts as Alt (ESC prefix) rather than a text
-    /// modifier. `set_from_terminal` resets this to false.
-    pub fn set_macos_option_as_alt(&mut self, enabled: bool) {
-        let value = if enabled {
-            ffi::GhosttyOptionAsAlt_GHOSTTY_OPTION_AS_ALT_TRUE
-        } else {
-            ffi::GhosttyOptionAsAlt_GHOSTTY_OPTION_AS_ALT_FALSE
-        };
-        unsafe {
-            ffi::ghostty_key_encoder_set(
-                self.raw,
-                ffi::GhosttyKeyEncoderOption_GHOSTTY_KEY_ENCODER_OPT_MACOS_OPTION_AS_ALT,
-                (&value as *const ffi::GhosttyOptionAsAlt).cast(),
-            );
-        }
-    }
-
     pub fn encode(&mut self, event: &KeyEvent) -> Result<Vec<u8>, Error> {
         encode_with_retry(|buf, len, out_len| unsafe {
             ffi::ghostty_key_encoder_encode(self.raw, event.raw, buf, len, out_len)
@@ -3879,7 +3862,6 @@ mod tests {
         assert!(terminal.kitty_image_placements().unwrap().is_empty());
     }
 
-    #[cfg(unix)]
     #[test]
     fn kitty_file_image_survives_source_mutation_and_unlink() {
         use base64::Engine as _;
@@ -4199,7 +4181,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[cfg(unix)]
     #[test]
     fn kitty_graphics_file_upload_can_be_placed_later() {
         use base64::Engine as _;

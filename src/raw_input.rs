@@ -51,8 +51,6 @@ pub enum RawInputEvent {
     HostPaletteColors {
         colors: Vec<(u8, RgbColor)>,
     },
-    // The dimensions are only read by the Unix client.
-    #[cfg_attr(not(any(unix, test)), allow(dead_code))]
     HostCellSizeReport {
         width_px: u32,
         height_px: u32,
@@ -222,8 +220,7 @@ impl RawInputByteFramer {
 
     /// Pending bytes that could still be a key on their own: a lone ESC or ESC
     /// plus one introducer. Legacy hosts send those for Escape and Alt+key, and
-    /// host text bindings (e.g. Ghostty `text:\x1bO`) send them even when the
-    /// host disambiguates escapes.
+    /// kitty send_text bindings can emit them even with disambiguation on.
     fn pending_could_be_escape_key(&self) -> bool {
         is_escape_key_prefix(&self.buffer)
     }

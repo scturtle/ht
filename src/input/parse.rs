@@ -1,4 +1,4 @@
-use crossterm::event::{KeyCode, KeyModifiers, MediaKeyCode, ModifierKeyCode};
+use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers, MediaKeyCode, ModifierKeyCode};
 
 use super::TerminalKey;
 
@@ -22,12 +22,11 @@ fn parse_kitty_key_sequence(data: &str) -> Option<TerminalKey> {
         return None;
     }
 
-    let (modifier_text, event_type) = split_modifier_and_event(modifier_part);
-    let modifier = modifier_text.parse::<u8>().ok()?.checked_sub(1)?;
+    let (mut modifiers, kind) = parse_modifiers(modifier_part)?;
 
     let mut key_fields = key_part.split(':');
     let codepoint = key_fields.next()?.parse::<u32>().ok()?;
-    let shifted_codepoint = key_fields
+    let mut shifted_codepoint = key_fields
         .next()
         .filter(|field| !field.is_empty())
         .and_then(|field| field.parse::<u32>().ok());
@@ -37,34 +36,24 @@ fn parse_kitty_key_sequence(data: &str) -> Option<TerminalKey> {
         .and_then(|field| field.parse::<u32>().ok());
 
     let mut code = kitty_codepoint_to_keycode(codepoint)?;
-    // Control-code text only ever matches Enter/Backspace/Tab/Esc, never a
-    // character key, so it is checked against the reported key.
     let associated_text = match associated_text {
-        Some(value) => match parse_kitty_associated_text(value) {
-            Some(text) => Some(text),
-            None if matching_control_associated_text(value, code) => None,
-            None => return None,
-        },
+        Some(value) => Some(parse_kitty_associated_text(value)?),
         None => None,
     };
-    // Ctrl chords on a non-Latin layout (Ctrl+\u{441} on Russian) are shortcuts
-    // for the physical key the host names in the base-layout field: Ctrl+C.
-    // Ghostty sends ^C to a plain shell for them, and the Kitty spec tells apps
-    // to match shortcuts on that key. Only what Ghostty maps is rewritten: Ctrl
-    // alone, on a key with a control byte. Shift, Alt and Super chords keep the
-    // layout character, Ctrl+Alt may be AltGr typing it, and Latin layouts
-    // (\u{f6}, \u{131}, \u{e5}) keep their own keys.
-    let mut shifted_codepoint = shifted_codepoint;
+
+    // Kitty names the physical shortcut key in the base-layout field. For
+    // example, Ctrl+с on a Russian layout must still interrupt a shell. Keep
+    // the original character for typing, AltGr and Latin-layout shortcuts.
     let mut layout_key = None;
     if let (KeyCode::Char(ch), Some(base)) = (code, base_layout_codepoint.and_then(char::from_u32))
     {
         // A shifted alternate means Shift was held, even if the modifier
         // field leaves it out (normalized below).
         let shifted = shifted_codepoint.is_some_and(|shifted| shifted != codepoint);
-        if key_modifiers_from_u8(modifier) == KeyModifiers::CONTROL
+        if modifiers == KeyModifiers::CONTROL
             && !shifted
             && is_non_latin_script(ch)
-            && ghostty_maps_ctrl_to_physical_key(base)
+            && has_legacy_ctrl_byte(base)
             && associated_text.is_none()
         {
             layout_key = Some(ch);
@@ -73,8 +62,6 @@ fn parse_kitty_key_sequence(data: &str) -> Option<TerminalKey> {
             shifted_codepoint = None;
         }
     }
-    let kind = parse_kitty_event_type(event_type)?;
-    let mut modifiers = key_modifiers_from_u8(modifier);
     // Kitty permits the shifted alternate only while Shift is active. Normalize
     // contradictory reports here so they cannot dispatch an unshifted command.
     if matches!(code, KeyCode::Char(_))
@@ -93,10 +80,9 @@ fn parse_kitty_key_sequence(data: &str) -> Option<TerminalKey> {
     Some(key.with_generated_text(associated_text))
 }
 
-/// Physical keys Ghostty sends a control byte for when Ctrl is held on a
-/// non-Latin layout. Ctrl+I, Ctrl+M and Ctrl+[ are left out on purpose
-/// (fixterms), so Ctrl+\u{448} is not Tab and Ctrl+\u{445} is not Esc.
-fn ghostty_maps_ctrl_to_physical_key(base: char) -> bool {
+/// Only map shortcuts with a legacy Ctrl byte; exclude Ctrl+I, Ctrl+M
+/// and Ctrl+[ so layout letters do not turn into Tab, Enter or Esc.
+fn has_legacy_ctrl_byte(base: char) -> bool {
     matches!(base, 'a'..='z' | '0'..='9' | '/' | '\\' | ']') && !matches!(base, 'i' | 'm')
 }
 
@@ -146,238 +132,135 @@ fn parse_kitty_associated_text(value: &str) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-// WezTerm can attach the matching legacy control code in report-all mode even
-// though the Kitty protocol forbids control characters in associated text.
-// Keep the unambiguous key event, but never expose that field as generated text.
-fn matching_control_associated_text(value: &str, code: KeyCode) -> bool {
-    matches!(
-        (code, value),
-        (KeyCode::Enter, "13")
-            | (KeyCode::Backspace, "8")
-            | (KeyCode::Tab, "9")
-            | (KeyCode::Esc, "27")
-    )
-}
-
 fn parse_modify_other_keys_sequence(data: &str) -> Option<TerminalKey> {
     let body = data.strip_prefix("\x1b[27;")?.strip_suffix('~')?;
     let (modifier_part, codepoint_part) = body.split_once(';')?;
-    let modifier = modifier_part.parse::<u8>().ok()?.checked_sub(1)?;
+    let modifiers = parse_modifier_mask(modifier_part)?;
     let codepoint = codepoint_part.parse::<u32>().ok()?;
 
     Some(TerminalKey::new(
         kitty_codepoint_to_keycode(codepoint)?,
-        key_modifiers_from_u8(modifier),
+        modifiers,
     ))
 }
 
 fn parse_legacy_key_sequence(data: &str) -> Option<TerminalKey> {
-    if let Some(key) = parse_legacy_special_sequence(data) {
-        return Some(key);
+    // A single character (possibly Alt-prefixed) also covers kitty send_text
+    // bindings. CR is Enter; LF stays Ctrl+J so plain shells receive LF.
+    let (text, mut modifiers) = match data.strip_prefix('\x1b') {
+        Some(rest) if !rest.is_empty() => (rest, KeyModifiers::ALT),
+        _ => (data, KeyModifiers::empty()),
+    };
+    let mut chars = text.chars();
+    let ch = chars.next()?;
+    if chars.next().is_some() {
+        return parse_special_key(data);
     }
-
-    match data {
-        // In raw mode, Enter is carriage return. A bare line feed is ambiguous in
-        // terminal input and is commonly used for Ctrl+J or Shift+Enter workarounds.
-        // Preserve LF by letting it fall through to legacy control-byte parsing.
-        "\r" => Some(TerminalKey::new(KeyCode::Enter, KeyModifiers::empty())),
-        "\t" => Some(TerminalKey::new(KeyCode::Tab, KeyModifiers::empty())),
-        "\x1b" => Some(TerminalKey::new(KeyCode::Esc, KeyModifiers::empty())),
-        "\x1b\x7f" => Some(TerminalKey::new(KeyCode::Backspace, KeyModifiers::ALT)),
-        "\x7f" => Some(TerminalKey::new(KeyCode::Backspace, KeyModifiers::empty())),
-        _ if data.starts_with('\x1b') => {
-            let rest = data.strip_prefix('\x1b')?;
-            if rest.chars().count() == 1 {
-                let mut key = parse_legacy_key_sequence(rest)?;
-                key.modifiers |= KeyModifiers::ALT;
-                Some(key)
-            } else {
-                None
-            }
+    let code = match ch {
+        '\r' => KeyCode::Enter,
+        '\t' => KeyCode::Tab,
+        '\x1b' => KeyCode::Esc,
+        '\x7f' => KeyCode::Backspace,
+        '\0'..='\x1f' => {
+            modifiers |= KeyModifiers::CONTROL;
+            KeyCode::Char(match ch {
+                '\0' => ' ',
+                '\x01'..='\x1a' => (ch as u8 + b'a' - 1) as char,
+                _ => (ch as u8 + b'@') as char,
+            })
         }
-        _ if data.chars().count() == 1 => {
-            let ch = data.chars().next()?;
+        _ => {
+            modifiers.set(KeyModifiers::SHIFT, ch.is_ascii_uppercase());
+            KeyCode::Char(ch)
+        }
+    };
+    Some(TerminalKey::new(code, modifiers))
+}
 
-            if let Some(ctrl_key) = parse_legacy_ctrl_char(ch) {
-                return Some(ctrl_key);
-            }
-
-            let mut modifiers = KeyModifiers::empty();
-            let code = if ch.is_ascii_uppercase() {
-                modifiers |= KeyModifiers::SHIFT;
-                KeyCode::Char(ch)
+fn parse_special_key(data: &str) -> Option<TerminalKey> {
+    let mut modifiers = KeyModifiers::empty();
+    let mut kind = KeyEventKind::Press;
+    let code = match data.as_bytes() {
+        // Application keypad (SS3).
+        b"\x1bOn" => KeyCode::Char('.'),
+        b"\x1bOl" => KeyCode::Char(','),
+        b"\x1bOm" => KeyCode::Char('-'),
+        b"\x1bOk" => KeyCode::Char('+'),
+        b"\x1bOj" => KeyCode::Char('*'),
+        b"\x1bOo" => KeyCode::Char('/'),
+        b"\x1bOM" => KeyCode::Enter,
+        [0x1b, b'O', digit @ b'p'..=b'y'] => KeyCode::Char((b'0' + (digit - b'p')) as char),
+        // Bare CSI R is a cursor report, not F3. Kitty sends CSI 13~.
+        b"\x1b[R" => return None,
+        b"\x1b[Z" => {
+            modifiers = KeyModifiers::SHIFT;
+            KeyCode::BackTab
+        }
+        [0x1b, b'O' | b'[', letter] => letter_key(*letter)?,
+        b"\x1b[1~" | b"\x1b[7~" => KeyCode::Home,
+        b"\x1b[4~" | b"\x1b[8~" => KeyCode::End,
+        [0x1b, b'[', params @ .., b'~'] => {
+            let params = std::str::from_utf8(params).ok()?;
+            let number = if let Some((number, field)) = params.split_once(';') {
+                (modifiers, kind) = parse_modifiers(field)?;
+                number
             } else {
-                KeyCode::Char(ch)
+                params
             };
-            Some(TerminalKey::new(code, modifiers))
-        }
-        _ => None,
-    }
-}
-
-fn parse_legacy_ctrl_char(ch: char) -> Option<TerminalKey> {
-    match ch as u32 {
-        0 => Some(TerminalKey::new(KeyCode::Char(' '), KeyModifiers::CONTROL)),
-        1..=26 => Some(TerminalKey::new(
-            KeyCode::Char(char::from_u32((ch as u32) + 96)?),
-            KeyModifiers::CONTROL,
-        )),
-        27 => Some(TerminalKey::new(KeyCode::Char('['), KeyModifiers::CONTROL)),
-        28 => Some(TerminalKey::new(KeyCode::Char('\\'), KeyModifiers::CONTROL)),
-        29 => Some(TerminalKey::new(KeyCode::Char(']'), KeyModifiers::CONTROL)),
-        30 => Some(TerminalKey::new(KeyCode::Char('^'), KeyModifiers::CONTROL)),
-        31 => Some(TerminalKey::new(KeyCode::Char('_'), KeyModifiers::CONTROL)),
-        _ => None,
-    }
-}
-
-fn parse_legacy_special_sequence(data: &str) -> Option<TerminalKey> {
-    match data {
-        "\x1b\x1b[A" => Some(TerminalKey::new(KeyCode::Up, KeyModifiers::ALT)),
-        "\x1b\x1b[B" => Some(TerminalKey::new(KeyCode::Down, KeyModifiers::ALT)),
-        "\x1b\x1b[C" => Some(TerminalKey::new(KeyCode::Right, KeyModifiers::ALT)),
-        "\x1b\x1b[D" => Some(TerminalKey::new(KeyCode::Left, KeyModifiers::ALT)),
-        "\x1b[A" | "\x1bOA" => Some(TerminalKey::new(KeyCode::Up, KeyModifiers::empty())),
-        "\x1b[B" | "\x1bOB" => Some(TerminalKey::new(KeyCode::Down, KeyModifiers::empty())),
-        "\x1b[C" | "\x1bOC" => Some(TerminalKey::new(KeyCode::Right, KeyModifiers::empty())),
-        "\x1b[D" | "\x1bOD" => Some(TerminalKey::new(KeyCode::Left, KeyModifiers::empty())),
-        "\x1b[H" | "\x1bOH" | "\x1b[1~" | "\x1b[7~" => {
-            Some(TerminalKey::new(KeyCode::Home, KeyModifiers::empty()))
-        }
-        "\x1b[F" | "\x1bOF" | "\x1b[4~" | "\x1b[8~" => {
-            Some(TerminalKey::new(KeyCode::End, KeyModifiers::empty()))
-        }
-        "\x1b[5~" => Some(TerminalKey::new(KeyCode::PageUp, KeyModifiers::empty())),
-        "\x1b[6~" => Some(TerminalKey::new(KeyCode::PageDown, KeyModifiers::empty())),
-        "\x1b[2~" => Some(TerminalKey::new(KeyCode::Insert, KeyModifiers::empty())),
-        "\x1b[3~" => Some(TerminalKey::new(KeyCode::Delete, KeyModifiers::empty())),
-        "\x1bOp" => Some(TerminalKey::new(KeyCode::Char('0'), KeyModifiers::empty())),
-        "\x1bOq" => Some(TerminalKey::new(KeyCode::Char('1'), KeyModifiers::empty())),
-        "\x1bOr" => Some(TerminalKey::new(KeyCode::Char('2'), KeyModifiers::empty())),
-        "\x1bOs" => Some(TerminalKey::new(KeyCode::Char('3'), KeyModifiers::empty())),
-        "\x1bOt" => Some(TerminalKey::new(KeyCode::Char('4'), KeyModifiers::empty())),
-        "\x1bOu" => Some(TerminalKey::new(KeyCode::Char('5'), KeyModifiers::empty())),
-        "\x1bOv" => Some(TerminalKey::new(KeyCode::Char('6'), KeyModifiers::empty())),
-        "\x1bOw" => Some(TerminalKey::new(KeyCode::Char('7'), KeyModifiers::empty())),
-        "\x1bOx" => Some(TerminalKey::new(KeyCode::Char('8'), KeyModifiers::empty())),
-        "\x1bOy" => Some(TerminalKey::new(KeyCode::Char('9'), KeyModifiers::empty())),
-        "\x1bOn" => Some(TerminalKey::new(KeyCode::Char('.'), KeyModifiers::empty())),
-        "\x1bOl" => Some(TerminalKey::new(KeyCode::Char(','), KeyModifiers::empty())),
-        "\x1bOm" => Some(TerminalKey::new(KeyCode::Char('-'), KeyModifiers::empty())),
-        "\x1bOk" => Some(TerminalKey::new(KeyCode::Char('+'), KeyModifiers::empty())),
-        "\x1bOj" => Some(TerminalKey::new(KeyCode::Char('*'), KeyModifiers::empty())),
-        "\x1bOo" => Some(TerminalKey::new(KeyCode::Char('/'), KeyModifiers::empty())),
-        "\x1bOM" => Some(TerminalKey::new(KeyCode::Enter, KeyModifiers::empty())),
-        // Kitty keyboard hosts send unmodified F1, F2 and F4 as bare `CSI P/Q/S`
-        // (#4403). F3 stays `CSI 13~` there: a bare `CSI R` is a cursor report.
-        "\x1bOP" | "\x1b[11~" | "\x1b[P" => {
-            Some(TerminalKey::new(KeyCode::F(1), KeyModifiers::empty()))
-        }
-        "\x1bOQ" | "\x1b[12~" | "\x1b[Q" => {
-            Some(TerminalKey::new(KeyCode::F(2), KeyModifiers::empty()))
-        }
-        "\x1bOR" | "\x1b[13~" => Some(TerminalKey::new(KeyCode::F(3), KeyModifiers::empty())),
-        "\x1bOS" | "\x1b[14~" | "\x1b[S" => {
-            Some(TerminalKey::new(KeyCode::F(4), KeyModifiers::empty()))
-        }
-        "\x1b[15~" => Some(TerminalKey::new(KeyCode::F(5), KeyModifiers::empty())),
-        "\x1b[17~" => Some(TerminalKey::new(KeyCode::F(6), KeyModifiers::empty())),
-        "\x1b[18~" => Some(TerminalKey::new(KeyCode::F(7), KeyModifiers::empty())),
-        "\x1b[19~" => Some(TerminalKey::new(KeyCode::F(8), KeyModifiers::empty())),
-        "\x1b[20~" => Some(TerminalKey::new(KeyCode::F(9), KeyModifiers::empty())),
-        "\x1b[21~" => Some(TerminalKey::new(KeyCode::F(10), KeyModifiers::empty())),
-        "\x1b[23~" => Some(TerminalKey::new(KeyCode::F(11), KeyModifiers::empty())),
-        "\x1b[24~" => Some(TerminalKey::new(KeyCode::F(12), KeyModifiers::empty())),
-        "\x1b[Z" => Some(TerminalKey::new(KeyCode::BackTab, KeyModifiers::SHIFT)),
-        _ => parse_xterm_modified_special_sequence(data),
-    }
-}
-
-fn parse_xterm_modified_special_sequence(data: &str) -> Option<TerminalKey> {
-    let body = data.strip_prefix("\x1b[")?;
-
-    if let Some(body) = body.strip_prefix("1;") {
-        let suffix_char = body.chars().last()?;
-        if suffix_char.is_ascii_alphabetic() {
-            let modifier_and_event = body.strip_suffix(suffix_char)?;
-            let (modifier_text, event_type) = split_xterm_modifier_and_event(modifier_and_event)?;
-            let mod_value = modifier_text.parse::<u8>().ok()?.checked_sub(1)?;
-            let code = match suffix_char {
-                'A' => KeyCode::Up,
-                'B' => KeyCode::Down,
-                'C' => KeyCode::Right,
-                'D' => KeyCode::Left,
-                'H' => KeyCode::Home,
-                'F' => KeyCode::End,
-                'P' => KeyCode::F(1),
-                'Q' => KeyCode::F(2),
-                'R' => KeyCode::F(3),
-                'S' => KeyCode::F(4),
+            match number {
+                "2" => KeyCode::Insert,
+                "3" => KeyCode::Delete,
+                "5" => KeyCode::PageUp,
+                "6" => KeyCode::PageDown,
+                "11" => KeyCode::F(1),
+                "12" => KeyCode::F(2),
+                "13" => KeyCode::F(3),
+                "14" => KeyCode::F(4),
+                "15" => KeyCode::F(5),
+                "17" => KeyCode::F(6),
+                "18" => KeyCode::F(7),
+                "19" => KeyCode::F(8),
+                "20" => KeyCode::F(9),
+                "21" => KeyCode::F(10),
+                "23" => KeyCode::F(11),
+                "24" => KeyCode::F(12),
                 _ => return None,
-            };
-            return Some(
-                TerminalKey::new(code, key_modifiers_from_u8(mod_value))
-                    .with_kind(parse_kitty_event_type(event_type)?),
-            );
+            }
         }
-    }
-
-    let tilde_body = body.strip_suffix('~')?;
-    let (code_part, modifier_part) = tilde_body.split_once(';')?;
-    let (modifier_text, event_type) = split_xterm_modifier_and_event(modifier_part)?;
-    let mod_value = modifier_text.parse::<u8>().ok()?.checked_sub(1)?;
-    let code = match code_part {
-        "2" => KeyCode::Insert,
-        "3" => KeyCode::Delete,
-        "5" => KeyCode::PageUp,
-        "6" => KeyCode::PageDown,
-        "11" => KeyCode::F(1),
-        "12" => KeyCode::F(2),
-        "13" => KeyCode::F(3),
-        "14" => KeyCode::F(4),
-        "15" => KeyCode::F(5),
-        "17" => KeyCode::F(6),
-        "18" => KeyCode::F(7),
-        "19" => KeyCode::F(8),
-        "20" => KeyCode::F(9),
-        "21" => KeyCode::F(10),
-        "23" => KeyCode::F(11),
-        "24" => KeyCode::F(12),
+        [0x1b, b'[', b'1', b';', field @ .., letter] => {
+            (modifiers, kind) = parse_modifiers(std::str::from_utf8(field).ok()?)?;
+            letter_key(*letter)?
+        }
         _ => return None,
     };
-    Some(
-        TerminalKey::new(code, key_modifiers_from_u8(mod_value))
-            .with_kind(parse_kitty_event_type(event_type)?),
-    )
+    Some(TerminalKey::new(code, modifiers).with_kind(kind))
 }
 
-fn split_xterm_modifier_and_event(input: &str) -> Option<(&str, Option<&str>)> {
-    let modifier_and_event =
-        if let Some((modifier_and_event, associated_text)) = input.split_once(';') {
-            // Alacritty on macOS reports Cocoa function-key markers as associated
-            // text. The sequence final already identifies the key, so ignore them.
-            parse_kitty_associated_text(associated_text)?;
-            modifier_and_event
-        } else {
-            input
-        };
-    Some(split_modifier_and_event(modifier_and_event))
+fn letter_key(letter: u8) -> Option<KeyCode> {
+    Some(match letter {
+        b'A' => KeyCode::Up,
+        b'B' => KeyCode::Down,
+        b'C' => KeyCode::Right,
+        b'D' => KeyCode::Left,
+        b'H' => KeyCode::Home,
+        b'F' => KeyCode::End,
+        b'P' => KeyCode::F(1),
+        b'Q' => KeyCode::F(2),
+        b'R' => KeyCode::F(3),
+        b'S' => KeyCode::F(4),
+        _ => return None,
+    })
 }
 
-fn split_modifier_and_event(input: &str) -> (&str, Option<&str>) {
-    match input.split_once(':') {
-        Some((modifier, event)) if !modifier.is_empty() => (modifier, Some(event)),
-        _ => (input, None),
-    }
-}
-
-fn parse_kitty_event_type(value: Option<&str>) -> Option<crossterm::event::KeyEventKind> {
-    match value.unwrap_or("1") {
-        "1" => Some(crossterm::event::KeyEventKind::Press),
-        "2" => Some(crossterm::event::KeyEventKind::Repeat),
-        "3" => Some(crossterm::event::KeyEventKind::Release),
-        _ => None,
-    }
+fn parse_modifiers(input: &str) -> Option<(KeyModifiers, KeyEventKind)> {
+    let (modifier, event) = input.split_once(':').unwrap_or((input, "1"));
+    let kind = match event {
+        "1" => KeyEventKind::Press,
+        "2" => KeyEventKind::Repeat,
+        "3" => KeyEventKind::Release,
+        _ => return None,
+    };
+    Some((parse_modifier_mask(modifier)?, kind))
 }
 
 fn kitty_codepoint_to_keycode(codepoint: u32) -> Option<KeyCode> {
@@ -392,18 +275,8 @@ fn kitty_codepoint_to_keycode(codepoint: u32) -> Option<KeyCode> {
         57361 => Some(KeyCode::PrintScreen),
         57362 => Some(KeyCode::Pause),
         57363 => Some(KeyCode::Menu),
-        57364..=57375 => Some(KeyCode::F((codepoint - 57364 + 1) as u8)),
-        57376..=57398 => Some(KeyCode::F((codepoint - 57376 + 13) as u8)),
-        57399 => Some(KeyCode::Char('0')),
-        57400 => Some(KeyCode::Char('1')),
-        57401 => Some(KeyCode::Char('2')),
-        57402 => Some(KeyCode::Char('3')),
-        57403 => Some(KeyCode::Char('4')),
-        57404 => Some(KeyCode::Char('5')),
-        57405 => Some(KeyCode::Char('6')),
-        57406 => Some(KeyCode::Char('7')),
-        57407 => Some(KeyCode::Char('8')),
-        57408 => Some(KeyCode::Char('9')),
+        57364..=57398 => Some(KeyCode::F((codepoint - 57364 + 1) as u8)),
+        57399..=57408 => char::from_digit(codepoint - 57399, 10).map(KeyCode::Char),
         57409 => Some(KeyCode::Char('.')),
         57410 => Some(KeyCode::Char('/')),
         57411 => Some(KeyCode::Char('*')),
@@ -453,27 +326,18 @@ fn kitty_codepoint_to_keycode(codepoint: u32) -> Option<KeyCode> {
     }
 }
 
-fn key_modifiers_from_u8(modifier: u8) -> KeyModifiers {
-    let mut mods = KeyModifiers::empty();
-    if modifier & 0b0000_0001 != 0 {
-        mods |= KeyModifiers::SHIFT;
-    }
-    if modifier & 0b0000_0010 != 0 {
-        mods |= KeyModifiers::ALT;
-    }
-    if modifier & 0b0000_0100 != 0 {
-        mods |= KeyModifiers::CONTROL;
-    }
-    if modifier & 0b0000_1000 != 0 {
-        mods |= KeyModifiers::SUPER;
-    }
-    if modifier & 0b0001_0000 != 0 {
-        mods |= KeyModifiers::HYPER;
-    }
-    if modifier & 0b0010_0000 != 0 {
-        mods |= KeyModifiers::META;
-    }
-    mods
+fn parse_modifier_mask(field: &str) -> Option<KeyModifiers> {
+    // Kitty numbers the mask from 1, swaps Alt and Ctrl relative to
+    // crossterm and includes two lock bits we don't forward.
+    let bits = field.parse::<u8>().ok()?.checked_sub(1)?;
+    let mut modifiers = KeyModifiers::empty();
+    modifiers.set(KeyModifiers::SHIFT, bits & 1 != 0);
+    modifiers.set(KeyModifiers::ALT, bits & 2 != 0);
+    modifiers.set(KeyModifiers::CONTROL, bits & 4 != 0);
+    modifiers.set(KeyModifiers::SUPER, bits & 8 != 0);
+    modifiers.set(KeyModifiers::HYPER, bits & 16 != 0);
+    modifiers.set(KeyModifiers::META, bits & 32 != 0);
+    Some(modifiers)
 }
 
 #[cfg(test)]
@@ -493,67 +357,6 @@ mod tests {
         assert_eq!(actual.modifiers, modifiers);
         assert_eq!(actual.kind, kind);
         assert_eq!(actual.shifted_codepoint, shifted_codepoint);
-    }
-
-    fn decode_hex(hex: &str) -> Vec<u8> {
-        let hex = hex.trim();
-        assert_eq!(hex.len() % 2, 0, "hex string must have even length");
-        (0..hex.len())
-            .step_by(2)
-            .map(|idx| u8::from_str_radix(&hex[idx..idx + 2], 16).unwrap())
-            .collect()
-    }
-
-    fn parse_fixture_key_code(value: &str) -> KeyCode {
-        match value {
-            "enter" => KeyCode::Enter,
-            "tab" => KeyCode::Tab,
-            "backspace" => KeyCode::Backspace,
-            "esc" => KeyCode::Esc,
-            "up" => KeyCode::Up,
-            "down" => KeyCode::Down,
-            "left" => KeyCode::Left,
-            "right" => KeyCode::Right,
-            "home" => KeyCode::Home,
-            "end" => KeyCode::End,
-            "pageup" => KeyCode::PageUp,
-            "pagedown" => KeyCode::PageDown,
-            "insert" => KeyCode::Insert,
-            "delete" => KeyCode::Delete,
-            value if value.starts_with("char:") => {
-                KeyCode::Char(value.trim_start_matches("char:").chars().next().unwrap())
-            }
-            other => panic!("unsupported fixture key code: {other}"),
-        }
-    }
-
-    fn parse_fixture_modifiers(value: &str) -> KeyModifiers {
-        if value == "-" || value.is_empty() {
-            return KeyModifiers::empty();
-        }
-
-        let mut modifiers = KeyModifiers::empty();
-        for part in value.split('+') {
-            match part {
-                "shift" => modifiers |= KeyModifiers::SHIFT,
-                "alt" => modifiers |= KeyModifiers::ALT,
-                "control" => modifiers |= KeyModifiers::CONTROL,
-                "super" => modifiers |= KeyModifiers::SUPER,
-                "hyper" => modifiers |= KeyModifiers::HYPER,
-                "meta" => modifiers |= KeyModifiers::META,
-                other => panic!("unsupported fixture modifier: {other}"),
-            }
-        }
-        modifiers
-    }
-
-    fn parse_fixture_kind(value: &str) -> crossterm::event::KeyEventKind {
-        match value {
-            "press" => crossterm::event::KeyEventKind::Press,
-            "repeat" => crossterm::event::KeyEventKind::Repeat,
-            "release" => crossterm::event::KeyEventKind::Release,
-            other => panic!("unsupported fixture kind: {other}"),
-        }
     }
 
     #[test]
@@ -930,7 +733,7 @@ mod tests {
         "\x1b[1100::109;5u",
         "\x1b[1093::91;5u",
         "\x1b[1078::59;5u",
-        // macOS Option-generated characters reported with Alt.
+        // Non-ASCII layout characters reported with Alt.
         "\x1b[248::111;3u",
         "\x1b[8721::119;3u",
         "\x1b[8721::119;3:3u",
@@ -955,44 +758,20 @@ mod tests {
     }
 
     #[test]
-    fn parse_wezterm_control_associated_text_keeps_report_all_key_events() {
-        for (sequence, expected_code, expected_kind) in [
-            (
-                "\x1b[13;1;13u",
-                KeyCode::Enter,
-                crossterm::event::KeyEventKind::Press,
-            ),
-            (
-                "\x1b[13;1:3u",
-                KeyCode::Enter,
-                crossterm::event::KeyEventKind::Release,
-            ),
-            (
-                "\x1b[127::8;1;8u",
-                KeyCode::Backspace,
-                crossterm::event::KeyEventKind::Press,
-            ),
-            (
-                "\x1b[127::8;1:3u",
-                KeyCode::Backspace,
-                crossterm::event::KeyEventKind::Release,
-            ),
-            (
-                "\x1b[27;1;27u",
-                KeyCode::Esc,
-                crossterm::event::KeyEventKind::Press,
-            ),
-            (
-                "\x1b[9;1;9u",
-                KeyCode::Tab,
-                crossterm::event::KeyEventKind::Press,
-            ),
+    fn kitty_control_keys_have_no_associated_text() {
+        for (key, control, code) in [
+            ("13", "13", KeyCode::Enter),
+            ("127::8", "8", KeyCode::Backspace),
+            ("27", "27", KeyCode::Esc),
+            ("9", "9", KeyCode::Tab),
         ] {
-            let key = parse_terminal_key_sequence(sequence).expect("captured key should parse");
-            assert_eq!(key.code, expected_code);
-            assert_eq!(key.modifiers, KeyModifiers::empty());
-            assert_eq!(key.kind, expected_kind);
-            assert_eq!(key.generated_text, None);
+            let release = parse_terminal_key_sequence(&format!("\x1b[{key};1:3u")).unwrap();
+            assert_eq!(release.code, code);
+            assert_eq!(release.kind, KeyEventKind::Release);
+            assert_eq!(
+                parse_terminal_key_sequence(&format!("\x1b[{key};1;{control}u")),
+                None
+            );
         }
     }
 
@@ -1012,19 +791,14 @@ mod tests {
     }
 
     #[test]
-    fn parse_xterm_special_sequences_with_associated_text() {
-        for (sequence, expected_code) in [
-            ("\x1b[1;1;63233B", KeyCode::Down),
-            ("\x1b[5;1;63276~", KeyCode::PageUp),
+    fn special_key_reports_reject_extra_fields() {
+        for sequence in [
+            "\x1b[1;1;63233B",
+            "\x1b[5;1;63276~",
+            "\x1b[1;1;63233;63234B",
         ] {
-            let key = parse_terminal_key_sequence(sequence).unwrap();
-            assert_eq!(key.code, expected_code);
-            assert_eq!(key.modifiers, KeyModifiers::empty());
-            assert_eq!(key.kind, crossterm::event::KeyEventKind::Press);
-            assert_eq!(key.generated_text, None);
+            assert_eq!(parse_terminal_key_sequence(sequence), None);
         }
-
-        assert_eq!(parse_terminal_key_sequence("\x1b[1;1;63233;63234B"), None);
     }
 
     #[test]
@@ -1135,103 +909,5 @@ mod tests {
                 None,
             );
         }
-    }
-
-    fn assert_fixture_corpus_parses(corpus: &str) {
-        for line in corpus.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-
-            let mut columns: Vec<_> = line.split('\t').collect();
-            if columns.len() == 5 {
-                columns.push("");
-            }
-
-            let (family, bytes_hex, code, modifiers, kind, shifted) = match columns.len() {
-                6 => {
-                    if columns[1].chars().all(|ch| ch.is_ascii_hexdigit()) {
-                        (
-                            columns[0], columns[1], columns[2], columns[3], columns[4], columns[5],
-                        )
-                    } else {
-                        (
-                            columns[0], columns[2], columns[3], columns[4], columns[5], "",
-                        )
-                    }
-                }
-                7 => (
-                    columns[0], columns[2], columns[3], columns[4], columns[5], columns[6],
-                ),
-                _ => panic!("fixture row must have 6 or 7 columns: {line}"),
-            };
-
-            assert!(
-                bytes_hex.chars().all(|ch| ch.is_ascii_hexdigit()),
-                "non-hex fixture bytes for {family}: {bytes_hex}"
-            );
-            let bytes = decode_hex(bytes_hex);
-            let text = std::str::from_utf8(&bytes).unwrap();
-            let parsed = parse_terminal_key_sequence(text)
-                .unwrap_or_else(|| panic!("fixture failed to parse: {family}"));
-
-            assert_terminal_key_eq(
-                parsed,
-                parse_fixture_key_code(code),
-                parse_fixture_modifiers(modifiers),
-                parse_fixture_kind(kind),
-                if shifted.is_empty() {
-                    None
-                } else {
-                    Some(shifted.parse::<u32>().unwrap())
-                },
-            );
-        }
-    }
-
-    #[test]
-    fn keyboard_protocol_corpus_fixture_parses() {
-        let corpus = include_str!("../../tests/fixtures/keyboard_protocol_corpus.tsv");
-        assert_fixture_corpus_parses(corpus);
-    }
-
-    #[test]
-    fn macos_terminal_variants_fixture_parses() {
-        let corpus = include_str!("../../tests/fixtures/macos_terminal_variants.tsv");
-        for line in corpus.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-
-            let mut columns: Vec<_> = line.split('\t').collect();
-            if columns.len() == 6 {
-                columns.push("");
-            }
-            assert_eq!(
-                columns.len(),
-                7,
-                "macOS fixture row must have 7 columns: {line}"
-            );
-
-            let source = format!("{}:{}", columns[0], columns[1]);
-            let transformed = [
-                source.as_str(),
-                columns[2],
-                columns[3],
-                columns[4],
-                columns[5],
-                columns[6],
-            ]
-            .join("\t");
-            assert_fixture_corpus_parses(&transformed);
-        }
-    }
-
-    #[test]
-    fn linux_terminal_variants_fixture_parses() {
-        let corpus = include_str!("../../tests/fixtures/linux_terminal_variants.tsv");
-        assert_fixture_corpus_parses(corpus);
     }
 }

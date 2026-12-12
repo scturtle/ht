@@ -23,31 +23,12 @@ fn blit_frame_to_with_cursor_memory(
     last_visible_cursor: &mut Option<(u16, u16)>,
     last_cursor_shape: &mut u8,
 ) {
-    blit_frame_to_with_cursor_memory_and_policy(
+    write_frame(
         writer,
         frame,
         prev,
         last_visible_cursor,
         last_cursor_shape,
-        repeat_ime_anchor_after_sync(),
-    );
-}
-
-fn blit_frame_to_with_cursor_memory_and_policy(
-    writer: impl Write,
-    frame: &FrameData,
-    prev: Option<&FrameData>,
-    last_visible_cursor: &mut Option<(u16, u16)>,
-    last_cursor_shape: &mut u8,
-    repeat_ime_anchor: bool,
-) {
-    blit_frame_to_with_cursor_memory_and_clear_policy(
-        writer,
-        frame,
-        prev,
-        last_visible_cursor,
-        last_cursor_shape,
-        repeat_ime_anchor,
         true,
     );
 }
@@ -271,23 +252,21 @@ fn blit_frame_begins_sync_before_hiding_cursor_after_visible_cursor_repeat() {
     let mut last_visible_cursor = None;
     let mut last_cursor_shape = 0;
     let mut first_output = Vec::new();
-    blit_frame_to_with_cursor_memory_and_policy(
+    blit_frame_to_with_cursor_memory(
         &mut first_output,
         &visible,
         None,
         &mut last_visible_cursor,
         &mut last_cursor_shape,
-        true,
     );
 
     let mut second_output = Vec::new();
-    blit_frame_to_with_cursor_memory_and_policy(
+    blit_frame_to_with_cursor_memory(
         &mut second_output,
         &changed,
         Some(&visible),
         &mut last_visible_cursor,
         &mut last_cursor_shape,
-        true,
     );
 
     let second_output_str = std::str::from_utf8(&second_output).unwrap();
@@ -316,7 +295,7 @@ fn blit_frame_begins_sync_before_hiding_cursor_after_visible_cursor_repeat() {
 }
 
 #[test]
-fn blit_frame_can_repeat_final_cursor_state_after_synchronized_output() {
+fn blit_frame_repeats_final_cursor_state_after_synchronized_output() {
     let frame = FrameData {
         cells: vec![make_cell("A", 0, 0, 0); 9],
         width: 3,
@@ -334,13 +313,12 @@ fn blit_frame_can_repeat_final_cursor_state_after_synchronized_output() {
     let mut last_visible_cursor = None;
     let mut last_cursor_shape = 0;
     let mut output = Vec::new();
-    blit_frame_to_with_cursor_memory_and_policy(
+    blit_frame_to_with_cursor_memory(
         &mut output,
         &frame,
         None,
         &mut last_visible_cursor,
         &mut last_cursor_shape,
-        true,
     );
 
     let output_str = String::from_utf8(output).unwrap();
@@ -351,45 +329,6 @@ fn blit_frame_can_repeat_final_cursor_state_after_synchronized_output() {
     assert_eq!(
         trailing_cursor, "\x1b[2;3H\x1b[?25h",
         "should expose only the final cursor state after synchronized output"
-    );
-}
-
-#[test]
-fn blit_frame_can_skip_final_cursor_state_after_synchronized_output() {
-    let frame = FrameData {
-        cells: vec![make_cell("A", 0, 0, 0); 9],
-        width: 3,
-        height: 3,
-        cursor: Some(CursorState {
-            x: 2,
-            y: 1,
-            visible: true,
-            shape: 0,
-        }),
-        hyperlinks: Vec::new(),
-        graphics: Vec::new(),
-    };
-
-    let mut last_visible_cursor = None;
-    let mut last_cursor_shape = 0;
-    let mut output = Vec::new();
-    blit_frame_to_with_cursor_memory_and_policy(
-        &mut output,
-        &frame,
-        None,
-        &mut last_visible_cursor,
-        &mut last_cursor_shape,
-        false,
-    );
-
-    let output_str = String::from_utf8(output).unwrap();
-    let sync_end = output_str
-        .find("\x1b[?2026l")
-        .expect("should end synchronized output");
-    let trailing_cursor = &output_str[sync_end + "\x1b[?2026l".len()..];
-    assert_eq!(
-        trailing_cursor, "",
-        "should not expose a post-sync cursor repeat when the target terminal flickers on it"
     );
 }
 
@@ -412,13 +351,12 @@ fn blit_frame_emits_cursor_shape_before_visibility_without_touching_ime_anchor()
     let mut last_visible_cursor = None;
     let mut last_cursor_shape = 0;
     let mut output = Vec::new();
-    blit_frame_to_with_cursor_memory_and_policy(
+    blit_frame_to_with_cursor_memory(
         &mut output,
         &frame,
         None,
         &mut last_visible_cursor,
         &mut last_cursor_shape,
-        true,
     );
 
     let output_str = String::from_utf8(output).unwrap();
@@ -471,22 +409,20 @@ fn blit_frame_repeats_explicit_hidden_cursor_anchor_after_synchronized_output() 
     let mut last_cursor_shape = 0;
     let mut output = Vec::new();
 
-    blit_frame_to_with_cursor_memory_and_policy(
+    blit_frame_to_with_cursor_memory(
         &mut output,
         &visible,
         None,
         &mut last_visible_cursor,
         &mut last_cursor_shape,
-        true,
     );
     output.clear();
-    blit_frame_to_with_cursor_memory_and_policy(
+    blit_frame_to_with_cursor_memory(
         &mut output,
         &hidden,
         Some(&visible),
         &mut last_visible_cursor,
         &mut last_cursor_shape,
-        true,
     );
 
     let output_str = String::from_utf8(output).unwrap();

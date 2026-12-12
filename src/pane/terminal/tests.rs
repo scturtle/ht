@@ -384,9 +384,6 @@ impl GhosttyPaneTerminal {
             return;
         };
         core.terminal.write(ansi.as_bytes());
-        if let Ok(mut key_encoder) = self.key_encoder.lock() {
-            configure_key_encoder(&mut key_encoder, &core.terminal);
-        }
     }
 
     /// libghostty tracks only level 2; like Ghostty, level 1 behaves as if the
@@ -1930,9 +1927,7 @@ fn ghostty_report_event_pane_keeps_basic_compatibility_keys_legacy() {
 }
 
 #[test]
-fn ghostty_alt_letters_keep_esc_prefix_on_every_platform() {
-    // libghostty treats macOS Option as a text modifier unless told otherwise;
-    // Herdr has already decoded Alt from these host bytes.
+fn alt_letters_keep_esc_prefix() {
     for (host_bytes, expected) in [
         ("\x1bf", &b"\x1bf"[..]),
         ("\x1bb", b"\x1bb"),
@@ -1950,8 +1945,7 @@ fn ghostty_alt_letters_keep_esc_prefix_on_every_platform() {
 
 #[test]
 fn hyper_and_meta_chords_are_never_typed_as_their_bare_key() {
-    // iTerm2 can report Ctrl as Meta (#4476): `CSI 97;33u`. Typing "a"
-    // would run a command in vim normal mode; libghostty has no Meta.
+    // Dropping an unsupported modifier could run a command in Vim normal mode.
     for host_bytes in ["\x1b[97;33u", "\x1b[120;17u"] {
         let key = crate::input::parse_terminal_key_sequence(host_bytes).expect("kitty key");
         for app_output in [&b""[..], b"\x1b[>1u", b"\x1b[>31u"] {
@@ -1987,8 +1981,6 @@ fn super_chords_reach_only_panes_that_negotiated_a_keyboard_protocol() {
 
 #[test]
 fn ctrl_shift_letters_reach_plain_shells_as_control_bytes() {
-    // Lab capture: Alacritty and WezTerm (with or without Kitty keyboard)
-    // send 0x01 for Ctrl+Shift+A; Ghostty's CSI u prints as garbage in a shell.
     for (host_bytes, plain, kitty) in [
         ("\x1b[97;6u", &b"\x01"[..], &b"\x1b[97;6u"[..]),
         ("\x1b[65;5u", b"\x01", b"\x1b[97;6u"),
@@ -2019,8 +2011,6 @@ fn ctrl_on_a_russian_layout_interrupts_a_plain_shell() {
 
 #[test]
 fn legacy_alt_prefixes_the_produced_non_ascii_text() {
-    // A legacy host's Alt+Shift+\u{f6}. libghostty on macOS would prefix the
-    // unshifted "\u{f6}" instead.
     for host_bytes in ["\x1b\u{d6}", "\x1b\u{f6}"] {
         let key = crate::input::parse_terminal_key_sequence(host_bytes).expect("alt key");
         assert_eq!(

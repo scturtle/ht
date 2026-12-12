@@ -1,11 +1,8 @@
 //! Keyboard transparency conformance.
 //!
-//! Herdr should be invisible to the application in a pane: for every keystroke,
-//! the pane must receive the bytes it would receive running directly in the
-//! host terminal. The oracle is libghostty's encoder fed the same key event the
-//! Ghostty app builds from an OS key event. The Herdr path is the real one:
-//! host bytes -> host framer -> client shell routing -> server pane input ->
-//! pane encoder, with the pane's modes set by application output.
+//! Check the client path from Kitty reports through framing and shell
+//! routing to the pane encoder. Direct libghostty encoding is the reference
+//! for the inner application modes, not a requirement on the outer terminal.
 //!
 //! Keystrokes whose host bytes cannot distinguish keys the pane would see
 //! differently are counted as host-lossy, not as Herdr failures.
@@ -169,9 +166,6 @@ impl Oracle {
         terminal.write(app_output);
         let mut encoder = ghostty::KeyEncoder::new().expect("encoder");
         encoder.set_from_terminal(&terminal);
-        // Keystrokes here carry an interpreted Alt, as on Linux; keep the oracle
-        // identical on macOS, where libghostty would otherwise treat Option as text.
-        encoder.set_macos_option_as_alt(true);
         Self {
             _terminal: terminal,
             encoder,
@@ -226,7 +220,7 @@ fn legacy_shell_exception(pane_mode: &[u8], key: &str, mods: u16) -> Option<Vec<
         ("m", ghostty::MOD_CTRL) => b"\r",
         ("i", ghostty::MOD_CTRL) | ("tab", ghostty::MOD_CTRL) => b"\t",
         ("[", ghostty::MOD_CTRL) => b"\x1b",
-        // Real terminals (lab: Alacritty, WezTerm) send the control byte.
+        // A plain shell needs the control byte, not a CSI u report.
         (letter, m)
             if m == ghostty::MOD_CTRL | ghostty::MOD_SHIFT
                 && letter.len() == 1
@@ -1055,8 +1049,7 @@ type SplitCapture = (&'static str, &'static [&'static [u8]], i32, bool);
 #[test]
 fn reporter_split_captures_decode_like_the_unsplit_input() {
     let captures: &[SplitCapture] = &[
-        // Alacritty 0.17 on Windows over SSH: the space release split after
-        // `ESC[32;1`, the tail arrived 36 ms later (client log in the issue).
+        // Space release split after ESC[32;1 over SSH.
         ("#4856", &[b"\x1b[115;1:3u\x1b[32;1", b":3u"], 36, false),
         // tmux 3.6 relays each OSC 4 palette reply from the outer terminal
         // with arbitrary gaps; the tail of `e4e4` gray entries leaked.
@@ -1255,7 +1248,7 @@ async fn layout_ctrl_chords_match_ghostty_direct() {
         ("legacy", "tr ctrl+\u{131}", "\\x1b[305;5u", "\\x1b[305;5u"),
         ("legacy", "no ctrl+\u{e5}", "\\x1b[229;5u", "\\x1b[229;5u"),
         // Ghostty maps these by physical key too, but Ctrl+Alt can be AltGr
-        // on Windows hosts and Latin keys are shortcuts of their own, so
+        // and Latin keys are shortcuts of their own, so
         // Herdr keeps the layout character.
         ("legacy", "ru ctrl+alt+w", "\\x1b\\x17", "\\x1b[1094;7u"),
         ("legacy", "fr ctrl+\u{e9}", "\\x00", "\\x1b[233;5u"),
@@ -1589,9 +1582,7 @@ async fn navigator_consumes_slash_reports_without_entering_retired_search() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn escape_tap_followed_by_kitty_release_reaches_the_pane() {
-    // #1266: WezTerm with `enable_kitty_keyboard` sends an Escape press as a
-    // bare ESC and its release as `CSI 27;1:3u`, sometimes in a single read.
-    const PRESS: &[u8] = b"\x1b";
+    const PRESS: &[u8] = b"\x1b[27u";
     const RELEASE: &[u8] = b"\x1b[27;1:3u";
     let mouse: &[u8] = b"\x1b[?1000h\x1b[?1006h";
     for (pane_mode, want) in [
@@ -1601,6 +1592,7 @@ async fn escape_tap_followed_by_kitty_release_reaches_the_pane() {
     ] {
         for (reads, label) in [
             (vec![[PRESS, RELEASE].concat()], "one read"),
+            (vec![[b"\x1b", RELEASE].concat()], "bare ESC before release"),
             (vec![PRESS.to_vec(), RELEASE.to_vec()], "two reads"),
         ] {
             let mut herdr = HerdrPath::new(pane_mode);

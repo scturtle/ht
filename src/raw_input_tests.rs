@@ -110,6 +110,7 @@ fn parse_fixture_key_code(value: &str) -> KeyCode {
         "tab" => KeyCode::Tab,
         "backspace" => KeyCode::Backspace,
         "esc" => KeyCode::Esc,
+        "f3" => KeyCode::F(3),
         "up" => KeyCode::Up,
         "down" => KeyCode::Down,
         "left" => KeyCode::Left,
@@ -566,58 +567,41 @@ fn parses_raw_lf_as_ctrl_j() {
     assert_eq!(key.modifiers, KeyModifiers::CONTROL);
 }
 
-fn assert_fixture_extracts_whole_events(corpus: &str) {
-    for line in corpus.lines() {
-        let line = line.trim();
+#[test]
+fn keyboard_corpus_decodes_and_frames_whole_events() {
+    for line in include_str!("../tests/fixtures/keyboard_protocol_corpus.tsv").lines() {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-
-        let mut columns: Vec<_> = line.split('\t').collect();
-        if columns.len() == 5 {
-            columns.push("");
-        }
-
-        let (bytes_hex, code, modifiers) = match columns.len() {
-            6 => {
-                if columns[1].chars().all(|ch| ch.is_ascii_hexdigit()) {
-                    (columns[1], columns[2], columns[3])
-                } else {
-                    (columns[2], columns[3], columns[4])
-                }
-            }
-            7 => (columns[2], columns[3], columns[4]),
-            _ => panic!("fixture row must have 6 or 7 columns: {line}"),
+        let mut fields = line.split('\t');
+        let name = fields.next().unwrap();
+        let bytes = decode_hex(fields.next().unwrap());
+        let code = parse_fixture_key_code(fields.next().unwrap());
+        let modifiers = parse_fixture_modifiers(fields.next().unwrap());
+        let kind = match fields.next().unwrap() {
+            "press" => KeyEventKind::Press,
+            "repeat" => KeyEventKind::Repeat,
+            "release" => KeyEventKind::Release,
+            other => panic!("unsupported event kind: {other}"),
         };
-        assert!(
-            bytes_hex.chars().all(|ch| ch.is_ascii_hexdigit()),
-            "non-hex fixture bytes: {bytes_hex} in {line}"
-        );
-        let bytes = decode_hex(bytes_hex);
-        let (event, consumed) = extract_one_event(&bytes).unwrap();
-        assert_eq!(
-            consumed,
-            bytes.len(),
-            "fixture should extract a whole event: {line}"
-        );
-        assert_raw_key(
-            event,
-            parse_fixture_key_code(code),
-            parse_fixture_modifiers(modifiers),
-        );
+        let shifted = fields
+            .next()
+            .filter(|s| !s.is_empty())
+            .map(|s| s.parse().unwrap());
+        assert!(fields.next().is_none(), "extra fields: {name}");
+
+        let parsed = parse_terminal_key_sequence(std::str::from_utf8(&bytes).unwrap()).unwrap();
+        let (RawInputEvent::Key(framed), consumed) = extract_one_event(&bytes).unwrap() else {
+            panic!("expected a key: {name}");
+        };
+        assert_eq!(consumed, bytes.len(), "{name}");
+        for key in [parsed, framed] {
+            assert_eq!(key.code, code, "{name}");
+            assert_eq!(key.modifiers, modifiers, "{name}");
+            assert_eq!(key.kind, kind, "{name}");
+            assert_eq!(key.shifted_codepoint, shifted, "{name}");
+        }
     }
-}
-
-#[test]
-fn raw_input_corpus_fixture_extracts_whole_events() {
-    let corpus = include_str!("../tests/fixtures/keyboard_protocol_corpus.tsv");
-    assert_fixture_extracts_whole_events(corpus);
-}
-
-#[test]
-fn raw_input_linux_terminal_variants_fixture_extracts_whole_events() {
-    let corpus = include_str!("../tests/fixtures/linux_terminal_variants.tsv");
-    assert_fixture_extracts_whole_events(corpus);
 }
 
 #[test]
@@ -729,18 +713,16 @@ fn lone_escape_then_default_mouse_report_emits_both_events() {
 
 #[test]
 fn host_input_splits_lone_escape_from_arrow() {
-    let mut framer = RawInputByteFramer::default();
-
-    assert_eq!(
-        framer.push(b"\x1b\x1b[D"),
-        vec![b"\x1b".to_vec(), b"\x1b[D".to_vec()]
-    );
+    for arrow in ["\x1b[A", "\x1b[B", "\x1b[C", "\x1b[D"] {
+        let mut framer = RawInputByteFramer::default();
+        let input = format!("\x1b{arrow}");
+        assert!(parse_terminal_key_sequence(&input).is_none());
+        assert_eq!(
+            framer.push(input.as_bytes()),
+            vec![b"\x1b".to_vec(), arrow.as_bytes().to_vec()]
+        );
+    }
 }
-
-/// WezTerm with `enable_kitty_keyboard` sends an Escape press as a bare
-/// ESC and its release as a kitty report (#1266). A quick tap lands both in
-/// one read, or in two reads before the idle flush.
-const WEZTERM_ESCAPE_TAP: (&[u8], &[u8]) = (b"\x1b", b"\x1b[27;1:3u");
 
 fn assert_escape_press_then_release(chunks: Vec<Vec<u8>>, taps: usize) {
     let events = events_from_framed_chunks(chunks);
@@ -764,50 +746,21 @@ fn assert_escape_press_then_release(chunks: Vec<Vec<u8>>, taps: usize) {
 }
 
 #[test]
-fn host_input_splits_escape_press_from_kitty_release() {
-    let (press, release) = WEZTERM_ESCAPE_TAP;
-    let tap = [press, release].concat();
-
-    // One read.
-    let mut framer = RawInputByteFramer::default();
-    let mut chunks = framer.push(&tap);
-    chunks.extend(framer.flush_timeout());
-    assert_eq!(chunks, vec![press.to_vec(), release.to_vec()]);
-    assert_escape_press_then_release(chunks, 1);
-
-    // Two reads before the idle flush.
-    let mut framer = RawInputByteFramer::default();
-    let mut chunks = framer.push(press);
-    chunks.extend(framer.push(release));
-    chunks.extend(framer.flush_timeout());
-    assert_escape_press_then_release(chunks, 1);
-
-    // Two quick taps (double Esc) in one read.
-    let mut framer = RawInputByteFramer::default();
-    let mut chunks = framer.push(&[tap.clone(), tap].concat());
-    chunks.extend(framer.flush_timeout());
-    assert_escape_press_then_release(chunks, 2);
-
-    // The release split across reads still separates once it completes.
-    let mut framer = RawInputByteFramer::default();
-    let mut chunks = framer.push(b"\x1b\x1b[27;");
-    chunks.extend(framer.push(b"1:3u"));
-    chunks.extend(framer.flush_timeout());
-    assert_escape_press_then_release(chunks, 1);
-}
-
-#[test]
-fn host_input_splits_the_tap_at_every_read_boundary() {
-    let (press, release) = WEZTERM_ESCAPE_TAP;
-    let tap = [press, release].concat();
-    for taps in [tap.clone(), [tap.clone(), tap.clone()].concat()] {
-        let count = taps.len() / tap.len();
-        for split in 1..taps.len() {
-            let mut framer = RawInputByteFramer::default();
-            let mut chunks = framer.push(&taps[..split]);
-            chunks.extend(framer.push(&taps[split..]));
-            chunks.extend(framer.flush_timeout());
-            assert_escape_press_then_release(chunks, count);
+fn host_input_splits_escape_taps_at_every_read_boundary() {
+    // Kitty reports the press as CSI 27 u. A send_text binding may instead
+    // emit a bare ESC immediately before the release.
+    let release = b"\x1b[27;1:3u".as_slice();
+    for press in [b"\x1b[27u".as_slice(), b"\x1b"] {
+        for count in 1..=2 {
+            let taps = [press, release].concat().repeat(count);
+            for split in 0..=taps.len() {
+                let mut framer = RawInputByteFramer::default();
+                let mut chunks = framer.push(&taps[..split]);
+                chunks.extend(framer.push(&taps[split..]));
+                chunks.extend(framer.flush_timeout());
+                assert_eq!(chunks, [press, release].repeat(count));
+                assert_escape_press_then_release(chunks, count);
+            }
         }
     }
 }
@@ -1266,7 +1219,7 @@ fn long_multilingual_burst_survives_one_byte_chunks_and_timeouts() {
 }
 
 #[test]
-fn parses_ghostty_default_background_response() {
+fn parses_bel_terminated_default_background_response() {
     let events = parse_raw_input_bytes_sync(b"\x1b]11;rgb:2828/2a2a/3636\x07");
 
     assert_eq!(events.len(), 1);

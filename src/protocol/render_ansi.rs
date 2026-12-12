@@ -76,13 +76,12 @@ impl BlitEncoder {
         let mut bytes = Vec::new();
         let mut next_last_visible_cursor = self.last_visible_cursor;
         let mut next_last_cursor_shape = self.last_cursor_shape;
-        blit_frame_to_with_cursor_memory_and_clear_policy(
+        write_frame(
             &mut bytes,
             frame,
             prev,
             &mut next_last_visible_cursor,
             &mut next_last_cursor_shape,
-            repeat_ime_anchor_after_sync(),
             clear_before_full_redraw,
         );
         if let Some(stats) = prof_stats {
@@ -238,13 +237,12 @@ fn build_sgr(fg: u32, bg: u32, modifier: u16) -> String {
 // Blitting
 // ---------------------------------------------------------------------------
 
-fn blit_frame_to_with_cursor_memory_and_clear_policy(
+fn write_frame(
     mut writer: impl Write,
     frame: &FrameData,
     prev: Option<&FrameData>,
     last_visible_cursor: &mut Option<(u16, u16)>,
     last_cursor_shape: &mut u8,
-    repeat_ime_anchor: bool,
     clear_before_full_redraw: bool,
 ) {
     // On first frame or size change, do a full redraw.
@@ -286,19 +284,10 @@ fn blit_frame_to_with_cursor_memory_and_clear_policy(
     // state is emitted so supporting terminals can present the frame atomically.
     let _ = writer.write_all(b"\x1b[?2026l");
 
-    // Some native IMEs track candidate-window placement from normal terminal
-    // cursor updates and may not observe cursor moves emitted inside synchronized
-    // output. Re-emit only the resolved final cursor anchor after the sync block
-    // on targets that need it; Windows Terminal exposes that repeat as cursor
-    // movement during active TUI repaints.
-    if repeat_ime_anchor {
-        write_ime_anchor_cursor_state(&mut writer, host_cursor);
-    }
+    // IMEs may miss cursor moves inside synchronized output. Repeat only
+    // the final anchor, not the cursor shape or intermediate paint positions.
+    write_ime_anchor_cursor_state(&mut writer, host_cursor);
     let _ = writer.flush();
-}
-
-fn repeat_ime_anchor_after_sync() -> bool {
-    true
 }
 
 /// Advance coverage without interpreting symbols hidden under a wide glyph.

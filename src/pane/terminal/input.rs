@@ -1,12 +1,11 @@
 //! Narrow input-mode reads, routing policy and live-state key/mouse encoding.
-//! Keyboard encoding holds the core before the key encoder, just like PTY writes.
 
 use tracing::{debug, warn};
 
-use super::GhosttyPaneTerminal;
+use super::{GhosttyPaneCore, GhosttyPaneTerminal};
 use crate::pane::input::{
     ghostty_key_event_from_terminal_key, ghostty_mouse_encoder_for_terminal, ghostty_mouse_event,
-    legacy_shell_key, legacy_super_chord,
+    legacy_shell_key,
 };
 
 pub(super) const MODE_MOUSE_ANY_MOTION: u16 = 1003;
@@ -68,22 +67,39 @@ impl GhosttyPaneTerminal {
         })
     }
 
-    /// libghostty encodes every key for the pane's live keyboard modes. The only
-    /// Herdr policy is the legacy shell table for panes that negotiated nothing.
-    ///
-    /// The terminal lock is held until the key is encoded, so a mode change from the PTY reader cannot split the decision
-    /// (legacy table) from the encoder's configuration. Lock order matches
-    /// output processing: terminal core, then key encoder.
+    /// Read modes and configure the encoder under one lock, once per key
+    /// rather than on every chunk of pane output.
     pub fn encode_terminal_key(&self, key: crate::input::TerminalKey) -> Vec<u8> {
-        let Ok(core) = self.core.lock() else {
+        let Ok(mut core) = self.core.lock() else {
             return Vec::new();
         };
-        let negotiated_nothing = keyboard_negotiated_nothing(&core.terminal);
-        let Ok(mut encoder) = self.key_encoder.lock() else {
+        let GhosttyPaneCore {
+            terminal,
+            key_encoder,
+            ..
+        } = &mut *core;
+        let key = if keyboard_negotiated_nothing(terminal) {
+            // Check before converting modified Enter to a plain shell key.
+            if key
+                .modifiers
+                .contains(crossterm::event::KeyModifiers::SUPER)
+            {
+                debug!(code = ?key.code, "super chord in a pane without keyboard protocol; not forwarded");
+                return Vec::new();
+            }
+            legacy_shell_key(key)
+        } else {
+            key
+        };
+        let Some(event) = ghostty_key_event_from_terminal_key(&key) else {
+            debug!(code = ?key.code, "key has no libghostty equivalent; not forwarded");
             return Vec::new();
         };
-
-        encode_key_with(&mut encoder, negotiated_nothing, key)
+        key_encoder.set_from_terminal(terminal);
+        key_encoder.encode(&event).unwrap_or_else(|err| {
+            warn!(?err, code = ?key.code, "libghostty key encoding failed");
+            Vec::new()
+        })
     }
 
     pub(crate) fn encode_mouse(
@@ -108,36 +124,9 @@ impl GhosttyPaneTerminal {
     }
 }
 
-/// Encode one key with an encoder configured for the same mode snapshot as
-/// `negotiated_nothing`.
-fn encode_key_with(
-    encoder: &mut crate::ghostty::KeyEncoder,
-    negotiated_nothing: bool,
-    key: crate::input::TerminalKey,
-) -> Vec<u8> {
-    // Before the shell table: Super+Enter must not become a plain Enter.
-    if negotiated_nothing && legacy_super_chord(&key) {
-        debug!(code = ?key.code, "super chord in a pane without keyboard protocol; not forwarded");
-        return Vec::new();
-    }
-    let key = if negotiated_nothing {
-        legacy_shell_key(key)
-    } else {
-        key
-    };
-    let Some(event) = ghostty_key_event_from_terminal_key(&key, negotiated_nothing) else {
-        debug!(code = ?key.code, modifiers = ?key.modifiers, "key has no libghostty equivalent; not forwarded");
-        return Vec::new();
-    };
-    encoder.encode(&event).unwrap_or_else(|err| {
-        warn!(?err, code = ?key.code, "libghostty key encoding failed");
-        Vec::new()
-    })
-}
-
 /// True when the pane's app asked for no enhanced keyboard protocol (no Kitty
 /// flags, no modifyOtherKeys 2), read from libghostty's live state.
-pub(super) fn keyboard_negotiated_nothing(terminal: &crate::ghostty::Terminal) -> bool {
+fn keyboard_negotiated_nothing(terminal: &crate::ghostty::Terminal) -> bool {
     terminal
         .kitty_keyboard_flags()
         .is_ok_and(|flags| flags == 0)

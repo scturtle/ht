@@ -34,7 +34,6 @@ pub(crate) use tests::test_encode_key_for_app;
 
 use super::cursor::DecscusrTracker;
 use super::{
-    input::configure_key_encoder,
     osc::{AgentOscStateTracker, DefaultColorEventTracker, OscDebugTracker},
     xtgettcap::C1XtgettcapQueryTracker,
 };
@@ -80,7 +79,6 @@ pub(crate) struct GhosttyPaneTerminal {
     pub(super) scroll_metrics_reads: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     pub(super) detection_text_reads: std::sync::atomic::AtomicUsize,
-    key_encoder: Mutex<crate::ghostty::KeyEncoder>,
     pending_pty_responses: Arc<Mutex<Vec<Bytes>>>,
 }
 
@@ -88,6 +86,7 @@ pub(crate) struct GhosttyPaneCore {
     #[cfg(test)]
     pub dirty_collection_hook: Option<Box<dyn FnOnce() + Send>>,
     pub terminal: crate::ghostty::Terminal,
+    key_encoder: crate::ghostty::KeyEncoder,
     synchronized_output_epoch: u64,
     pub render_state: crate::ghostty::RenderState,
     theme: ThemeState,
@@ -123,9 +122,6 @@ impl GhosttyPaneTerminal {
         let initial_colors = render_state.colors().ok();
         let initial_default_foreground = initial_colors.map(|colors| colors.foreground);
         let initial_default_background = initial_colors.map(|colors| colors.background);
-        let mut key_encoder =
-            crate::ghostty::KeyEncoder::new().map_err(|e| std::io::Error::other(e.to_string()))?;
-        configure_key_encoder(&mut key_encoder, &terminal);
         Ok(Self {
             #[cfg(test)]
             scroll_metrics_reads: std::sync::atomic::AtomicUsize::new(0),
@@ -135,6 +131,7 @@ impl GhosttyPaneTerminal {
                 #[cfg(test)]
                 dirty_collection_hook: None,
                 terminal,
+                key_encoder: crate::ghostty::KeyEncoder::new().map_err(std::io::Error::other)?,
                 synchronized_output_epoch: 0,
                 render_state,
                 theme: ThemeState {
@@ -148,7 +145,6 @@ impl GhosttyPaneTerminal {
                 agent_osc_state: AgentOscStateTracker::default(),
                 decscusr_tracker: DecscusrTracker::default(),
             }),
-            key_encoder: Mutex::new(key_encoder),
             pending_pty_responses,
         })
     }

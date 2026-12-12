@@ -1,5 +1,5 @@
 //! Live PTY stream processing, synchronized-output timeout and terminal effects.
-//! Keep tracker/write/reply order and the core -> key-encoder lock order intact.
+//! Keep tracker updates, terminal writes and replies in stream order.
 
 use std::time::Duration;
 
@@ -7,7 +7,6 @@ use tracing::{debug, error};
 
 use super::{GhosttyPaneTerminal, ProcessBytesResult};
 use crate::layout::PaneId;
-use crate::pane::input::configure_key_encoder;
 use crate::pane::osc::parse_reported_cwd;
 
 pub(super) const KITTY_GRAPHICS_REDRAW_SETTLE: Duration = Duration::from_millis(20);
@@ -63,9 +62,6 @@ impl GhosttyPaneTerminal {
         let has_kitty_graphics_sequence = contains_kitty_graphics_sequence(bytes);
         if has_kitty_graphics_sequence {
             debug!(pane = pane_id.raw(), "processed kitty graphics sequence");
-        }
-        if let Ok(mut key_encoder) = self.key_encoder.lock() {
-            configure_key_encoder(&mut key_encoder, &core.terminal);
         }
         let synchronized_output = core
             .terminal

@@ -12,12 +12,6 @@ fn zig_target(target: &str) -> &str {
         "aarch64-unknown-linux-gnu" => "aarch64-linux-gnu",
         "x86_64-unknown-linux-musl" => "x86_64-linux-musl",
         "aarch64-unknown-linux-musl" => "aarch64-linux-musl",
-        "x86_64-apple-darwin" => "x86_64-macos",
-        "aarch64-apple-darwin" => "aarch64-macos",
-        "aarch64-apple-ios" => "aarch64-ios",
-        "aarch64-apple-ios-sim" => "aarch64-ios-simulator",
-        "x86_64-pc-windows-msvc" => "x86_64-windows-msvc",
-        "aarch64-pc-windows-msvc" => "aarch64-windows-msvc",
         other => panic!("unsupported target for libghostty-vt build: {other}"),
     }
 }
@@ -250,7 +244,6 @@ fn main() {
     println!("cargo:rerun-if-env-changed=LIBGHOSTTY_VT_ZIG_SYSTEM_DIR");
     println!("cargo:rerun-if-env-changed=ZIG");
     println!("cargo:rerun-if-env-changed=ZIG_LIB_DIR");
-    println!("cargo:rerun-if-env-changed=LIBGHOSTTY_VT_WINDOWS_LIBC");
 
     let optimize = env::var("LIBGHOSTTY_VT_OPTIMIZE").unwrap_or_else(|_| "ReleaseFast".into());
     let simd = env_bool("LIBGHOSTTY_VT_SIMD").unwrap_or(true);
@@ -278,15 +271,6 @@ fn main() {
         .arg(format!("-Dtarget={zig_target}"))
         .arg(format!("-Dversion-string={version_string}"))
         .arg("-Demit-xcframework=false");
-    if target.ends_with("windows-msvc") {
-        if let Some(libc_file) = env::var_os("LIBGHOSTTY_VT_WINDOWS_LIBC") {
-            println!(
-                "cargo:rerun-if-changed={}",
-                PathBuf::from(&libc_file).display()
-            );
-            command.arg("--libc").arg(libc_file);
-        }
-    }
     if let Ok(system_dir) = env::var("LIBGHOSTTY_VT_ZIG_SYSTEM_DIR") {
         command.arg("--system").arg(system_dir);
     }
@@ -312,23 +296,9 @@ fn main() {
          or set ZIG to the path of a Zig 0.17.0 binary, then retry"
     );
 
-    let mut lib_dir = zig_prefix.join("lib");
-    if target.contains("-apple-") {
-        // Apple's linker prefers the sibling dylib for `-l`, so search a directory
-        // holding only the static archive.
-        let static_dir = out_dir.join("lib");
-        fs::create_dir_all(&static_dir).expect("failed to create libghostty-vt link directory");
-        fs::copy(
-            lib_dir.join("libghostty-vt.a"),
-            static_dir.join("libghostty-vt.a"),
-        )
-        .expect("failed to copy libghostty-vt static archive");
-        lib_dir = static_dir;
-    }
-    println!("cargo:rustc-link-search=native={}", lib_dir.display());
-    if target.contains("windows-msvc") {
-        println!("cargo:rustc-link-lib=static=ghostty-vt-static");
-    } else {
-        println!("cargo:rustc-link-lib=static=ghostty-vt");
-    }
+    println!(
+        "cargo:rustc-link-search=native={}",
+        zig_prefix.join("lib").display()
+    );
+    println!("cargo:rustc-link-lib=static=ghostty-vt");
 }

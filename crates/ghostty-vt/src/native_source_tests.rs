@@ -34,7 +34,6 @@ fn decoded_upload_remains_bytes_backed() {
     assert_eq!(compatible[0].data_fingerprint, metadata[0].data_fingerprint);
 }
 
-#[cfg(unix)]
 #[test]
 fn regular_file_placement_survives_alternate_screen_replacement() {
     let store = crate::pane_graphics_files::FileStore::default();
@@ -61,7 +60,6 @@ fn regular_file_placement_survives_alternate_screen_replacement() {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn file_upload_automatically_retains_snapshot_when_platform_supports_clone() {
     use std::os::fd::AsRawFd;

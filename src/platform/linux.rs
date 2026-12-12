@@ -195,7 +195,6 @@ fn copy_config_xattrs(source: RawFd, destination: RawFd) -> std::io::Result<()> 
 }
 
 #[cfg(test)]
-#[cfg(test)]
 mod tests {
     use super::*;
     #[test]

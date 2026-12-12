@@ -1,14 +1,10 @@
-/// Build the key event the Ghostty app would build from an OS key event, so
-/// libghostty can encode it for the pane's current keyboard modes: physical
-/// key, modifiers, the layout text, the unshifted codepoint, and Shift marked
-/// consumed when it produced the text. `legacy_pane` is true when the pane
-/// negotiated no keyboard protocol.
+/// Translate the decoded Kitty key into libghostty's input for the pane's
+/// live keyboard mode, including the layout text and consumed Shift.
 ///
 /// Hyper and Meta have no Ghostty equivalent, so those chords are not
 /// forwarded rather than typed as their bare key.
 pub(super) fn ghostty_key_event_from_terminal_key(
     key: &crate::input::TerminalKey,
-    legacy_pane: bool,
 ) -> Option<crate::ghostty::KeyEvent> {
     use crossterm::event::{KeyCode, KeyModifiers};
 
@@ -63,18 +59,6 @@ pub(super) fn ghostty_key_event_from_terminal_key(
                 {
                     event.set_consumed_mods(crate::ghostty::MOD_SHIFT);
                 }
-                // Legacy Alt prefixes the produced text, but libghostty on macOS
-                // prefixes the unshifted codepoint for non-ASCII text (it
-                // assumes Option translated it). Herdr already decoded Alt, so
-                // the text is the key's real output: Alt+Shift+ö is ESC Ö.
-                if legacy_pane
-                    && key.modifiers.contains(KeyModifiers::ALT)
-                    && !key.modifiers.contains(KeyModifiers::CONTROL)
-                {
-                    if let Some(produced) = single_char(&text).filter(|c| !c.is_ascii()) {
-                        event.set_unshifted_codepoint(produced as u32);
-                    }
-                }
                 event.set_utf8(&text);
             }
         }
@@ -88,17 +72,6 @@ pub(super) fn ghostty_key_event_from_terminal_key(
     event.set_mods(mods);
 
     Some(event)
-}
-
-/// Configure `encoder` for a pane's live terminal modes. Herdr has already
-/// decoded Alt from the host, so macOS Option must keep its Alt meaning (ESC
-/// prefix) instead of being treated as a text modifier.
-pub(super) fn configure_key_encoder(
-    encoder: &mut crate::ghostty::KeyEncoder,
-    terminal: &crate::ghostty::Terminal,
-) {
-    encoder.set_from_terminal(terminal);
-    encoder.set_macos_option_as_alt(true);
 }
 
 /// Exception table for panes that negotiated no keyboard protocol. Ghostty sends
@@ -117,9 +90,8 @@ pub(super) fn legacy_shell_key(key: crate::input::TerminalKey) -> crate::input::
             KeyCode::Tab
         }
         (KeyCode::Char('['), KeyModifiers::CONTROL) => KeyCode::Esc,
-        // Ghostty reports Ctrl+Shift+letter as CSI u; every terminal sends the
-        // plain control byte, which is all a shell can read.
-        // WezTerm names it Ctrl plus an uppercase letter, without Shift.
+        // Plain shells need the control byte for Ctrl+Shift+letter, whether
+        // Shift was explicit or already reflected in the uppercase letter.
         (KeyCode::Char(c), chord)
             if chord - KeyModifiers::SHIFT == KeyModifiers::CONTROL
                 && c.is_ascii_alphabetic()
@@ -137,23 +109,6 @@ pub(super) fn legacy_shell_key(key: crate::input::TerminalKey) -> crate::input::
         _ => return key,
     };
     crate::input::TerminalKey::new(classic, alt).with_kind(key.kind)
-}
-
-/// Second exception for panes that negotiated nothing: legacy encoding has no
-/// Super, so these chords are not forwarded. Typing the bare key turns Cmd+C
-/// into "c" (#3710), and a Kitty report prints as garbage in plain shells
-/// (#4356). Ghostty on macOS sends nothing for them either.
-pub(super) fn legacy_super_chord(key: &crate::input::TerminalKey) -> bool {
-    key.modifiers
-        .contains(crossterm::event::KeyModifiers::SUPER)
-}
-
-fn single_char(text: &str) -> Option<char> {
-    let mut chars = text.chars();
-    match (chars.next(), chars.next()) {
-        (Some(only), None) => Some(only),
-        _ => None,
-    }
 }
 
 /// Text the key produced on the user's layout, before Ctrl/Alt transformations.
