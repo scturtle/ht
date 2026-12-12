@@ -358,7 +358,7 @@ pub(crate) fn test_encode_key_for_app(
     let terminal = crate::ghostty::Terminal::new(80, 24, 0).expect("terminal");
     let pane = GhosttyPaneTerminal::new(terminal).expect("pane terminal");
     pane.process_pty_bytes(PaneId::from_raw(1), app_output);
-    pane.encode_terminal_key(key)
+    pane.encode_terminal_key(&key)
 }
 
 impl GhosttyPaneTerminal {
@@ -1701,7 +1701,7 @@ fn ghostty_plain_text_chars_still_encode_as_text() {
     let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
     let pane = GhosttyPaneTerminal::new(terminal).unwrap();
 
-    let encoded = pane.encode_terminal_key(crate::input::TerminalKey::new(
+    let encoded = pane.encode_terminal_key(&crate::input::TerminalKey::new(
         crossterm::event::KeyCode::Char('a'),
         crossterm::event::KeyModifiers::empty(),
     ));
@@ -1725,7 +1725,7 @@ fn ghostty_backtab_preserves_shift_across_keyboard_protocols() {
             crossterm::event::KeyModifiers::empty(),
             crossterm::event::KeyModifiers::SHIFT,
         ] {
-            let encoded = pane.encode_terminal_key(crate::input::TerminalKey::new(
+            let encoded = pane.encode_terminal_key(&crate::input::TerminalKey::new(
                 crossterm::event::KeyCode::BackTab,
                 modifiers,
             ));
@@ -1735,7 +1735,7 @@ fn ghostty_backtab_preserves_shift_across_keyboard_protocols() {
 
     let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
     let pane = GhosttyPaneTerminal::new(terminal).unwrap();
-    let encoded = pane.encode_terminal_key(crate::input::TerminalKey::new(
+    let encoded = pane.encode_terminal_key(&crate::input::TerminalKey::new(
         crossterm::event::KeyCode::Tab,
         crossterm::event::KeyModifiers::empty(),
     ));
@@ -1751,12 +1751,12 @@ fn ghostty_ctrl_tab_matches_the_pane_keyboard_protocol() {
         crossterm::event::KeyModifiers::CONTROL,
     );
 
-    assert_eq!(legacy.encode_terminal_key(key.clone()), b"\t");
+    assert_eq!(legacy.encode_terminal_key(&key), b"\t");
 
     let mut terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
     terminal.write(b"\x1b[>3u");
     let kitty = GhosttyPaneTerminal::new(terminal).unwrap();
-    assert_eq!(kitty.encode_terminal_key(key), b"\x1b[9;5u");
+    assert_eq!(kitty.encode_terminal_key(&key), b"\x1b[9;5u");
 }
 
 #[test]
@@ -1788,13 +1788,13 @@ fn ghostty_legacy_modified_enter_is_shell_compatible() {
         };
         for kind in [KeyEventKind::Press, KeyEventKind::Repeat] {
             assert_eq!(
-                pane.encode_terminal_key(key.clone().with_kind(kind)),
+                pane.encode_terminal_key(&key.clone().with_kind(kind)),
                 expected,
                 "{modifiers:?} {kind:?}"
             );
         }
         assert!(
-            pane.encode_terminal_key(key.with_kind(KeyEventKind::Release))
+            pane.encode_terminal_key(&key.with_kind(KeyEventKind::Release))
                 .is_empty(),
             "{modifiers:?} release"
         );
@@ -1849,7 +1849,7 @@ fn ghostty_modified_enter_tracks_live_protocol_negotiation() {
         {
             let key = crate::input::TerminalKey::new(KeyCode::Enter, modifiers);
             assert_eq!(
-                pane.encode_terminal_key(key),
+                pane.encode_terminal_key(&key),
                 expected.as_bytes(),
                 "{modifiers:?} after {sequence:?}"
             );
@@ -1867,7 +1867,7 @@ fn ghostty_modified_enter_respects_existing_terminal_mode() {
         crossterm::event::KeyModifiers::SHIFT,
     );
 
-    assert_eq!(pane.encode_terminal_key(key), b"\x1b[27;2;13~");
+    assert_eq!(pane.encode_terminal_key(&key), b"\x1b[27;2;13~");
 }
 
 #[test]
@@ -1879,12 +1879,12 @@ fn ghostty_enter_backspace_release_in_legacy_pane_emits_nothing() {
         crossterm::event::KeyCode::Enter,
         crossterm::event::KeyCode::Backspace,
     ] {
-        let press = pane.encode_terminal_key(crate::input::TerminalKey::new(
+        let press = pane.encode_terminal_key(&crate::input::TerminalKey::new(
             code,
             crossterm::event::KeyModifiers::empty(),
         ));
         let release = pane.encode_terminal_key(
-            crate::input::TerminalKey::new(code, crossterm::event::KeyModifiers::empty())
+            &crate::input::TerminalKey::new(code, crossterm::event::KeyModifiers::empty())
                 .with_kind(crossterm::event::KeyEventKind::Release),
         );
         assert!(!press.is_empty(), "{code:?} press should emit bytes");
@@ -1906,7 +1906,7 @@ fn ghostty_report_event_pane_keeps_basic_compatibility_keys_legacy() {
         (crossterm::event::KeyCode::Enter, b"\r".as_slice()),
         (crossterm::event::KeyCode::Backspace, b"\x7f".as_slice()),
     ] {
-        let press = pane.encode_terminal_key(crate::input::TerminalKey::new(
+        let press = pane.encode_terminal_key(&crate::input::TerminalKey::new(
             code,
             crossterm::event::KeyModifiers::empty(),
         ));
@@ -1916,7 +1916,7 @@ fn ghostty_report_event_pane_keeps_basic_compatibility_keys_legacy() {
         );
 
         let release = pane.encode_terminal_key(
-            crate::input::TerminalKey::new(code, crossterm::event::KeyModifiers::empty())
+            &crate::input::TerminalKey::new(code, crossterm::event::KeyModifiers::empty())
                 .with_kind(crossterm::event::KeyEventKind::Release),
         );
         assert!(
@@ -2035,7 +2035,7 @@ fn ghostty_disambiguate_reports_ctrl_letters_as_kitty_keys() {
     terminal.write(b"\x1b[>1u");
     let pane = GhosttyPaneTerminal::new(terminal).unwrap();
 
-    let encoded = pane.encode_terminal_key(crate::input::TerminalKey::new(
+    let encoded = pane.encode_terminal_key(&crate::input::TerminalKey::new(
         crossterm::event::KeyCode::Char('a'),
         crossterm::event::KeyModifiers::CONTROL,
     ));
@@ -2080,7 +2080,7 @@ fn ghostty_encodes_text_keys_with_layout_text() {
         ),
     ] {
         assert_eq!(
-            pane.encode_terminal_key(key.clone()),
+            pane.encode_terminal_key(&key),
             expected.as_bytes(),
             "{key:?}"
         );
@@ -2095,7 +2095,7 @@ fn ghostty_key_encoding_honors_application_cursor_mode() {
         .unwrap();
     let pane = GhosttyPaneTerminal::new(terminal).unwrap();
 
-    let encoded = pane.encode_terminal_key(crate::input::TerminalKey::new(
+    let encoded = pane.encode_terminal_key(&crate::input::TerminalKey::new(
         crossterm::event::KeyCode::Up,
         crossterm::event::KeyModifiers::empty(),
     ));
@@ -2111,11 +2111,11 @@ fn explicit_repeats_encode_once_in_the_current_pane_mode() {
         .with_generated_text(Some("/".into()))
         .with_kind(KeyEventKind::Repeat);
     let pane = GhosttyPaneTerminal::new(terminal).unwrap();
-    assert_eq!(pane.encode_terminal_key(key.clone()), b"/");
+    assert_eq!(pane.encode_terminal_key(&key), b"/");
     terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
     terminal.write(b"\x1b[>15u");
     let pane = GhosttyPaneTerminal::new(terminal).unwrap();
-    assert_eq!(pane.encode_terminal_key(key), b"\x1b[47;2:2u");
+    assert_eq!(pane.encode_terminal_key(&key), b"\x1b[47;2:2u");
 }
 
 #[test]
@@ -2124,7 +2124,7 @@ fn ghostty_key_encoder_updates_after_terminal_mode_changes() {
     let pane = GhosttyPaneTerminal::new(terminal).unwrap();
     let pane_id = PaneId::from_raw(1);
 
-    let before = pane.encode_terminal_key(crate::input::TerminalKey::new(
+    let before = pane.encode_terminal_key(&crate::input::TerminalKey::new(
         crossterm::event::KeyCode::Up,
         crossterm::event::KeyModifiers::empty(),
     ));
@@ -2132,7 +2132,7 @@ fn ghostty_key_encoder_updates_after_terminal_mode_changes() {
 
     pane.process_pty_bytes(pane_id, b"\x1b[?1h");
 
-    let after = pane.encode_terminal_key(crate::input::TerminalKey::new(
+    let after = pane.encode_terminal_key(&crate::input::TerminalKey::new(
         crossterm::event::KeyCode::Up,
         crossterm::event::KeyModifiers::empty(),
     ));
@@ -2149,9 +2149,9 @@ fn ghostty_key_encoder_updates_after_kitty_flag_changes() {
         crossterm::event::KeyModifiers::CONTROL | crossterm::event::KeyModifiers::SHIFT,
     );
 
-    let before = pane.encode_terminal_key(key.clone());
+    let before = pane.encode_terminal_key(&key);
     pane.process_pty_bytes(pane_id, b"\x1b[>1u");
-    let after = pane.encode_terminal_key(key.clone());
+    let after = pane.encode_terminal_key(&key);
 
     assert_ne!(before, after);
     assert_eq!(after, b"\x1b[13;6u");
@@ -2165,7 +2165,7 @@ fn ghostty_kitty_pane_encodes_shift_enter_as_csi_u() {
     pane.process_pty_bytes(pane_id, b"\x1b[>5u");
 
     let key = crate::input::parse_terminal_key_sequence("\x1b[13;2u").unwrap();
-    let encoded = pane.encode_terminal_key(key.clone());
+    let encoded = pane.encode_terminal_key(&key);
 
     assert_eq!(encoded, b"\x1b[13;2u");
 }
@@ -2178,7 +2178,7 @@ fn ghostty_modify_other_keys_mode_one_is_treated_as_unnegotiated() {
 
     pane.seed_history_ansi("\x1b[>4;1m");
     assert_eq!(pane.modify_other_keys_level(), 0);
-    let encoded = pane.encode_terminal_key(key.clone());
+    let encoded = pane.encode_terminal_key(&key);
 
     // Level 1 leaves legacy Enter encoding unchanged.
     assert_eq!(encoded, b"\r");
@@ -2192,7 +2192,7 @@ fn ghostty_kitty_pane_encodes_parsed_legacy_alt_backspace_as_csi_u() {
     pane.process_pty_bytes(pane_id, b"\x1b[>1u");
 
     let key = crate::input::parse_terminal_key_sequence("\x1b\x7f").unwrap();
-    let encoded = pane.encode_terminal_key(key.clone());
+    let encoded = pane.encode_terminal_key(&key);
 
     assert_eq!(encoded, b"\x1b[127;3u");
 }
@@ -2208,7 +2208,7 @@ fn ghostty_kitty_pane_preserves_legacy_ctrl_alt_letter() {
     let crate::raw_input::RawInputEvent::Key(key) = events.remove(0) else {
         panic!("expected key event");
     };
-    let encoded = pane.encode_terminal_key(key);
+    let encoded = pane.encode_terminal_key(&key);
 
     assert_eq!(encoded, b"\x1b[102;7u");
 }
@@ -2222,20 +2222,20 @@ fn ghostty_pane_characterizes_ctrl_backspace_encoding() {
         crossterm::event::KeyCode::Backspace,
         crossterm::event::KeyModifiers::CONTROL,
     );
-    assert_eq!(legacy.encode_terminal_key(ctrl_backspace.clone()), b"\x08");
+    assert_eq!(legacy.encode_terminal_key(&ctrl_backspace), b"\x08");
 
     let plain_backspace = crate::input::TerminalKey::new(
         crossterm::event::KeyCode::Backspace,
         crossterm::event::KeyModifiers::empty(),
     );
-    assert_eq!(legacy.encode_terminal_key(plain_backspace), b"\x7f");
+    assert_eq!(legacy.encode_terminal_key(&plain_backspace), b"\x7f");
 
     let kitty =
         GhosttyPaneTerminal::new(crate::ghostty::Terminal::new(80, 24, 0).unwrap()).unwrap();
     let pane_id = PaneId::from_raw(1);
     kitty.process_pty_bytes(pane_id, b"\x1b[>1u");
 
-    assert_eq!(kitty.encode_terminal_key(ctrl_backspace), b"\x1b[127;5u");
+    assert_eq!(kitty.encode_terminal_key(&ctrl_backspace), b"\x1b[127;5u");
 }
 
 #[test]
@@ -2247,11 +2247,11 @@ fn ghostty_key_encoders_are_isolated_per_pane() {
 
     first.process_pty_bytes(PaneId::from_raw(1), b"\x1b[?1h");
 
-    let first_encoded = first.encode_terminal_key(crate::input::TerminalKey::new(
+    let first_encoded = first.encode_terminal_key(&crate::input::TerminalKey::new(
         crossterm::event::KeyCode::Up,
         crossterm::event::KeyModifiers::empty(),
     ));
-    let second_encoded = second.encode_terminal_key(crate::input::TerminalKey::new(
+    let second_encoded = second.encode_terminal_key(&crate::input::TerminalKey::new(
         crossterm::event::KeyCode::Up,
         crossterm::event::KeyModifiers::empty(),
     ));
@@ -2349,7 +2349,7 @@ fn ghostty_mouse_button_encoding_uses_live_terminal_state() {
 
     let encoded = pane.encode_mouse(
         crossterm::event::MouseEventKind::Up(crossterm::event::MouseButton::Left),
-        crate::input::mouse::Position::Cell { column: 11, row: 9 },
+        crate::input::mouse::Position::cell(11, 9),
         crossterm::event::KeyModifiers::empty(),
     );
 
@@ -2364,7 +2364,7 @@ fn ghostty_mouse_drag_encoding_uses_motion_reporting_state() {
 
     let encoded = pane.encode_mouse(
         crossterm::event::MouseEventKind::Drag(crossterm::event::MouseButton::Left),
-        crate::input::mouse::Position::Cell { column: 4, row: 6 },
+        crate::input::mouse::Position::cell(4, 6),
         crossterm::event::KeyModifiers::SHIFT,
     );
 
@@ -2379,7 +2379,7 @@ fn ghostty_mouse_drag_without_motion_reporting_is_not_forwarded() {
 
     let encoded = pane.encode_mouse(
         crossterm::event::MouseEventKind::Drag(crossterm::event::MouseButton::Left),
-        crate::input::mouse::Position::Cell { column: 4, row: 6 },
+        crate::input::mouse::Position::cell(4, 6),
         crossterm::event::KeyModifiers::empty(),
     );
 
@@ -2394,7 +2394,7 @@ fn ghostty_mouse_moved_encoding_uses_any_motion_state() {
 
     let encoded = pane.encode_mouse(
         crossterm::event::MouseEventKind::Moved,
-        crate::input::mouse::Position::Cell { column: 4, row: 6 },
+        crate::input::mouse::Position::cell(4, 6),
         crossterm::event::KeyModifiers::empty(),
     );
 
@@ -2408,19 +2408,41 @@ fn ghostty_mouse_sgr_pixels_preserves_exact_and_scales_cell_input() {
     terminal.write(b"\x1b[?1003h\x1b[?1006h\x1b[?1016h");
     let pane = GhosttyPaneTerminal::new(terminal).unwrap();
 
+    let mut position = crate::input::mouse::Position::cell(4, 6);
+    position.pixels = Some(crate::input::mouse::Pixels {
+        x: 48,
+        y: 139,
+        cols: 80,
+        rows: 24,
+        width_px: 800,
+        height_px: 480,
+    });
     let exact = pane.encode_mouse(
         crossterm::event::MouseEventKind::Moved,
-        crate::input::mouse::Position::Pixels { x: 48, y: 139 },
+        position,
         crossterm::event::KeyModifiers::empty(),
     );
     let fallback = pane.encode_mouse(
         crossterm::event::MouseEventKind::Moved,
-        crate::input::mouse::Position::Cell { column: 4, row: 6 },
+        crate::input::mouse::Position::cell(4, 6),
         crossterm::event::KeyModifiers::empty(),
     );
 
     assert_eq!(exact.as_deref(), Some(&b"\x1b[<35;48;139M"[..]));
     assert_eq!(fallback.as_deref(), Some(&b"\x1b[<35;45;130M"[..]));
+
+    let motion = || {
+        pane.encode_mouse(
+            crossterm::event::MouseEventKind::Moved,
+            position,
+            crossterm::event::KeyModifiers::empty(),
+        )
+    };
+    // Same cell count, different pixel pitch: fall back to the new center.
+    pane.resize(24, 80, 12, 20);
+    assert_eq!(motion().as_deref(), Some(&b"\x1b[<35;54;130M"[..]));
+    pane.process_pty_bytes(PaneId::alloc(), b"\x1b[?1016l\x1b[?1006h");
+    assert_eq!(motion().as_deref(), Some(&b"\x1b[<35;5;7M"[..]));
 }
 
 #[test]

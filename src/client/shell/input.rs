@@ -16,41 +16,6 @@ fn is_ctrl_bracket_key(key: &crate::input::TerminalKey) -> bool {
     key.code == KeyCode::Char('[') && key.modifiers == KeyModifiers::CONTROL
 }
 
-fn host_theme_update(event: &RawInputEvent) -> Option<crate::protocol::ClientHostThemeUpdate> {
-    use crate::protocol::ClientHostThemeUpdate;
-
-    match event {
-        RawInputEvent::HostDefaultColor { kind, color } => {
-            Some(ClientHostThemeUpdate::DefaultColor {
-                kind: *kind,
-                color: *color,
-            })
-        }
-        RawInputEvent::HostPaletteColors { colors } => {
-            Some(ClientHostThemeUpdate::PaletteColors(colors.clone()))
-        }
-        _ => None,
-    }
-}
-
-fn push_host_theme_update(
-    requests: &mut Vec<CoreCommand>,
-    update: crate::protocol::ClientHostThemeUpdate,
-) {
-    if let crate::protocol::ClientHostThemeUpdate::PaletteColors(colors) = &update {
-        if let Some(CoreCommand::HostTheme {
-            update: crate::protocol::ClientHostThemeUpdate::PaletteColors(pending),
-        }) = requests.last_mut()
-        {
-            if pending.len() + colors.len() <= 256 {
-                pending.extend_from_slice(colors);
-                return;
-            }
-        }
-    }
-    requests.push(CoreCommand::HostTheme { update });
-}
-
 impl ClientShellState {
     pub(crate) fn set_host_reports_key_releases(&mut self, reports: bool) {
         self.host_reports_key_releases = reports;
@@ -62,18 +27,20 @@ impl ClientShellState {
     /// Only text bound for the focused pane is a commit. In prefix, navigate
     /// and other Herdr-owned input, plain text is still a key that may run a
     /// binding (#5255).
-    fn host_text_commit(&self, key: &crate::input::TerminalKey) -> Option<String> {
-        if key.kind != KeyEventKind::Press
-            || self.mode != ClientShellMode::Terminal
-            || self.overlay.is_some()
+    fn classify_key(&self, mut key: crate::input::TerminalKey) -> RawInputEvent {
+        if key.plain_text
+            && key.kind == KeyEventKind::Press
+            && self.mode == ClientShellMode::Terminal
+            && self.overlay.is_none()
         {
-            return None;
+            if let Some(text) = key
+                .generated_text
+                .take_if(|text| self.host_reports_key_releases || !text.is_ascii())
+            {
+                return RawInputEvent::Text(text);
+            }
         }
-        let plain_text = key
-            .vt_bytes()
-            .is_some_and(|bytes| bytes.first().is_some_and(|byte| *byte != 0x1b));
-        let text = key.generated_text.as_ref().filter(|_| plain_text)?;
-        (self.host_reports_key_releases || !text.is_ascii()).then(|| text.clone())
+        RawInputEvent::Key(key)
     }
 
     #[cfg(test)]
@@ -83,12 +50,9 @@ impl ClientShellState {
 
     pub(crate) fn handle_pixel_mouse(
         &mut self,
-        data: &[u8],
+        report: crate::raw_input::SgrMouseReport,
         geometry: crate::client::host_terminal::HostGeometry,
     ) -> ClientShellInput {
-        let Some(report) = crate::raw_input::parse_sgr_mouse_report(data) else {
-            return ClientShellInput::default();
-        };
         let Some((column, row)) = geometry.cell(report.x, report.y) else {
             return ClientShellInput::default();
         };
@@ -128,22 +92,14 @@ impl ClientShellState {
         let mut outcome = ClientShellInput::default();
         for event in events {
             let event = match event {
-                RawInputEvent::Key(key) => match self.host_text_commit(&key) {
-                    Some(text) => RawInputEvent::Text(crate::input::TextCommit::new(text)),
-                    None => RawInputEvent::Key(key),
-                },
+                RawInputEvent::Key(key) => self.classify_key(key),
                 other => other,
             };
-            if let Some(update) = host_theme_update(&event) {
-                push_host_theme_update(&mut outcome.requests, update);
-            }
             match event {
                 RawInputEvent::Key(key) => self.handle_key(key, &mut outcome),
-                RawInputEvent::Text(text) => self.route_text(
-                    text.into_string(),
-                    ClientPaneInputEvent::TextCommit,
-                    &mut outcome,
-                ),
+                RawInputEvent::Text(text) => {
+                    self.route_text(text, ClientPaneInputEvent::TextCommit, &mut outcome)
+                }
                 RawInputEvent::Paste(text) => {
                     self.route_text(text, ClientPaneInputEvent::Paste, &mut outcome)
                 }
@@ -162,19 +118,36 @@ impl ClientShellState {
                     self.release_input_leases(&mut outcome);
                     outcome.requests.push(CoreCommand::Focus { focused: false });
                 }
-                RawInputEvent::HostDefaultColor {
-                    kind: crate::terminal::DefaultColorKind::Background,
-                    color,
-                } => {
-                    if self.host_background != Some(color) {
+                RawInputEvent::HostDefaultColor { kind, color } => {
+                    outcome.requests.push(CoreCommand::HostTheme {
+                        update: crate::protocol::ClientHostThemeUpdate::DefaultColor {
+                            kind,
+                            color,
+                        },
+                    });
+                    if kind == crate::terminal::DefaultColorKind::Background
+                        && self.host_background != Some(color)
+                    {
                         self.host_background = Some(color);
                         outcome.repaint = true;
                     }
                 }
-                RawInputEvent::HostDefaultColor { .. }
-                | RawInputEvent::HostPaletteColors { .. }
-                | RawInputEvent::HostCellSizeReport { .. }
-                | RawInputEvent::Unsupported => {}
+                RawInputEvent::HostPaletteColors { colors } => {
+                    use crate::protocol::ClientHostThemeUpdate::PaletteColors;
+                    if let Some(CoreCommand::HostTheme {
+                        update: PaletteColors(pending),
+                    }) = outcome.requests.last_mut()
+                    {
+                        if pending.len() + colors.len() <= 256 {
+                            pending.extend(colors);
+                            continue;
+                        }
+                    }
+                    outcome.requests.push(CoreCommand::HostTheme {
+                        update: PaletteColors(colors),
+                    });
+                }
+                RawInputEvent::HostCellSizeReport { .. } | RawInputEvent::Unsupported => {}
             }
         }
         outcome.repaint |= self.resume_mobile_switcher_if_ready();
@@ -254,12 +227,7 @@ impl ClientShellState {
             // event. IME commits never get a host release, so inventing one per
             // character is noise. Key reports, with or without text, still get
             // their release.
-            let plain_text_press = lease.key.generated_text.is_some()
-                && lease
-                    .key
-                    .vt_bytes()
-                    .is_some_and(|bytes| bytes.first().is_some_and(|byte| *byte != 0x1b));
-            if plain_text_press {
+            if lease.key.plain_text {
                 continue;
             }
             Self::push_pane_key(

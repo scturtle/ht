@@ -1013,31 +1013,16 @@ impl ClientShellState {
     }
 
     fn pane_mouse_position(&self, hit: &PaneHit, mouse: MouseEvent) -> ClientMousePosition {
-        let cell = ClientMousePosition::Cell {
-            column: mouse.column.saturating_sub(hit.inner_rect.x),
-            row: mouse.row.saturating_sub(hit.inner_rect.y),
-        };
-        if hit.sgr_pixel_mouse && hit.pixel_width > 0 && hit.pixel_height > 0 {
-            self.host_mouse_pixels
-                .and_then(|pixels| {
-                    pixels
-                        .pane_position(hit.inner_rect, hit.pixel_width, hit.pixel_height)
-                        .and_then(|position| match position {
-                            crate::input::mouse::Position::Pixels { x, y } => {
-                                Some(ClientMousePosition::Pixels {
-                                    x,
-                                    y,
-                                    column: mouse.column.saturating_sub(hit.inner_rect.x),
-                                    row: mouse.row.saturating_sub(hit.inner_rect.y),
-                                })
-                            }
-                            crate::input::mouse::Position::Cell { .. } => None,
-                        })
-                })
-                .unwrap_or(cell)
-        } else {
-            cell
+        let mut position = ClientMousePosition::cell(
+            mouse.column.saturating_sub(hit.inner_rect.x),
+            mouse.row.saturating_sub(hit.inner_rect.y),
+        );
+        if hit.sgr_pixel_mouse {
+            position.pixels = self.host_mouse_pixels.and_then(|pixels| {
+                pixels.pane_position(hit.inner_rect, hit.pixel_width, hit.pixel_height)
+            });
         }
+        position
     }
 
     fn push_pane_mouse_event(
@@ -1063,21 +1048,12 @@ impl ClientShellState {
         modifiers: crossterm::event::KeyModifiers,
         outcome: &mut ClientShellInput,
     ) {
-        let geometry = matches!(position, ClientMousePosition::Pixels { .. }).then_some(
-            crate::protocol::ClientMouseGeometry {
-                cols: hit.inner_rect.width,
-                rows: hit.inner_rect.height,
-                width_px: hit.pixel_width,
-                height_px: hit.pixel_height,
-            },
-        );
         push_pane_event(
             hit.pane_id.clone(),
             ClientPaneInputEvent::Mouse {
                 kind,
                 position,
-                geometry,
-                modifiers: modifiers.bits(),
+                modifiers,
                 lines: self.config.mouse_scroll_lines.min(u16::MAX as usize) as u16,
             },
             outcome,

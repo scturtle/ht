@@ -7,5 +7,5 @@ pub(crate) mod mouse;
 mod parse;
 
 pub(crate) use lease::{InputLease, InputLeaseTable, RepeatPlan};
-pub use model::{TerminalKey, TextCommit};
+pub use model::TerminalKey;
 pub use parse::parse_terminal_key_sequence;

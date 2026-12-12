@@ -7,7 +7,7 @@ use std::time::Duration;
 use tracing::debug;
 
 use crate::client::events::ClientLoopEvent;
-use crate::input::mouse::Position;
+use crate::input::mouse::Pixels;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::client) struct HostGeometry {
@@ -70,7 +70,7 @@ impl HostPixels {
         inner: ratatui::layout::Rect,
         child_width_px: u32,
         child_height_px: u32,
-    ) -> Option<Position> {
+    ) -> Option<Pixels> {
         let (host_column, host_row) = self.geometry.cell(self.x, self.y)?;
         let end_column = inner.x.checked_add(inner.width)?;
         let end_row = inner.y.checked_add(inner.height)?;
@@ -81,7 +81,11 @@ impl HostPixels {
         {
             return None;
         }
-        Some(Position::Pixels {
+        Some(Pixels {
+            cols: inner.width,
+            rows: inner.height,
+            width_px: child_width_px,
+            height_px: child_height_px,
             x: map_axis_within_cell(
                 self.x,
                 host_column,

@@ -304,8 +304,8 @@ async fn run_client_loop(
                     return Ok(());
                 }
             }
-            ClientLoopEvent::PixelMouse(data, geometry) => {
-                let outcome = state.shell.handle_pixel_mouse(&data, geometry);
+            ClientLoopEvent::PixelMouse(report, geometry) => {
+                let outcome = state.shell.handle_pixel_mouse(report, geometry);
                 if finish_client_shell_input(
                     &mut state,
                     outcome,

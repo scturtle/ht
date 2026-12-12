@@ -19,6 +19,6 @@ impl Screen {
             .process_pty_bytes(crate::layout::PaneId::from_raw(1), bytes);
     }
     pub(crate) fn encode_terminal_key(&self, key: crate::input::TerminalKey) -> Vec<u8> {
-        self.terminal.encode_terminal_key(key)
+        self.terminal.encode_terminal_key(&key)
     }
 }

@@ -170,7 +170,7 @@ fn pane_key_events(
         })
         .flatten()
         .filter_map(|event| match event {
-            ClientPaneInputEvent::Key { code, kind, .. } => Some((*code, *kind)),
+            ClientPaneInputEvent::Key(key) => Some((key.code, key.kind)),
             _ => None,
         })
         .collect()
@@ -355,9 +355,7 @@ fn highlighted_search_match_copies_after_in_flight_repeat() {
         KeyCode::Char('/'),
         KeyModifiers::empty(),
     ))]);
-    state.handle_raw_events(vec![RawInputEvent::Text(crate::input::TextCommit::new(
-        "needle",
-    ))]);
+    state.handle_raw_events(vec![RawInputEvent::Text("needle".into())]);
     let initial = state.handle_raw_events(vec![RawInputEvent::Key(
         crate::input::TerminalKey::new(KeyCode::Enter, KeyModifiers::empty()),
     )]);
@@ -428,21 +426,27 @@ fn pixel_host_reports_use_cells_without_target_pixel_mode_and_release_outside() 
     let x = u32::from(pane.inner_rect.x) * 10 + 21;
     let y = u32::from(pane.inner_rect.y) * 20 + 21;
 
-    let down = state.handle_pixel_mouse(format!("\x1b[<0;{x};{y}M").as_bytes(), geometry);
+    let down = state.handle_pixel_mouse(
+        crate::raw_input::parse_sgr_mouse_report(format!("\x1b[<0;{x};{y}M").as_bytes()).unwrap(),
+        geometry,
+    );
     assert!(matches!(
         &down.requests[..],
         [CoreCommand::PaneInput { events, .. }]
             if matches!(
                 &events[..],
                 [ClientPaneInputEvent::Mouse {
-                    position: ClientMousePosition::Cell { column: 2, row: 1 },
+                    position: ClientMousePosition { column: 2, row: 1, pixels: None },
                     ..
                 }]
             )
     ));
 
     state.hits.panes.clear();
-    let release = state.handle_pixel_mouse(b"\x1b[<0;1;1m", geometry);
+    let release = state.handle_pixel_mouse(
+        crate::raw_input::parse_sgr_mouse_report(b"\x1b[<0;1;1m").unwrap(),
+        geometry,
+    );
     assert!(matches!(
         &release.requests[..],
         [CoreCommand::PaneInput { pane_id, events }]
@@ -453,7 +457,7 @@ fn pixel_host_reports_use_cells_without_target_pixel_mode_and_release_outside() 
                         kind: crate::protocol::ClientMouseKind::Up(
                             crate::protocol::ClientMouseButton::Left
                         ),
-                        position: ClientMousePosition::Cell { .. },
+                        position: ClientMousePosition { pixels: None, .. },
                         ..
                     }]
                 )
@@ -476,11 +480,11 @@ fn shell_targets_unconsumed_input_and_keeps_prefix_local() {
     assert_eq!(events.len(), 5);
     assert!(matches!(
         &events[0],
-        ClientPaneInputEvent::Key {
+        ClientPaneInputEvent::Key(crate::input::TerminalKey {
             code: crate::protocol::ClientKeyCode::Char('h'),
             generated_text: Some(text),
             ..
-        } if text == "h"
+        }) if text == "h"
     ));
 
     let interrupt = state.handle_input_bytes(b"\x1b[99;5u");
@@ -490,12 +494,12 @@ fn shell_targets_unconsumed_input_and_keeps_prefix_local() {
     };
     assert!(matches!(
         &events[..],
-        [ClientPaneInputEvent::Key {
+        [ClientPaneInputEvent::Key(crate::input::TerminalKey {
             code: crate::protocol::ClientKeyCode::Char('c'),
             modifiers,
             kind: crate::protocol::ClientKeyKind::Press,
             ..
-        }] if *modifiers == KeyModifiers::CONTROL.bits()
+        })] if *modifiers == KeyModifiers::CONTROL
     ));
 
     let alt = state.handle_input_bytes(b"\x1b[120;3u");
@@ -504,11 +508,11 @@ fn shell_targets_unconsumed_input_and_keeps_prefix_local() {
     };
     assert!(matches!(
         &events[..],
-        [ClientPaneInputEvent::Key {
+        [ClientPaneInputEvent::Key(crate::input::TerminalKey {
             code: crate::protocol::ClientKeyCode::Char('x'),
             modifiers,
             ..
-        }] if *modifiers == KeyModifiers::ALT.bits()
+        })] if *modifiers == KeyModifiers::ALT
     ));
     assert!(!state.handle_input_bytes(&[0x01]).detach);
     let detach = state.handle_input_bytes(b"d");
@@ -539,10 +543,10 @@ fn pane_key_release_keeps_the_press_target() {
     assert_eq!(release_target, press_target);
     assert!(matches!(
         &events[..],
-        [ClientPaneInputEvent::Key {
+        [ClientPaneInputEvent::Key(crate::input::TerminalKey {
             kind: crate::protocol::ClientKeyKind::Release,
             ..
-        }]
+        })]
     ));
 }
 

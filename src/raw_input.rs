@@ -9,7 +9,14 @@ pub(crate) fn parse_framed_input(data: &[u8]) -> Vec<RawInputEvent> {
     while !rest.is_empty() {
         let Some((event, consumed)) = extract_one_event(rest) else {
             // A lone ESC or Alt introducer the reader released as a key.
-            events.extend(events_from_framed_chunks(vec![rest.to_vec()]));
+            if rest == [ESC] || is_alt_key_introducer(rest) {
+                if let Some(key) = std::str::from_utf8(rest)
+                    .ok()
+                    .and_then(parse_terminal_key_sequence)
+                {
+                    events.push(RawInputEvent::Key(key));
+                }
+            }
             break;
         };
         events.push(event);
@@ -18,7 +25,7 @@ pub(crate) fn parse_framed_input(data: &[u8]) -> Vec<RawInputEvent> {
     events
 }
 
-use crate::input::{parse_terminal_key_sequence, TerminalKey, TextCommit};
+use crate::input::{parse_terminal_key_sequence, TerminalKey};
 use crate::terminal::{
     parse_default_color_response, parse_palette_color_response, DefaultColorKind, RgbColor,
 };
@@ -39,7 +46,7 @@ const BRACKETED_PASTE_END: &[u8] = b"\x1b[201~";
 #[derive(Debug)]
 pub enum RawInputEvent {
     Key(TerminalKey),
-    Text(TextCommit),
+    Text(String),
     Paste(String),
     Mouse(MouseEvent),
     OuterFocusGained,
@@ -58,28 +65,11 @@ pub enum RawInputEvent {
     Unsupported,
 }
 
-/// Events for chunks the byte framer released as complete input.
+#[cfg(test)]
 fn events_from_framed_chunks(chunks: Vec<Vec<u8>>) -> Vec<RawInputEvent> {
     chunks
-        .into_iter()
-        .filter_map(|chunk| {
-            if chunk.as_slice() == [ESC] {
-                return Some(RawInputEvent::Key(
-                    TerminalKey::new(crossterm::event::KeyCode::Esc, KeyModifiers::empty())
-                        .with_vt_bytes(chunk),
-                ));
-            }
-            // The byte framer released this introducer as a key on its own.
-            if is_alt_key_introducer(&chunk) {
-                let text = std::str::from_utf8(&chunk).ok()?;
-                return parse_terminal_key_sequence(text)
-                    .map(|key| RawInputEvent::Key(key.with_vt_bytes(chunk.clone())));
-            }
-            extract_one_event(&chunk).map(|(event, _consumed)| {
-                tracing::debug!(raw_bytes = ?chunk, event = ?event, "raw input event parsed");
-                event
-            })
-        })
+        .iter()
+        .flat_map(|chunk| parse_framed_input(chunk))
         .collect()
 }
 
@@ -153,10 +143,6 @@ impl RawInputByteFramer {
         self.host_color_replies_awaited = self.host_color_replies_awaited.saturating_add(replies);
         self.held_pending_host_reply_esc = false;
         self.host_reply_activity_at = Some(Instant::now());
-    }
-
-    fn record_host_color_replies(&mut self, count: u64) {
-        self.host_color_replies_awaited = self.host_color_replies_awaited.saturating_sub(count);
     }
 
     /// Whether a buffered unfinished OSC 10/11 reply has waited past its idle
@@ -461,76 +447,62 @@ impl RawInputByteFramer {
 
     fn drain_available_chunks(&mut self) -> Vec<Vec<u8>> {
         let mut chunks = Vec::new();
-
-        loop {
-            if let Some(prefix) = &self.timed_out_mouse_prefix {
-                match classify_sgr_mouse_continuation(prefix, &self.buffer) {
-                    SgrMouseContinuation::Incomplete => break,
-                    SgrMouseContinuation::Complete(len) => {
-                        self.buffer.drain(..len);
-                    }
-                    SgrMouseContinuation::Invalid => {}
+        // Timeout recovery applies to the leading fragment only.
+        if let Some(prefix) = &self.timed_out_mouse_prefix {
+            match classify_sgr_mouse_continuation(prefix, &self.buffer) {
+                SgrMouseContinuation::Incomplete => return chunks,
+                SgrMouseContinuation::Complete(len) => {
+                    self.buffer.drain(..len);
                 }
-                self.timed_out_mouse_prefix = None;
+                SgrMouseContinuation::Invalid => {}
             }
-
-            if self.lone_escape_recently_flushed {
-                if starts_with_incomplete_orphaned_sgr_mouse_tail(&self.buffer) {
-                    break;
-                }
-                if discard_complete_orphaned_sgr_mouse_tail(&mut self.buffer) {
-                    self.lone_escape_recently_flushed = false;
-                    continue;
-                }
-                self.lone_escape_recently_flushed = false;
+            self.timed_out_mouse_prefix = None;
+        }
+        if self.lone_escape_recently_flushed {
+            if starts_with_incomplete_orphaned_sgr_mouse_tail(&self.buffer) {
+                return chunks;
             }
-
-            if let Some(family) = self.discard_until {
-                if family == ControlStringFamily::HostReplyCsi {
-                    if discard_host_reply_csi_tail(&mut self.buffer, &mut self.discarded_tail_bytes)
-                    {
-                        self.discard_until = None;
-                        self.discarded_tail_bytes = 0;
-                        continue;
-                    }
-                    break;
+            discard_complete_orphaned_sgr_mouse_tail(&mut self.buffer);
+            self.lone_escape_recently_flushed = false;
+        }
+        if let Some(family) = self.discard_until {
+            if family == ControlStringFamily::HostReplyCsi {
+                if !discard_host_reply_csi_tail(&mut self.buffer, &mut self.discarded_tail_bytes) {
+                    return chunks;
                 }
-                let Some(terminator_len) =
-                    control_string_terminator_for_family(&self.buffer, family)
-                else {
-                    break;
-                };
-                self.buffer.drain(..terminator_len);
-                self.discard_until = None;
-                self.discarded_tail_bytes = 0;
-                continue;
+            } else if let Some(len) = control_string_terminator_for_family(&self.buffer, family) {
+                self.buffer.drain(..len);
+            } else {
+                return chunks;
             }
-
-            let Some((event, consumed)) = extract_one_event(&self.buffer) else {
-                break;
-            };
-            match &event {
-                RawInputEvent::HostDefaultColor { .. } => {
-                    self.record_host_color_replies(1);
-                }
-                RawInputEvent::HostPaletteColors { colors } => {
-                    self.record_host_color_replies(colors.len() as u64);
-                }
-                RawInputEvent::HostCellSizeReport { .. } => {
-                    self.host_cell_size_replies_awaited =
-                        self.host_cell_size_replies_awaited.saturating_sub(1);
-                }
-                _ => {}
-            }
-            if is_host_reply_event(&event) && self.host_reply_activity_at.is_some() {
-                // Long reply bursts (256 palette entries) stay protected.
-                self.host_reply_activity_at = Some(Instant::now());
-            }
-            self.held_pending_host_reply_esc = false;
-            chunks.push(self.buffer[..consumed].to_vec());
-            self.buffer.drain(..consumed);
+            self.discard_until = None;
+            self.discarded_tail_bytes = 0;
         }
 
+        // Frame a whole read before moving the unconsumed suffix. The UI
+        // decodes keys and paste; the reader only needs query bookkeeping.
+        let mut consumed = 0;
+        while let Some(frame) = first_frame(&self.buffer[consumed..]) {
+            if self.host_reply_activity_at.is_some() {
+                if let Some(reply) = host_reply(frame) {
+                    match reply {
+                        RawInputEvent::HostCellSizeReport { .. } => {
+                            self.host_cell_size_replies_awaited =
+                                self.host_cell_size_replies_awaited.saturating_sub(1);
+                        }
+                        _ => {
+                            self.host_color_replies_awaited =
+                                self.host_color_replies_awaited.saturating_sub(1)
+                        }
+                    }
+                    self.host_reply_activity_at = Some(Instant::now());
+                }
+            }
+            self.held_pending_host_reply_esc = false;
+            chunks.push(frame.to_vec());
+            consumed += frame.len();
+        }
+        self.buffer.drain(..consumed);
         chunks
     }
 }
@@ -571,79 +543,67 @@ pub(crate) fn events_require_host_mode_refresh(events: &[RawInputEvent]) -> bool
         .any(|event| matches!(event, RawInputEvent::OuterFocusGained))
 }
 
-fn extract_one_event(buffer: &[u8]) -> Option<(RawInputEvent, usize)> {
-    if buffer.is_empty() {
-        return None;
+/// One complete frame. X10 mouse coordinates are binary; everything else
+/// must be valid UTF-8 before the reader releases it.
+fn first_frame(buffer: &[u8]) -> Option<&[u8]> {
+    let len = if buffer.starts_with(BRACKETED_PASTE_START) {
+        find_subsequence(buffer, BRACKETED_PASTE_END)? + BRACKETED_PASTE_END.len()
+    } else if *buffer.first()? == ESC {
+        complete_escape_sequence_len(buffer)?
+    } else {
+        utf8_char_width(buffer[0])?
+    };
+    let frame = buffer.get(..len)?;
+    if !frame.starts_with(b"\x1b[M") {
+        std::str::from_utf8(frame).ok()?;
     }
+    Some(frame)
+}
 
-    if buffer.starts_with(BRACKETED_PASTE_START) {
-        let end = find_subsequence(buffer, BRACKETED_PASTE_END)?;
-        let content = std::str::from_utf8(&buffer[BRACKETED_PASTE_START.len()..end]).ok()?;
-        return Some((
-            RawInputEvent::Paste(content.to_string()),
-            end + BRACKETED_PASTE_END.len(),
-        ));
-    }
-
-    if buffer[0] == ESC {
-        let seq_len = complete_escape_sequence_len(buffer)?;
-        if buffer[..seq_len].starts_with(b"\x1b[M") {
-            let event = parse_default_mouse(&buffer[..seq_len])
-                .map(RawInputEvent::Mouse)
-                .unwrap_or(RawInputEvent::Unsupported);
-            return Some((event, seq_len));
-        }
-        let seq = std::str::from_utf8(&buffer[..seq_len]).ok()?;
-
+fn host_reply(frame: &[u8]) -> Option<RawInputEvent> {
+    if frame.starts_with(b"\x1b]") {
+        let seq = std::str::from_utf8(frame).ok()?;
         if let Some((kind, color)) = parse_default_color_response(seq) {
-            return Some((RawInputEvent::HostDefaultColor { kind, color }, seq_len));
+            return Some(RawInputEvent::HostDefaultColor { kind, color });
         }
-        if let Some((index, color)) = parse_palette_color_response(seq) {
-            return Some((
-                RawInputEvent::HostPaletteColors {
-                    colors: vec![(index, color)],
-                },
-                seq_len,
-            ));
-        }
-
-        match seq {
-            "\x1b[I" => return Some((RawInputEvent::OuterFocusGained, seq_len)),
-            "\x1b[O" => return Some((RawInputEvent::OuterFocusLost, seq_len)),
-            _ => {}
-        }
-
-        if let Some((width_px, height_px)) = parse_host_cell_size_report(&buffer[..seq_len]) {
-            return Some((
-                RawInputEvent::HostCellSizeReport {
-                    width_px,
-                    height_px,
-                },
-                seq_len,
-            ));
-        }
-
-        if let Some(mouse) = parse_sgr_mouse(seq) {
-            return Some((RawInputEvent::Mouse(mouse), seq_len));
-        }
-
-        if let Some(key) = parse_terminal_key_sequence(seq) {
-            return Some((
-                RawInputEvent::Key(key.with_vt_bytes(buffer[..seq_len].to_vec())),
-                seq_len,
-            ));
-        }
-
-        tracing::debug!(sequence = ?seq, "dropping unsupported escape sequence");
-        return Some((RawInputEvent::Unsupported, seq_len));
+        let entry = parse_palette_color_response(seq)?;
+        return Some(RawInputEvent::HostPaletteColors {
+            colors: vec![entry],
+        });
     }
+    let (width_px, height_px) = parse_host_cell_size_report(frame)?;
+    Some(RawInputEvent::HostCellSizeReport {
+        width_px,
+        height_px,
+    })
+}
 
-    let consumed = first_complete_utf8_char_len(buffer)?;
-    let text = std::str::from_utf8(&buffer[..consumed]).ok()?;
-    let key = parse_terminal_key_sequence(text)?
-        .with_text_commit()
-        .with_vt_bytes(buffer[..consumed].to_vec());
-    Some((RawInputEvent::Key(key), consumed))
+fn extract_one_event(buffer: &[u8]) -> Option<(RawInputEvent, usize)> {
+    let frame = first_frame(buffer)?;
+    let event = if frame.starts_with(b"\x1b[M") {
+        parse_default_mouse(frame)
+            .map(RawInputEvent::Mouse)
+            .unwrap_or(RawInputEvent::Unsupported)
+    } else if let Some(paste) = frame.strip_prefix(BRACKETED_PASTE_START) {
+        let text = paste.strip_suffix(BRACKETED_PASTE_END)?;
+        RawInputEvent::Paste(std::str::from_utf8(text).ok()?.to_owned())
+    } else if frame[0] != ESC {
+        let key = parse_terminal_key_sequence(std::str::from_utf8(frame).ok()?)?;
+        RawInputEvent::Key(key.with_text_commit())
+    } else if let Some(reply) = host_reply(frame) {
+        reply
+    } else {
+        let seq = std::str::from_utf8(frame).ok()?;
+        match seq {
+            "\x1b[I" => RawInputEvent::OuterFocusGained,
+            "\x1b[O" => RawInputEvent::OuterFocusLost,
+            _ => parse_sgr_mouse(frame)
+                .map(RawInputEvent::Mouse)
+                .or_else(|| parse_terminal_key_sequence(seq).map(RawInputEvent::Key))
+                .unwrap_or(RawInputEvent::Unsupported),
+        }
+    };
+    Some((event, frame.len()))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -712,15 +672,6 @@ fn starts_with_incomplete_host_cell_size_report(buffer: &[u8]) -> bool {
         && !(height.is_some_and(<[u8]>::is_empty) && width.is_some())
 }
 
-fn is_host_reply_event(event: &RawInputEvent) -> bool {
-    matches!(
-        event,
-        RawInputEvent::HostDefaultColor { .. }
-            | RawInputEvent::HostPaletteColors { .. }
-            | RawInputEvent::HostCellSizeReport { .. }
-    )
-}
-
 /// ESC plus a byte that can also start a longer sequence: Alt+[ or Alt+O.
 fn is_alt_key_introducer(buffer: &[u8]) -> bool {
     matches!(buffer, [ESC, b'[' | b'O'])
@@ -745,17 +696,6 @@ fn control_string(buffer: &[u8]) -> Option<ControlString> {
         Some(len) => ControlString::Complete { len, family },
         None => ControlString::Incomplete { family },
     })
-}
-
-fn first_complete_utf8_char_len(buffer: &[u8]) -> Option<usize> {
-    let width = utf8_char_width(*buffer.first()?)?;
-
-    if buffer.len() < width {
-        return None;
-    }
-
-    std::str::from_utf8(&buffer[..width]).ok()?;
-    Some(width)
 }
 
 fn starts_with_incomplete_utf8_char(buffer: &[u8]) -> bool {
@@ -813,12 +753,7 @@ fn complete_escape_sequence_len(buffer: &[u8]) -> Option<usize> {
         return (buffer.len() >= 3).then_some(3);
     }
 
-    let escaped_char_width = utf8_char_width(buffer[1])?;
-    if buffer.len() < 1 + escaped_char_width {
-        return None;
-    }
-    std::str::from_utf8(&buffer[1..1 + escaped_char_width]).ok()?;
-    Some(1 + escaped_char_width)
+    Some(1 + utf8_char_width(buffer[1])?)
 }
 
 fn starts_with_incomplete_sgr_mouse_sequence(buffer: &[u8]) -> bool {
@@ -857,28 +792,19 @@ fn starts_with_incomplete_orphaned_sgr_mouse_tail(buffer: &[u8]) -> bool {
                 .all(|byte| byte.is_ascii_digit() || *byte == b';')
 }
 
-fn discard_complete_orphaned_sgr_mouse_tail(buffer: &mut Vec<u8>) -> bool {
-    let Some(terminator_len) = buffer
+fn discard_complete_orphaned_sgr_mouse_tail(buffer: &mut Vec<u8>) {
+    let Some(end) = buffer
         .iter()
+        .take(MAX_ORPHANED_SGR_MOUSE_TAIL_BYTES)
         .position(|byte| matches!(*byte, b'M' | b'm'))
-        .map(|idx| idx + 1)
     else {
-        return false;
+        return;
     };
-    if terminator_len > MAX_ORPHANED_SGR_MOUSE_TAIL_BYTES {
-        return false;
+    let mut sequence = [ESC; MAX_ORPHANED_SGR_MOUSE_TAIL_BYTES + 1];
+    sequence[1..=end + 1].copy_from_slice(&buffer[..=end]);
+    if parse_sgr_mouse(&sequence[..=end + 1]).is_some() {
+        buffer.drain(..=end);
     }
-    let mut sequence = Vec::with_capacity(terminator_len + 1);
-    sequence.push(ESC);
-    sequence.extend_from_slice(&buffer[..terminator_len]);
-    let Ok(sequence) = std::str::from_utf8(&sequence) else {
-        return false;
-    };
-    if parse_sgr_mouse(sequence).is_none() {
-        return false;
-    }
-    buffer.drain(..terminator_len);
-    true
 }
 
 fn discard_host_reply_csi_tail(buffer: &mut Vec<u8>, discarded_tail_bytes: &mut usize) -> bool {
@@ -911,30 +837,29 @@ enum SgrMouseContinuation {
 }
 
 fn classify_sgr_mouse_continuation(prefix: &[u8], tail: &[u8]) -> SgrMouseContinuation {
-    let remaining = MAX_DISCARDED_CONTROL_TAIL_BYTES.saturating_sub(prefix.len());
-    let tail = &tail[..tail.len().min(remaining)];
+    if prefix.len() >= MAX_DISCARDED_CONTROL_TAIL_BYTES {
+        return SgrMouseContinuation::Invalid;
+    }
+    let mut report = [0; MAX_DISCARDED_CONTROL_TAIL_BYTES];
+    let tail = &tail[..tail.len().min(report.len() - prefix.len())];
     let final_index = tail
         .iter()
         .position(|byte| !byte.is_ascii_digit() && *byte != b';');
-    let payload_len = final_index.unwrap_or(tail.len());
-    let mut report = prefix.to_vec();
-    report.extend_from_slice(&tail[..payload_len]);
-    if !plausible_sgr_mouse_prefix(&report) {
+    let end = prefix.len() + final_index.unwrap_or(tail.len());
+    report[..prefix.len()].copy_from_slice(prefix);
+    report[prefix.len()..end].copy_from_slice(&tail[..end - prefix.len()]);
+    if !plausible_sgr_mouse_prefix(&report[..end]) {
         return SgrMouseContinuation::Invalid;
     }
     if let Some(index) = final_index {
-        report.push(tail[index]);
-        let valid = std::str::from_utf8(&report)
-            .ok()
-            .and_then(parse_sgr_mouse)
-            .is_some();
-        return if valid {
+        report[end] = tail[index];
+        return if parse_sgr_mouse(&report[..=end]).is_some() {
             SgrMouseContinuation::Complete(index + 1)
         } else {
             SgrMouseContinuation::Invalid
         };
     }
-    if report.len() >= MAX_DISCARDED_CONTROL_TAIL_BYTES {
+    if end == report.len() {
         SgrMouseContinuation::Invalid
     } else {
         SgrMouseContinuation::Incomplete
@@ -1038,8 +963,8 @@ fn parse_default_mouse(sequence: &[u8]) -> Option<MouseEvent> {
     })
 }
 
-fn parse_sgr_mouse(sequence: &str) -> Option<MouseEvent> {
-    let report = parse_sgr_mouse_report(sequence.as_bytes())?;
+fn parse_sgr_mouse(sequence: &[u8]) -> Option<MouseEvent> {
+    let report = parse_sgr_mouse_report(sequence)?;
     let column = u16::try_from(report.x.checked_sub(1)?).ok()?;
     let row = u16::try_from(report.y.checked_sub(1)?).ok()?;
     Some(report.at_cell(column, row))

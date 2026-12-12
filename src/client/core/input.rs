@@ -1,6 +1,7 @@
 //! Same semantic input and Ghostty encoders as pane input, without a PTY writer.
 use super::{view::View, CoreEvent};
-use crate::protocol::{ClientMousePosition, ClientPaneInputEvent};
+use crate::input::TerminalKey;
+use crate::protocol::ClientPaneInputEvent;
 use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
 
 /// A held gesture belongs to its original target, even after that target closes.
@@ -9,10 +10,10 @@ pub(super) fn continuation_only(events: &[ClientPaneInputEvent]) -> bool {
     events.iter().all(|event| {
         matches!(
             event,
-            ClientPaneInputEvent::Key {
+            ClientPaneInputEvent::Key(TerminalKey {
                 kind: KeyEventKind::Release | KeyEventKind::Repeat,
                 ..
-            } | ClientPaneInputEvent::Mouse {
+            }) | ClientPaneInputEvent::Mouse {
                 kind: MouseEventKind::Up(_) | MouseEventKind::Drag(_) | MouseEventKind::Moved,
                 ..
             }
@@ -64,37 +65,12 @@ pub(in crate::client) fn encode(view: &View, events: &[ClientPaneInputEvent]) ->
             ClientPaneInputEvent::Mouse {
                 kind,
                 position,
-                geometry,
                 modifiers,
                 lines,
             } => {
                 let kind = *kind;
-                let modifiers = KeyModifiers::from_bits_truncate(*modifiers);
-                let position = match *position {
-                    ClientMousePosition::Cell { column, row } => {
-                        crate::input::mouse::Position::Cell { column, row }
-                    }
-                    ClientMousePosition::Pixels { x, y, column, row } => {
-                        let exact = terminal.sgr_pixel_mouse_enabled()
-                            && geometry.is_some_and(|g| {
-                                (g.cols, g.rows) == (view.size.0, view.size.1)
-                                    && (g.width_px, g.height_px)
-                                        == (
-                                            u32::from(view.size.0) * view.size.2,
-                                            u32::from(view.size.1) * view.size.3,
-                                        )
-                                    && x > 0
-                                    && y > 0
-                                    && x <= g.width_px
-                                    && y <= g.height_px
-                            });
-                        if exact {
-                            crate::input::mouse::Position::Pixels { x, y }
-                        } else {
-                            crate::input::mouse::Position::Cell { column, row }
-                        }
-                    }
-                };
+                let modifiers = *modifiers;
+                let position = *position;
                 if matches!(kind, MouseEventKind::ScrollUp | MouseEventKind::ScrollDown) {
                     match terminal.wheel_routing() {
                         Some(crate::pane::WheelRouting::MouseReport) => {
@@ -110,9 +86,10 @@ pub(in crate::client) fn encode(view: &View, events: &[ClientPaneInputEvent]) ->
                             } else {
                                 KeyCode::Down
                             };
-                            output.extend(terminal.encode_terminal_key(
-                                crate::input::TerminalKey::new(key, KeyModifiers::empty()),
-                            ));
+                            output.extend(terminal.encode_terminal_key(&TerminalKey::new(
+                                key,
+                                KeyModifiers::empty(),
+                            )));
                         }
                         _ => {
                             if kind == MouseEventKind::ScrollUp {
@@ -131,22 +108,7 @@ pub(in crate::client) fn encode(view: &View, events: &[ClientPaneInputEvent]) ->
                     output.extend(bytes);
                 }
             }
-            ClientPaneInputEvent::Key {
-                code,
-                modifiers,
-                kind,
-                shifted_codepoint,
-                generated_text,
-            } => {
-                let mut key = crate::input::TerminalKey::new(
-                    *code,
-                    KeyModifiers::from_bits_truncate(*modifiers),
-                )
-                .with_kind(*kind)
-                .with_generated_text(generated_text.clone());
-                if let Some(shifted) = shifted_codepoint {
-                    key = key.with_shifted_codepoint(*shifted);
-                }
+            ClientPaneInputEvent::Key(key) => {
                 if matches!(key.code, KeyCode::PageUp | KeyCode::PageDown)
                     && key.modifiers.is_empty()
                     && terminal.plain_page_keys_use_host_scrollback() == Some(true)
@@ -302,9 +264,8 @@ mod tests {
         .unwrap();
         let mouse = ClientPaneInputEvent::Mouse {
             kind: ClientMouseKind::Up(ClientMouseButton::Left),
-            position: ClientMousePosition::Cell { column: 1, row: 1 },
-            geometry: None,
-            modifiers: 0,
+            position: crate::input::mouse::Position::cell(1, 1),
+            modifiers: KeyModifiers::empty(),
             lines: 1,
         };
         assert!(for_target(&model, &views, "old", &[key.clone(), mouse])
@@ -318,8 +279,8 @@ mod tests {
             22
         );
         let mut repeat = key.clone();
-        if let ClientPaneInputEvent::Key { kind, .. } = &mut repeat {
-            *kind = ClientKeyKind::Repeat;
+        if let ClientPaneInputEvent::Key(key) = &mut repeat {
+            key.kind = ClientKeyKind::Repeat;
         }
         assert!(for_target(&model, &views, "old", &[repeat])
             .unwrap()

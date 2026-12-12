@@ -69,7 +69,7 @@ impl GhosttyPaneTerminal {
 
     /// Read modes and configure the encoder under one lock, once per key
     /// rather than on every chunk of pane output.
-    pub fn encode_terminal_key(&self, key: crate::input::TerminalKey) -> Vec<u8> {
+    pub fn encode_terminal_key(&self, key: &crate::input::TerminalKey) -> Vec<u8> {
         let Ok(mut core) = self.core.lock() else {
             return Vec::new();
         };
@@ -78,7 +78,7 @@ impl GhosttyPaneTerminal {
             key_encoder,
             ..
         } = &mut *core;
-        let key = if keyboard_negotiated_nothing(terminal) {
+        let replacement = if keyboard_negotiated_nothing(terminal) {
             // Check before converting modified Enter to a plain shell key.
             if key
                 .modifiers
@@ -89,9 +89,10 @@ impl GhosttyPaneTerminal {
             }
             legacy_shell_key(key)
         } else {
-            key
+            None
         };
-        let Some(event) = ghostty_key_event_from_terminal_key(&key) else {
+        let key = replacement.as_ref().unwrap_or(key);
+        let Some(event) = ghostty_key_event_from_terminal_key(key) else {
             debug!(code = ?key.code, "key has no libghostty equivalent; not forwarded");
             return Vec::new();
         };

@@ -161,7 +161,7 @@ fn ctrl_click_without_a_web_link_keeps_normal_pane_mouse_routing() {
             assert!(matches!(&outcome.requests[..],
             [CoreCommand::PaneInput { events, .. }] if matches!(
                 &events[..],
-                [ClientPaneInputEvent::Mouse { modifiers, .. }] if *modifiers == KeyModifiers::CONTROL.bits()
+                [ClientPaneInputEvent::Mouse { modifiers, .. }] if *modifiers == KeyModifiers::CONTROL
             )));
             let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
                 kind: MouseEventKind::Up(MouseButton::Left),
@@ -674,10 +674,10 @@ fn pane_mouse_input_keeps_stable_target_and_endpoint_encoding() {
             kind: crate::protocol::ClientMouseKind::Down(
                 crate::protocol::ClientMouseButton::Left
             ),
-            position: ClientMousePosition::Cell { column: 2, row: 1 },
+            position: ClientMousePosition { column: 2, row: 1, pixels: None },
             modifiers,
             ..
-        }] if *modifiers == KeyModifiers::ALT.bits()
+        }] if *modifiers == KeyModifiers::ALT
     ));
     let moved = state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Moved,
@@ -729,7 +729,10 @@ fn pane_pixel_mouse_preserves_pane_relative_pixel_coordinates() {
     let y = u32::from(pane.inner_rect.y) * 20 + 21;
     let report = format!("\x1b[<0;{x};{y}M");
 
-    let outcome = state.handle_pixel_mouse(report.as_bytes(), geometry);
+    let outcome = state.handle_pixel_mouse(
+        crate::raw_input::parse_sgr_mouse_report(report.as_bytes()).unwrap(),
+        geometry,
+    );
     assert!(matches!(
         &outcome.requests[..],
         [CoreCommand::PaneInput { pane_id, events }]
@@ -740,7 +743,7 @@ fn pane_pixel_mouse_preserves_pane_relative_pixel_coordinates() {
                         kind: crate::protocol::ClientMouseKind::Down(
                             crate::protocol::ClientMouseButton::Left
                         ),
-                        position: ClientMousePosition::Pixels { x: 20, y: 20, .. },
+                        position: ClientMousePosition { pixels: Some(crate::input::mouse::Pixels {x: 20, y: 20, ..}), .. },
                         ..
                     }]
                 )
@@ -758,7 +761,7 @@ fn pane_pixel_mouse_preserves_pane_relative_pixel_coordinates() {
                 kind: crate::protocol::ClientMouseKind::Up(
                     crate::protocol::ClientMouseButton::Left
                 ),
-                position: ClientMousePosition::Pixels { x: 20, y: 20, .. },
+                position: ClientMousePosition { pixels: Some(crate::input::mouse::Pixels {x: 20, y: 20, ..}), .. },
                 ..
             }]
         )
@@ -803,8 +806,8 @@ fn right_click_forwards_the_complete_gesture_without_a_pane_menu() {
             assert!(matches!(
                 &outcome.requests[..],
                 [CoreCommand::PaneInput { pane_id, events }] if pane_id == "pane_1"
-                    && matches!(&events[..], [ClientPaneInputEvent::Mouse { kind, modifiers: bits, .. }]
-                        if *kind == expected && *bits == modifiers.bits())
+                    && matches!(&events[..], [ClientPaneInputEvent::Mouse { kind, modifiers: actual, .. }]
+                        if *kind == expected && *actual == modifiers)
             ));
             assert!(state.overlay.is_none());
             assert_eq!(
@@ -994,9 +997,7 @@ fn context_menu_keyboard_and_outside_click_are_client_owned() {
             ..
         }))
     ));
-    let text = state.handle_raw_events(vec![RawInputEvent::Text(crate::input::TextCommit::new(
-        "not pane input",
-    ))]);
+    let text = state.handle_raw_events(vec![RawInputEvent::Text("not pane input".into())]);
     assert!(text.requests.is_empty());
     let paste = state.handle_raw_events(vec![RawInputEvent::Paste("not pane input".into())]);
     assert!(paste.requests.is_empty());

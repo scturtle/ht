@@ -43,7 +43,8 @@ pub(super) fn ghostty_key_event_from_terminal_key(
             );
             event.set_unshifted_codepoint(base as u32);
             let shifted = mods & crate::ghostty::MOD_SHIFT != 0;
-            if let Some(text) = key_text(key, base, shifted) {
+            let mut utf8 = [0; 4];
+            if let Some(text) = key_text(key, base, shifted, &mut utf8) {
                 // Text the host reported with Shift held already includes Shift
                 // (e.g. Shift+7 = "/" on a German layout, where `base` cannot
                 // be recovered from the character alone).
@@ -59,7 +60,7 @@ pub(super) fn ghostty_key_event_from_terminal_key(
                 {
                     event.set_consumed_mods(crate::ghostty::MOD_SHIFT);
                 }
-                event.set_utf8(&text);
+                event.set_utf8(text);
             }
         }
         KeyCode::BackTab => {
@@ -78,7 +79,9 @@ pub(super) fn ghostty_key_event_from_terminal_key(
 /// these chords as escape sequences that plain shells do not understand; keep
 /// the classic key instead. libghostty still encodes the result (so Alt keeps
 /// its ESC prefix).
-pub(super) fn legacy_shell_key(key: crate::input::TerminalKey) -> crate::input::TerminalKey {
+pub(super) fn legacy_shell_key(
+    key: &crate::input::TerminalKey,
+) -> Option<crate::input::TerminalKey> {
     use crossterm::event::{KeyCode, KeyModifiers};
 
     let alt = key.modifiers & KeyModifiers::ALT;
@@ -97,28 +100,38 @@ pub(super) fn legacy_shell_key(key: crate::input::TerminalKey) -> crate::input::
                 && c.is_ascii_alphabetic()
                 && (chord.contains(KeyModifiers::SHIFT) || c.is_ascii_uppercase()) =>
         {
-            // Ctrl+I and Ctrl+M then follow the rows above (Tab, Enter).
-            return legacy_shell_key(
-                crate::input::TerminalKey::new(
-                    KeyCode::Char(c.to_ascii_lowercase()),
-                    KeyModifiers::CONTROL | alt,
-                )
-                .with_kind(key.kind),
-            );
+            match c.to_ascii_lowercase() {
+                'i' => KeyCode::Tab,
+                'm' => KeyCode::Enter,
+                letter => {
+                    return Some(
+                        crate::input::TerminalKey::new(
+                            KeyCode::Char(letter),
+                            KeyModifiers::CONTROL | alt,
+                        )
+                        .with_kind(key.kind),
+                    )
+                }
+            }
         }
-        _ => return key,
+        _ => return None,
     };
-    crate::input::TerminalKey::new(classic, alt).with_kind(key.kind)
+    Some(crate::input::TerminalKey::new(classic, alt).with_kind(key.kind))
 }
 
 /// Text the key produced on the user's layout, before Ctrl/Alt transformations.
-fn key_text(key: &crate::input::TerminalKey, base: char, shifted: bool) -> Option<String> {
+fn key_text<'a>(
+    key: &'a crate::input::TerminalKey,
+    base: char,
+    shifted: bool,
+    utf8: &'a mut [u8; 4],
+) -> Option<&'a str> {
     if let Some(text) = key
         .generated_text
         .as_ref()
         .filter(|text| !text.is_empty() && !text.chars().any(char::is_control))
     {
-        return Some(text.clone());
+        return Some(text);
     }
     // Without a reported shifted character, only a letter's Shift is known.
     let produced = match key.shifted_codepoint.and_then(char::from_u32) {
@@ -126,7 +139,7 @@ fn key_text(key: &crate::input::TerminalKey, base: char, shifted: bool) -> Optio
         _ if shifted => shifted_letter(base),
         _ => base,
     };
-    (!produced.is_control()).then(|| produced.to_string())
+    (!produced.is_control()).then(|| &*produced.encode_utf8(utf8))
 }
 
 fn shifted_letter(c: char) -> char {
@@ -168,42 +181,41 @@ pub(super) fn ghostty_mouse_encoder_for_terminal(
 ) -> Option<(crate::ghostty::MouseEncoder, (f32, f32))> {
     let mut encoder = crate::ghostty::MouseEncoder::new().ok()?;
     encoder.set_from_terminal(terminal);
-    let cols = terminal.cols().ok()? as u32;
-    let rows = terminal.rows().ok()? as u32;
-    let sgr_pixels = terminal
+    let cols = terminal.cols().ok()?;
+    let rows = terminal.rows().ok()?;
+    if cols == 0 || rows == 0 {
+        return None;
+    }
+    if !terminal
         .mode_get(crate::ghostty::MODE_MOUSE_SGR_PIXELS)
-        .ok()?;
-    let event_position = match position {
-        crate::input::mouse::Position::Cell { column, row } if sgr_pixels => {
-            let width_px = terminal.width_px().ok()?;
-            let height_px = terminal.height_px().ok()?;
-            let x = cell_center_px(u32::from(column), cols, width_px)?;
-            let y = cell_center_px(u32::from(row), rows, height_px)?;
-            encoder.set_format(crate::ghostty::MOUSE_FORMAT_SGR_PIXELS);
-            encoder.set_size(width_px, height_px, width_px / cols, height_px / rows);
-            (x as f32, y as f32)
-        }
-        crate::input::mouse::Position::Cell { column, row } => {
-            if cols == 0 || rows == 0 {
-                return None;
-            }
-            encoder.set_size(cols, rows, 1, 1);
-            (f32::from(column), f32::from(row))
-        }
-        crate::input::mouse::Position::Pixels { x, y } => {
-            let width_px = terminal.width_px().ok()?;
-            let height_px = terminal.height_px().ok()?;
-            if width_px == 0 || height_px == 0 || cols == 0 || rows == 0 {
-                return None;
-            }
-            if sgr_pixels {
-                encoder.set_format(crate::ghostty::MOUSE_FORMAT_SGR_PIXELS);
-            }
-            encoder.set_size(width_px, height_px, width_px / cols, height_px / rows);
-            (x as f32, y as f32)
-        }
+        .ok()?
+    {
+        encoder.set_size(u32::from(cols), u32::from(rows), 1, 1);
+        return Some((
+            encoder,
+            (f32::from(position.column), f32::from(position.row)),
+        ));
+    }
+
+    // An in-flight gesture may outlive a resize or mode switch. Check the
+    // geometry under the same lock used to configure the encoder.
+    let width = terminal.width_px().ok()?;
+    let height = terminal.height_px().ok()?;
+    let (x, y) = match position.pixels {
+        Some(p) if p.matches(cols, rows, width, height) => (p.x, p.y),
+        _ => (
+            cell_center_px(u32::from(position.column), u32::from(cols), width)?,
+            cell_center_px(u32::from(position.row), u32::from(rows), height)?,
+        ),
     };
-    Some((encoder, event_position))
+    encoder.set_format(crate::ghostty::MOUSE_FORMAT_SGR_PIXELS);
+    encoder.set_size(
+        width,
+        height,
+        width / u32::from(cols),
+        height / u32::from(rows),
+    );
+    Some((encoder, (x as f32, y as f32)))
 }
 
 fn cell_center_px(index: u32, count: u32, extent: u32) -> Option<u32> {

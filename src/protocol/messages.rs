@@ -25,32 +25,12 @@ pub struct ClientSurfaceSize {
 }
 
 #[cfg(test)]
-pub use crossterm::event::MouseButton as ClientMouseButton;
 pub use crossterm::event::{
-    KeyCode as ClientKeyCode, KeyEventKind as ClientKeyKind, MouseEventKind as ClientMouseKind,
+    KeyCode as ClientKeyCode, KeyEventKind as ClientKeyKind, MouseButton as ClientMouseButton,
+    MouseEventKind as ClientMouseKind,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClientMousePosition {
-    Cell {
-        column: u16,
-        row: u16,
-    },
-    Pixels {
-        x: u32,
-        y: u32,
-        column: u16,
-        row: u16,
-    },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ClientMouseGeometry {
-    pub cols: u16,
-    pub rows: u16,
-    pub width_px: u32,
-    pub height_px: u32,
-}
+pub(crate) use crate::input::mouse::Position as ClientMousePosition;
 
 /// Pane-domain input after the client has classified and consumed shell actions.
 ///
@@ -58,19 +38,12 @@ pub struct ClientMouseGeometry {
 /// encode them for the child application's negotiated keyboard protocol.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientPaneInputEvent {
-    Key {
-        code: ClientKeyCode,
-        modifiers: u8,
-        kind: ClientKeyKind,
-        shifted_codepoint: Option<u32>,
-        generated_text: Option<String>,
-    },
+    Key(crate::input::TerminalKey),
     TextCommit(String),
     Mouse {
-        kind: ClientMouseKind,
+        kind: crossterm::event::MouseEventKind,
         position: ClientMousePosition,
-        geometry: Option<ClientMouseGeometry>,
-        modifiers: u8,
+        modifiers: crossterm::event::KeyModifiers,
         lines: u16,
     },
     Paste(String),
@@ -78,20 +51,14 @@ pub enum ClientPaneInputEvent {
 
 impl ClientPaneInputEvent {
     pub(crate) fn from_terminal_key(key: crate::input::TerminalKey) -> Option<Self> {
-        use ClientKeyCode::*;
+        use crossterm::event::KeyCode::*;
         // Only forward keys supported by the pane encoder.
         match key.code {
             Backspace | Enter | Left | Right | Up | Down | Home | End | PageUp | PageDown | Tab
             | BackTab | Delete | Insert | Esc | Char(_) | F(_) | Null => {}
             _ => return None,
         }
-        Some(Self::Key {
-            code: key.code,
-            modifiers: key.modifiers.bits(),
-            kind: key.kind,
-            shifted_codepoint: key.shifted_codepoint,
-            generated_text: key.generated_text,
-        })
+        Some(Self::Key(key))
     }
 }
 

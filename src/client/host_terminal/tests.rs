@@ -12,7 +12,6 @@ mod geometry {
         HostGeometry, HostPixels,
     };
     use crate::client::events::ClientLoopEvent;
-    use crate::input::mouse::Position;
 
     #[test]
     fn resize_poll_loop_reports_signals_and_geometry_changes() {
@@ -202,8 +201,9 @@ mod geometry {
                 y: 61,
                 geometry,
             }
-            .pane_position(right_pane, 1_050, 400),
-            Some(Position::Pixels { x: 1, y: 1 })
+            .pane_position(right_pane, 1_050, 400)
+            .map(|p| (p.x, p.y)),
+            Some((1, 1))
         );
         assert_eq!(geometry.cell(1_270, 620), Some((126, 30)));
         assert_eq!(
@@ -212,8 +212,9 @@ mod geometry {
                 y: 460,
                 geometry,
             }
-            .pane_position(right_pane, 1_050, 400),
-            Some(Position::Pixels { x: 1_050, y: 400 })
+            .pane_position(right_pane, 1_050, 400)
+            .map(|p| (p.x, p.y)),
+            Some((1_050, 400))
         );
 
         let full_grid = ratatui::layout::Rect::new(0, 0, 127, 31);

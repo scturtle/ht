@@ -157,7 +157,7 @@ fn navigator_ignores_retired_search_filter_and_text_input_without_pty_delivery()
             KeyCode::Backspace,
             KeyModifiers::empty(),
         )),
-        RawInputEvent::Text(crate::input::TextCommit::new("needle界")),
+        RawInputEvent::Text("needle界".into()),
         RawInputEvent::Paste("needle界".into()),
     ] {
         let result = state.handle_raw_events(vec![event]);

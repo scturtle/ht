@@ -508,11 +508,11 @@ fn host_focus_cleanup_preserves_copy_viewport_while_output_continues() {
             assert_eq!(pane_id, "pane_1");
             assert!(matches!(
                 events.as_slice(),
-                [ClientPaneInputEvent::Key {
+                [ClientPaneInputEvent::Key(crate::input::TerminalKey {
                     code: ClientKeyCode::Enter,
                     kind: ClientKeyKind::Release,
                     ..
-                }]
+                })]
             ));
             releases += 1;
             assert!(encode(&view, events).is_empty());
@@ -931,16 +931,12 @@ fn copy_search_owns_prompt_repeat_highlights_selection_and_restore() {
         KeyCode::Char('/'),
         KeyModifiers::empty(),
     ))]);
-    state.handle_raw_events(vec![RawInputEvent::Text(crate::input::TextCommit::new(
-        "junk",
-    ))]);
+    state.handle_raw_events(vec![RawInputEvent::Text("junk".into())]);
     state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
         KeyCode::Char('u'),
         KeyModifiers::CONTROL,
     ))]);
-    state.handle_raw_events(vec![RawInputEvent::Text(crate::input::TextCommit::new(
-        "nee",
-    ))]);
+    state.handle_raw_events(vec![RawInputEvent::Text("nee".into())]);
     state.handle_raw_events(vec![RawInputEvent::Paste("dleX".into())]);
     state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
         KeyCode::Backspace,
@@ -1847,9 +1843,7 @@ fn copy_mode_survives_mouse_motion_and_parks_across_focus_changes() {
         .range
         .as_ref()
         .is_some_and(|selection| selection.pane_id == "pane_1"));
-    state.handle_raw_events(vec![RawInputEvent::Text(crate::input::TextCommit::new(
-        "ignored",
-    ))]);
+    state.handle_raw_events(vec![RawInputEvent::Text("ignored".into())]);
     state.handle_raw_events(vec![RawInputEvent::Paste("ignored".into())]);
     assert!(state
         .selection

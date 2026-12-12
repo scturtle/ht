@@ -46,8 +46,8 @@ impl CoreCommand {
                     size.saturating_add(match event {
                         ClientPaneInputEvent::Paste(text)
                         | ClientPaneInputEvent::TextCommit(text) => text.capacity(),
-                        ClientPaneInputEvent::Key { generated_text, .. } => {
-                            generated_text.as_ref().map_or(0, String::capacity)
+                        ClientPaneInputEvent::Key(key) => {
+                            key.generated_text.as_ref().map_or(0, String::capacity)
                         }
                         ClientPaneInputEvent::Mouse { .. } => 0,
                     })
@@ -68,7 +68,7 @@ impl CoreCommand {
 /// Internal events for the client event loop.
 pub(super) enum ClientLoopEvent {
     StdinInput(Vec<u8>),
-    PixelMouse(Vec<u8>, HostGeometry),
+    PixelMouse(crate::raw_input::SgrMouseReport, HostGeometry),
     Resize(u16, u16, u32, u32, bool),
     TerminalUnavailable(io::Error),
     Core(Box<CoreEvent>),

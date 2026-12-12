@@ -1,21 +1,6 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TextCommit {
-    text: String,
-}
-
-impl TextCommit {
-    pub fn new(text: impl Into<String>) -> Self {
-        Self { text: text.into() }
-    }
-
-    pub(crate) fn into_string(self) -> String {
-        self.text
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminalKey {
     pub code: KeyCode,
     pub modifiers: KeyModifiers,
@@ -27,7 +12,8 @@ pub struct TerminalKey {
     /// identity, so a press and its release pair exactly even when a modifier
     /// let go first changes which of the two the host report resolves to.
     layout_key: Option<char>,
-    vt_bytes: Option<Vec<u8>>,
+    /// Bare UTF-8 from the host, not associated text in a Kitty key report.
+    pub(crate) plain_text: bool,
 }
 
 impl TerminalKey {
@@ -39,7 +25,7 @@ impl TerminalKey {
             shifted_codepoint: None,
             generated_text: None,
             layout_key: None,
-            vt_bytes: None,
+            plain_text: false,
         }
     }
 
@@ -75,15 +61,6 @@ impl TerminalKey {
         self
     }
 
-    pub(crate) fn with_vt_bytes(mut self, bytes: Vec<u8>) -> Self {
-        self.vt_bytes = Some(bytes);
-        self
-    }
-
-    pub(crate) fn vt_bytes(&self) -> Option<&[u8]> {
-        self.vt_bytes.as_deref()
-    }
-
     pub(crate) fn identity(&self) -> KeyCode {
         self.layout_key.map_or(self.code, KeyCode::Char)
     }
@@ -112,19 +89,15 @@ impl TerminalKey {
         Some(character)
     }
 
-    pub fn with_text_commit(mut self) -> Self {
-        let has_text_only_modifiers = match self.code {
-            KeyCode::Char(ch) if ch.is_uppercase() => {
-                self.modifiers == KeyModifiers::SHIFT || self.modifiers.is_empty()
+    pub(crate) fn with_text_commit(mut self) -> Self {
+        if let KeyCode::Char(ch) = self.code {
+            if self.kind == crossterm::event::KeyEventKind::Press
+                && (self.modifiers.is_empty()
+                    || (ch.is_uppercase() && self.modifiers == KeyModifiers::SHIFT))
+            {
+                self.generated_text = Some(ch.to_string());
+                self.plain_text = true;
             }
-            KeyCode::Char(_) => self.modifiers.is_empty(),
-            _ => false,
-        };
-        if has_text_only_modifiers && self.kind == crossterm::event::KeyEventKind::Press {
-            self.generated_text = match self.code {
-                KeyCode::Char(ch) => Some(ch.to_string()),
-                _ => None,
-            };
         }
         self
     }

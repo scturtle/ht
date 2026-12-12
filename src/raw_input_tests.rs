@@ -568,6 +568,28 @@ fn parses_raw_lf_as_ctrl_j() {
 }
 
 #[test]
+fn batched_reader_keeps_partial_tail_and_counts_only_real_replies() {
+    let mut framer = RawInputByteFramer::default();
+    framer.host_color_query_sent(2);
+    framer.host_cell_size_query_sent();
+    let paste = b"\x1b[200~\x1b]11;#112233\x07\x1b[201~";
+    let color = b"\x1b]4;2;#112233\x07";
+    let size = b"\x1b[6;20;10t";
+    let mut read = vec![b'a'; 4096];
+    for part in [paste.as_slice(), color, size, b"\x1b[97;"] {
+        read.extend_from_slice(part);
+    }
+    let chunks = framer.push(&read);
+    assert_eq!(chunks.len(), 4099);
+    assert!(chunks[..4096].iter().all(|chunk| chunk == b"a"));
+    assert_eq!(&chunks[4096..], &[paste.as_slice(), color, size]);
+    assert_eq!(framer.host_color_replies_awaited, 1);
+    assert_eq!(framer.host_cell_size_replies_awaited, 0);
+    assert_eq!(framer.push(b"1:3u"), [b"\x1b[97;1:3u"]);
+    assert!(!framer.has_pending_input());
+}
+
+#[test]
 fn keyboard_corpus_decodes_and_frames_whole_events() {
     for line in include_str!("../tests/fixtures/keyboard_protocol_corpus.tsv").lines() {
         if line.is_empty() || line.starts_with('#') {

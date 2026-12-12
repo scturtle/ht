@@ -73,127 +73,69 @@ pub fn stdin_reader_loop(
     if host_cell_size_query_sent {
         framer.host_cell_size_query_sent();
     }
-    unix_stdin_reader_loop(
-        event_tx,
-        should_quit,
-        &host_color_replies_expected,
-        host_mouse_capture_active,
-        host_sgr_pixels_active,
-        initial_host_input,
-        &reader,
-        &mut framer,
-    );
-}
-
-fn unix_stdin_reader_loop(
-    event_tx: mpsc::Sender<ClientLoopEvent>,
-    should_quit: &Arc<AtomicBool>,
-    host_color_replies_expected: &AtomicU64,
-    host_mouse_capture_active: Arc<AtomicBool>,
-    host_sgr_pixels_active: Arc<AtomicBool>,
-    initial_host_input: Vec<u8>,
-    reader: &impl AsRawFd,
-    framer: &mut crate::raw_input::RawInputByteFramer,
-) {
     let mut scratch = [0u8; 4096];
     let mut last_color_replies_expected = 0;
     let mut pending_palette = Vec::new();
     let mut pending_mode = None;
     let mut last_geometry = None;
 
-    if !initial_host_input.is_empty() {
-        let sgr_pixels = host_sgr_pixels_active.load(Ordering::Acquire);
+    let mut initial = (!initial_host_input.is_empty()).then_some(initial_host_input);
+    while !should_quit.load(Ordering::Acquire) {
+        let buffered = initial.take();
+        let data = if let Some(bytes) = buffered.as_deref() {
+            bytes
+        } else {
+            // Poll occasionally so shutdown can join the reader. Bypass
+            // StdinLock's buffer: poll and read must see the same bytes.
+            match stdin_read_ready(&reader, 50) {
+                Some(true) if !should_quit.load(Ordering::Acquire) => {}
+                Some(false) => continue,
+                _ => break,
+            }
+            let n = match crate::platform::read_fd(reader.as_raw_fd(), &mut scratch) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            };
+            // Queries may have been sent while we were blocked in read().
+            let expected = host_color_replies_expected.load(Ordering::Acquire);
+            framer.host_color_query_sent(expected - last_color_replies_expected);
+            last_color_replies_expected = expected;
+            &scratch[..n]
+        };
+        let sgr_pixels =
+            pending_mode.unwrap_or_else(|| host_sgr_pixels_active.load(Ordering::Acquire));
         if sgr_pixels {
-            last_geometry = crate::client::host_terminal::HostGeometry::current();
+            last_geometry = retain_geometry(
+                last_geometry,
+                crate::client::host_terminal::HostGeometry::current(),
+            );
         }
-        let chunks = framer.push(&initial_host_input);
         if !send_unix_input_chunks(
-            chunks,
+            framer.push(data),
             &event_tx,
             &mut pending_palette,
             sgr_pixels,
             last_geometry,
         ) {
-            return;
+            break;
         }
-        if (framer.has_pending_input() || !pending_palette.is_empty())
+        if (buffered.is_none() || framer.has_pending_input() || !pending_palette.is_empty())
             && !flush_idle_input(
-                framer,
+                &mut framer,
                 &event_tx,
                 should_quit,
                 host_mouse_capture_active.load(Ordering::Acquire),
                 sgr_pixels,
                 last_geometry,
                 &mut pending_palette,
-                |timeout| stdin_read_ready(reader, timeout),
+                |timeout| stdin_read_ready(&reader, timeout),
             )
         {
-            return;
+            break;
         }
         pending_mode = framer.has_pending_input().then_some(sgr_pixels);
-    }
-
-    while !should_quit.load(Ordering::Acquire) {
-        // One reader per client wakes at most every 50ms while idle so shutdown
-        // can join it. Active input stays batched; this is not key/pane-scaled.
-        match stdin_read_ready(reader, 50) {
-            Some(true) if !should_quit.load(Ordering::Acquire) => {}
-            Some(false) => continue,
-            _ => break,
-        }
-        // Bypass StdinLock's shared buffer: poll and read must see the same bytes.
-        match crate::platform::read_fd(reader.as_raw_fd(), &mut scratch) {
-            Ok(0) => break,
-            Ok(n) => {
-                // The UI can issue a query while this thread is blocked in read().
-                let expected = host_color_replies_expected.load(Ordering::Acquire);
-                framer.host_color_query_sent(expected - last_color_replies_expected);
-                last_color_replies_expected = expected;
-                let sgr_pixels = *pending_mode
-                    .get_or_insert_with(|| host_sgr_pixels_active.load(Ordering::Acquire));
-                if sgr_pixels {
-                    last_geometry = retain_geometry(
-                        last_geometry,
-                        crate::client::host_terminal::HostGeometry::current(),
-                    );
-                }
-                let chunks = framer.push(&scratch[..n]);
-                if !framer.has_pending_input() {
-                    pending_mode = None;
-                }
-                if !send_unix_input_chunks(
-                    chunks,
-                    &event_tx,
-                    &mut pending_palette,
-                    sgr_pixels,
-                    last_geometry,
-                ) {
-                    return;
-                }
-
-                if !flush_idle_input(
-                    framer,
-                    &event_tx,
-                    should_quit,
-                    host_mouse_capture_active.load(Ordering::Acquire),
-                    sgr_pixels,
-                    last_geometry,
-                    &mut pending_palette,
-                    |timeout| stdin_read_ready(reader, timeout),
-                ) {
-                    return;
-                }
-                if !framer.has_pending_input() {
-                    pending_mode = None;
-                }
-            }
-            Err(err) => {
-                if err.kind() == io::ErrorKind::Interrupted {
-                    continue;
-                }
-                break;
-            }
-        }
     }
 }
 
@@ -242,11 +184,14 @@ fn send_unix_input_chunks(
     geometry: Option<crate::client::host_terminal::HostGeometry>,
 ) -> bool {
     for data in chunks {
-        let palette_response = std::str::from_utf8(&data)
-            .ok()
+        let osc = data
+            .starts_with(b"\x1b]")
+            .then(|| std::str::from_utf8(&data).ok())
+            .flatten();
+        if osc
             .and_then(crate::terminal::parse_palette_color_response)
-            .is_some();
-        if palette_response {
+            .is_some()
+        {
             pending_palette.push(data);
             if pending_palette.len() == 256 && !flush_unix_palette_input(event_tx, pending_palette)
             {
@@ -254,11 +199,11 @@ fn send_unix_input_chunks(
             }
             continue;
         }
-        let default_color_response = std::str::from_utf8(&data)
-            .ok()
+        if osc
             .and_then(crate::terminal::parse_default_color_response)
-            .is_some();
-        if !default_color_response && !flush_unix_palette_input(event_tx, pending_palette) {
+            .is_none()
+            && !flush_unix_palette_input(event_tx, pending_palette)
+        {
             return false;
         }
         let Some(event) = classify_unix_input(data, sgr_pixels, geometry) else {
@@ -283,8 +228,10 @@ fn classify_unix_input(
     sgr_pixels: bool,
     geometry: Option<crate::client::host_terminal::HostGeometry>,
 ) -> Option<ClientLoopEvent> {
-    if sgr_pixels && crate::raw_input::parse_sgr_mouse_report(&data).is_some() {
-        return geometry.map(|geometry| ClientLoopEvent::PixelMouse(data, geometry));
+    if sgr_pixels {
+        if let Some(report) = crate::raw_input::parse_sgr_mouse_report(&data) {
+            return geometry.map(|geometry| ClientLoopEvent::PixelMouse(report, geometry));
+        }
     }
     Some(ClientLoopEvent::StdinInput(data))
 }
@@ -426,7 +373,10 @@ mod tests {
         else {
             panic!("expected dedicated pixel mouse event");
         };
-        assert_eq!(data, report);
+        assert_eq!(
+            Some(data),
+            crate::raw_input::parse_sgr_mouse_report(&report)
+        );
         assert_eq!(captured, geometry);
         let Some(ClientLoopEvent::StdinInput(cell_report)) =
             classify_unix_input(report.clone(), false, Some(geometry))

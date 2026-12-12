@@ -1,6 +1,6 @@
 use super::super::keybindings::KeybindAction;
 use super::*;
-use crate::input::{TerminalKey, TextCommit};
+use crate::input::TerminalKey;
 
 fn shell(field: usize) -> ClientShellState {
     let mut state = state_with_snapshot(snapshot());
@@ -77,7 +77,7 @@ fn text_delivery_paths_insert_at_the_cursor() {
                 TerminalKey::new(KeyCode::Char('x'), KeyModifiers::NONE)
                     .with_generated_text(Some("X".into())),
             )]),
-            1 => state.handle_raw_events(vec![RawInputEvent::Text(TextCommit::new("X"))]),
+            1 => state.handle_raw_events(vec![RawInputEvent::Text("X".into())]),
             _ => state.handle_raw_events(vec![RawInputEvent::Paste("X".into())]),
         };
         assert!(result.repaint, "delivery {delivery}");
@@ -173,7 +173,7 @@ fn copy_search_owns_prefix_but_parked_prompt_does_not_steal_input() {
     *editor(&mut state) = TextEditor::from("ab");
     press(&mut state, KeyCode::Char('a'), KeyModifiers::CONTROL);
     assert_eq!(state.mode, ClientShellMode::Copy);
-    state.handle_raw_events(vec![RawInputEvent::Text(TextCommit::new("X"))]);
+    state.handle_raw_events(vec![RawInputEvent::Text("X".into())]);
     assert_eq!(editor(&mut state).as_str(), "Xab");
     state.open_rename_pane_overlay();
     state.handle_raw_events(vec![RawInputEvent::Paste("name".into())]);
@@ -181,7 +181,7 @@ fn copy_search_owns_prefix_but_parked_prompt_does_not_steal_input() {
     state.overlay = None;
     assert_eq!(editor(&mut state).as_str(), "Xab");
     state.mode = ClientShellMode::Terminal;
-    let input = state.handle_raw_events(vec![RawInputEvent::Text(TextCommit::new("terminal"))]);
+    let input = state.handle_raw_events(vec![RawInputEvent::Text("terminal".into())]);
     assert!(
         matches!(&input.requests[..], [CoreCommand::PaneInput { events, .. }] if matches!(&events[..], [ClientPaneInputEvent::TextCommit(text)] if text == "terminal"))
     );
