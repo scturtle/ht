@@ -65,9 +65,25 @@ impl ClientShellState {
             return;
         }
         let selected = super::navigator::navigator_selected_index(&rows, navigator).unwrap_or(0);
-        let next =
-            (selected as isize + delta).clamp(0, rows.len().saturating_sub(1) as isize) as usize;
-        navigator.selected = Some(rows[next].target.clone());
+        // Count pane stops, not the workspace headings between them.
+        let steps = delta.unsigned_abs();
+        let next = if delta < 0 {
+            rows[..selected]
+                .iter()
+                .rev()
+                .filter(|row| row.is_pane())
+                .take(steps)
+                .last()
+        } else {
+            rows[selected + 1..]
+                .iter()
+                .filter(|row| row.is_pane())
+                .take(steps)
+                .last()
+        };
+        navigator.selected = next
+            .or_else(|| rows.get(selected).filter(|row| row.is_pane()))
+            .map(|row| row.target.clone());
     }
 
     pub(super) fn scroll_navigator_to(&mut self, scroll: usize, viewport_rows: usize) {
@@ -79,8 +95,16 @@ impl ClientShellState {
         navigator.scroll = scroll.min(rows.len().saturating_sub(viewport_rows));
         let selected = super::navigator::navigator_selected_index(&rows, navigator).unwrap_or(0);
         // Keep the selection in the dragged viewport so rendering does not snap back to it.
-        let selected = selected.clamp(navigator.scroll, navigator.scroll + viewport_rows - 1);
-        navigator.selected = rows.get(selected).map(|row| row.target.clone());
+        let visible = &rows[navigator.scroll..rows.len().min(navigator.scroll + viewport_rows)];
+        let offset = selected.saturating_sub(navigator.scroll);
+        navigator.selected = visible
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.is_pane())
+            .min_by_key(|(index, _)| index.abs_diff(offset))
+            .map(|(_, row)| row)
+            .or_else(|| visible.first())
+            .map(|row| row.target.clone());
     }
 
     fn move_navigator_workspace(&mut self, forward: bool) {
@@ -93,11 +117,11 @@ impl ClientShellState {
         };
         let section = rows[..=selected]
             .iter()
-            .rposition(|row| !matches!(row.target, ClientNavigatorTarget::Pane { .. }))
+            .rposition(|row| !row.is_pane())
             .unwrap_or(selected);
         let mut destinations = rows.windows(2).enumerate().filter(|(index, pair)| {
             matches!(pair[0].target, ClientNavigatorTarget::Workspace { .. })
-                && matches!(pair[1].target, ClientNavigatorTarget::Pane { .. })
+                && pair[1].is_pane()
                 && if forward {
                     *index > section
                 } else {
@@ -210,6 +234,7 @@ impl ClientShellState {
         key: &crate::input::TerminalKey,
         outcome: &mut ClientShellInput,
     ) {
+        use crate::config::terminal_key_matches_combo;
         use crossterm::event::KeyModifiers;
         use ClientShellOverlay::*;
         use KeyCode::*;
@@ -253,17 +278,20 @@ impl ClientShellState {
                     nav.scroll = 0;
                 }
                 End | Char('G') if mods.is_empty() => {
-                    nav.selected = super::navigator::navigator_rows(&self.endpoint)
-                        .pop()
-                        .map(|r| r.target);
+                    let rows = super::navigator::navigator_rows(&self.endpoint);
+                    nav.selected = rows
+                        .iter()
+                        .rfind(|row| row.is_pane())
+                        .or_else(|| rows.last())
+                        .map(|row| row.target.clone());
                 }
                 Down | Char('j') if mods.is_empty() => self.move_navigator_selection(1),
                 Up | Char('k') if mods.is_empty() => self.move_navigator_selection(-1),
-                Char('d') if mods.contains(KeyModifiers::CONTROL) => {
-                    self.move_navigator_selection(8)
+                _ if terminal_key_matches_combo(key, (Char('j'), KeyModifiers::SHIFT)) => {
+                    self.move_navigator_workspace(true)
                 }
-                Char('u') if mods.contains(KeyModifiers::CONTROL) => {
-                    self.move_navigator_selection(-8)
+                _ if terminal_key_matches_combo(key, (Char('k'), KeyModifiers::SHIFT)) => {
+                    self.move_navigator_workspace(false)
                 }
                 _ => return,
             },

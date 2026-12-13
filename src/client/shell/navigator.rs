@@ -2,6 +2,12 @@
 
 use super::*;
 
+impl ClientNavigatorRow {
+    pub(super) fn is_pane(&self) -> bool {
+        matches!(self.target, ClientNavigatorTarget::Pane { .. })
+    }
+}
+
 pub(super) fn navigator_rows(endpoint: &ClientShellEndpoint) -> Vec<ClientNavigatorRow> {
     let mut rows = Vec::new();
 
@@ -108,7 +114,7 @@ pub(super) fn navigator_selected_index(
         Some(target) => rows.iter().position(|row| row.target == *target),
         None => rows
             .iter()
-            .position(|row| matches!(row.target, ClientNavigatorTarget::Pane { .. }))
+            .position(ClientNavigatorRow::is_pane)
             .or_else(|| (!rows.is_empty()).then_some(0)),
     }
 }

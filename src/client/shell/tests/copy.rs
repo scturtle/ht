@@ -1395,7 +1395,47 @@ fn navigator_keeps_empty_workspaces_actionable() {
 }
 
 #[test]
-fn navigator_horizontal_arrows_jump_workspace_sections() {
+fn navigator_vertical_movement_counts_only_panes() {
+    let mut projected = navigator_scale_snapshot(5, 2, 1);
+    let mut empty = projected.workspaces[1].clone();
+    empty.workspace_id = "ws_empty".into();
+    projected.workspaces.insert(1, empty.clone());
+    empty.workspace_id = "ws_trailing".into();
+    projected.workspaces.push(empty);
+    let mut state = state_with_snapshot(projected);
+    state.open_navigator_overlay();
+    let assert_pane = |state: &ClientShellState, id: &str| {
+        let Some(ClientShellOverlay::Navigator(nav)) = &state.overlay else {
+            panic!("navigator");
+        };
+        assert_eq!(
+            nav.selected,
+            Some(ClientNavigatorTarget::Pane { pane_id: id.into() })
+        );
+    };
+    for (delta, id) in [
+        (-1, "pane_0_0_0"),
+        (1, "pane_0_1_0"),
+        (1, "pane_1_0_0"),
+        (-1, "pane_0_1_0"),
+        (3, "pane_2_0_0"),
+        (8, "pane_4_1_0"),
+        (-8, "pane_0_1_0"),
+    ] {
+        state.move_navigator_selection(delta);
+        assert_pane(&state, id);
+    }
+    state.scroll_navigator_to(3, 4);
+    assert_pane(&state, "pane_1_0_0");
+    state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+        KeyCode::End,
+        KeyModifiers::empty(),
+    ))]);
+    assert_pane(&state, "pane_4_1_0");
+}
+
+#[test]
+fn navigator_horizontal_arrows_and_shift_jk_jump_workspace_sections() {
     let mut projected = snapshot();
     projected.panes[0].label = Some("needle-first".into());
     let mut sibling = projected.panes[0].clone();
@@ -1434,11 +1474,11 @@ fn navigator_horizontal_arrows_jump_workspace_sections() {
     state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());
     state.open_navigator_overlay();
-    let press = |state: &mut ClientShellState, code| {
+    let press = |state: &mut ClientShellState, code, modifiers| {
         let outcome = state.handle_raw_events(vec![RawInputEvent::Key(
-            crate::input::TerminalKey::new(code, KeyModifiers::empty()),
+            crate::input::TerminalKey::new(code, modifiers),
         )]);
-        assert!(outcome.actions.is_empty());
+        assert!(outcome.actions.is_empty() && outcome.requests.is_empty());
     };
     let selected = |state: &ClientShellState| {
         let Some(ClientShellOverlay::Navigator(navigator)) = &state.overlay else {
@@ -1447,16 +1487,23 @@ fn navigator_horizontal_arrows_jump_workspace_sections() {
         navigator.selected.clone()
     };
     let target = |id: &str| Some(ClientNavigatorTarget::Pane { pane_id: id.into() });
-    press(&mut state, KeyCode::Left);
-    assert_eq!(selected(&state), target("pane_1"));
-    press(&mut state, KeyCode::Right);
-    assert_eq!(selected(&state), target("pane_last"));
-    press(&mut state, KeyCode::Down);
-    assert_eq!(selected(&state), target("pane_last_sibling"));
-    press(&mut state, KeyCode::Right);
-    assert_eq!(selected(&state), target("pane_last_sibling"));
-    press(&mut state, KeyCode::Left);
-    assert_eq!(selected(&state), target("pane_1"));
+    let plain = KeyModifiers::empty();
+    for (code, modifiers, expected) in [
+        (KeyCode::Left, plain, "pane_1"),
+        (KeyCode::Char('d'), KeyModifiers::CONTROL, "pane_1"),
+        (KeyCode::Right, plain, "pane_last"),
+        (KeyCode::Char('u'), KeyModifiers::CONTROL, "pane_last"),
+        (KeyCode::Down, plain, "pane_last_sibling"),
+        (KeyCode::Right, plain, "pane_last_sibling"),
+        (KeyCode::Left, plain, "pane_1"),
+        (KeyCode::Char('j'), KeyModifiers::SHIFT, "pane_last"),
+        (KeyCode::Char('k'), KeyModifiers::SHIFT, "pane_1"),
+        (KeyCode::Char('J'), plain, "pane_last"),
+        (KeyCode::Char('K'), plain, "pane_1"),
+    ] {
+        press(&mut state, code, modifiers);
+        assert_eq!(selected(&state), target(expected), "{code:?} {modifiers:?}");
+    }
 }
 
 #[test]

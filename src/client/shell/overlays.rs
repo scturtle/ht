@@ -421,7 +421,7 @@ fn render_navigator_overlay(
         i.x,
         i.bottom() - 1,
         i.width,
-        " ↑↓/j/k rows · ←→ workspace · enter open · esc close",
+        " ↑↓/k/j rows · ←→/K/J workspace · enter open · esc close",
         Style::default().fg(p.overlay0).bg(p.panel_bg),
     );
     Some(OverlayRender {
