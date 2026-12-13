@@ -215,7 +215,7 @@ class UiHotPathArchitectureTests(unittest.TestCase):
             ),
             (
                 re.compile(
-                    r"\b(?:KeybindAction|KeybindDispatch|KeybindMatch|KeybindHelpGroup|"
+                    r"\b(?:UiAction|KeybindAction|KeybindDispatch|KeybindMatch|KeybindHelpGroup|"
                     r"HostGeometry|HostPixels|MouseProtocolMode|MouseProtocolEncoding)\b"
                 ),
                 "keep owner-specific presentation and test types with their consumers",

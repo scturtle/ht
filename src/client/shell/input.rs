@@ -48,24 +48,6 @@ impl ShellState {
         self.handle_input(crate::raw_input::parse_framed_input(data))
     }
 
-    pub(crate) fn handle_pixel_mouse(
-        &mut self,
-        report: crate::raw_input::SgrMouseReport,
-        geometry: crate::client::host_terminal::HostGeometry,
-    ) -> InputOutcome {
-        let Some((column, row)) = geometry.cell(report.x, report.y) else {
-            return InputOutcome::default();
-        };
-        self.host_mouse_pixels = Some(crate::client::host_terminal::HostPixels {
-            x: report.x,
-            y: report.y,
-            geometry,
-        });
-        let outcome = self.handle_input(vec![InputEvent::Mouse(report.at_cell(column, row))]);
-        self.host_mouse_pixels = None;
-        outcome
-    }
-
     fn route_text(
         &mut self,
         text: String,
@@ -87,7 +69,10 @@ impl ShellState {
         }
     }
 
-    pub(crate) fn handle_input(&mut self, events: Vec<InputEvent>) -> InputOutcome {
+    pub(crate) fn handle_input(
+        &mut self,
+        events: impl IntoIterator<Item = InputEvent>,
+    ) -> InputOutcome {
         let mut outcome = InputOutcome::default();
         for event in events {
             let event = match event {
@@ -100,23 +85,26 @@ impl ShellState {
                     self.route_text(text, PaneInput::TextCommit, &mut outcome)
                 }
                 InputEvent::Paste(text) => self.route_text(text, PaneInput::Paste, &mut outcome),
-                InputEvent::Mouse(mouse) => self.handle_mouse(mouse, &mut outcome),
+                InputEvent::Mouse(mouse) => self.handle_mouse(mouse, None, &mut outcome),
+                InputEvent::PixelMouse(mouse, pixels) => {
+                    self.handle_mouse(mouse, Some(pixels), &mut outcome)
+                }
                 InputEvent::OuterFocusGained => {
                     self.outer_focused = Some(true);
                     outcome.repaint |= self.config.redraw_on_focus_gained;
                     if let Some(surface) = self.surface.clone() {
                         outcome.repaint |= self.acknowledge_active_surface_agents(&surface);
                     }
-                    outcome.requests.push(CoreCommand::Focus { focused: true });
+                    outcome.push_core(CoreCommand::Focus { focused: true });
                 }
                 InputEvent::OuterFocusLost => {
                     outcome.repaint |= self.clear_link_hover();
                     self.outer_focused = Some(false);
                     self.release_input_leases(&mut outcome);
-                    outcome.requests.push(CoreCommand::Focus { focused: false });
+                    outcome.push_core(CoreCommand::Focus { focused: false });
                 }
                 InputEvent::HostDefaultColor { kind, color } => {
-                    outcome.requests.push(CoreCommand::HostTheme {
+                    outcome.push_core(CoreCommand::HostTheme {
                         update: crate::protocol::HostThemeUpdate::DefaultColor { kind, color },
                     });
                     if kind == crate::terminal::DefaultColorKind::Background
@@ -130,14 +118,14 @@ impl ShellState {
                     use crate::protocol::HostThemeUpdate::PaletteColors;
                     if let Some(CoreCommand::HostTheme {
                         update: PaletteColors(pending),
-                    }) = outcome.requests.last_mut()
+                    }) = outcome.last_core_mut()
                     {
                         if pending.len() + colors.len() <= 256 {
                             pending.extend(colors);
                             continue;
                         }
                     }
-                    outcome.requests.push(CoreCommand::HostTheme {
+                    outcome.push_core(CoreCommand::HostTheme {
                         update: PaletteColors(colors),
                     });
                 }
@@ -242,8 +230,8 @@ impl ShellState {
         self.copy_pipeline.input.clear();
     }
 
-    fn binding_available(&self, binding: &keybindings::KeybindAction) -> bool {
-        *binding != keybindings::KeybindAction::WorkspacePicker || self.mobile_layout_active()
+    fn binding_available(&self, action: &UiAction) -> bool {
+        *action != UiAction::WorkspacePicker || self.mobile_layout_active()
     }
 
     fn route_key_press(
@@ -264,11 +252,11 @@ impl ShellState {
 
         match self.mode {
             ShellMode::Terminal => {
-                if let Some(binding) =
-                    keybindings::resolve_direct_binding(&self.config.keybinds.keybinds, key)
-                        .filter(|binding| self.binding_available(binding))
+                if let Some(action) = self
+                    .resolve_binding(key, ShellMode::Terminal)
+                    .filter(|action| self.binding_available(action))
                 {
-                    self.record_binding(binding, outcome);
+                    self.handle_action(action, outcome);
                     return None;
                 }
                 if self.config.keybinds.matches_prefix(key) {
@@ -285,11 +273,11 @@ impl ShellState {
                     return self.focused_pane_id();
                 }
                 if key.code != KeyCode::Esc {
-                    if let Some(binding) =
-                        keybindings::resolve_prefix_binding(&self.config.keybinds.keybinds, key)
-                            .filter(|binding| self.binding_available(binding))
+                    if let Some(action) = self
+                        .resolve_binding(key, ShellMode::Prefix)
+                        .filter(|action| self.binding_available(action))
                     {
-                        self.record_binding(binding, outcome);
+                        self.handle_action(action, outcome);
                     }
                 }
                 None
@@ -326,8 +314,6 @@ impl ShellState {
     }
 
     fn route_navigate_key(&mut self, key: &crate::input::TerminalKey, outcome: &mut InputOutcome) {
-        use keybindings::KeybindDispatch;
-
         self.pending_workspace_highlight = None;
         if key.code == KeyCode::Esc || self.config.keybinds.matches_prefix(key) {
             self.cancel_navigate(outcome);
@@ -397,13 +383,8 @@ impl ShellState {
             return;
         }
 
-        let binding = keybindings::resolve_exact_binding(
-            &self.config.keybinds.keybinds,
-            key,
-            KeybindDispatch::Prefix,
-        );
-        if let Some(binding) = binding {
-            self.record_navigate_binding(binding, outcome);
+        if let Some(action) = self.resolve_binding(key, ShellMode::Navigate) {
+            self.handle_navigate_action(action, outcome);
         } else if is_ctrl_bracket_key(key) {
             self.cancel_navigate(outcome);
         }
@@ -415,16 +396,12 @@ impl ShellState {
         outcome.repaint = true;
     }
 
-    fn record_navigate_binding(
-        &mut self,
-        binding: keybindings::KeybindAction,
-        outcome: &mut InputOutcome,
-    ) {
-        if !self.indexed_navigation_target_exists(&binding) {
+    fn handle_navigate_action(&mut self, action: UiAction, outcome: &mut InputOutcome) {
+        if !self.indexed_navigation_target_exists(&action) {
             return;
         }
         self.mode = ShellMode::Terminal;
-        self.record_binding(binding, outcome);
+        self.handle_action(action, outcome);
         if self.mode == ShellMode::Navigate {
             self.mode = self.copy_or_terminal_mode();
         }
@@ -432,11 +409,9 @@ impl ShellState {
         outcome.repaint = true;
     }
 
-    fn indexed_navigation_target_exists(&self, binding: &keybindings::KeybindAction) -> bool {
-        use keybindings::KeybindAction;
-
-        match binding {
-            KeybindAction::SwitchTab(index) => self
+    fn indexed_navigation_target_exists(&self, action: &UiAction) -> bool {
+        match action {
+            UiAction::SwitchTab(index) => self
                 .endpoint
                 .snapshot
                 .as_deref()

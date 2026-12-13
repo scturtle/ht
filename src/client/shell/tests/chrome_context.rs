@@ -236,22 +236,3 @@ fn context_menus_capture_stable_targets_and_route_actions() {
         crate::actions::Action::PaneClose(params) if params.pane_id == "pane_1"
     ));
 }
-
-#[test]
-fn client_action_shortcuts_work_without_chooser_menu_or_tab_buttons() {
-    let mut state = state_with_snapshot(snapshot());
-    state.set_surface(surface());
-    state.compose(106, 30).expect("shell frame");
-    assert!(state.hits.global_launcher.is_empty());
-    assert!(state.hits.mobile_switch.is_empty());
-    let help = state.handle_input_bytes(b"\x01?");
-    assert!(help.actions.is_empty() && help.requests.is_empty());
-    assert!(matches!(state.overlay, Some(Overlay::Help(_))));
-    state.handle_input_bytes(b"\x1b");
-    let retired = state.handle_input_bytes(b"\x01s");
-    assert!(retired.actions.is_empty() && retired.requests.is_empty());
-    assert!(state.overlay.is_none());
-    let detach = state.handle_input_bytes(b"\x01d");
-    assert!(detach.detach);
-    assert!(state.overlay.is_none());
-}

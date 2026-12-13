@@ -8,6 +8,7 @@ use tracing::debug;
 
 use crate::client::events::LoopEvent;
 use crate::input::mouse::Pixels;
+use crate::raw_input::{InputEvent, SgrMouseReport};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::client) struct HostGeometry {
@@ -15,13 +16,6 @@ pub(in crate::client) struct HostGeometry {
     pub(in crate::client) rows: u16,
     pub(in crate::client) width_px: u32,
     pub(in crate::client) height_px: u32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::client) struct HostPixels {
-    pub(in crate::client) x: u32,
-    pub(in crate::client) y: u32,
-    pub(in crate::client) geometry: HostGeometry,
 }
 
 impl HostGeometry {
@@ -49,7 +43,27 @@ impl HostGeometry {
         )
     }
 
-    pub(in crate::client) fn cell(self, x: u32, y: u32) -> Option<(u16, u16)> {
+    /// Use the geometry captured at read time, even if a resize is now queued.
+    pub(in crate::client) fn pixel_mouse(self, report: SgrMouseReport) -> Option<InputEvent> {
+        let (column, row) = self.cell(report.x, report.y)?;
+        Some(InputEvent::PixelMouse(
+            report.at_cell(column, row),
+            self.pixels(report.x, report.y),
+        ))
+    }
+
+    pub(super) fn pixels(self, x: u32, y: u32) -> Pixels {
+        Pixels {
+            x,
+            y,
+            cols: self.cols,
+            rows: self.rows,
+            width_px: self.width_px,
+            height_px: self.height_px,
+        }
+    }
+
+    pub(super) fn cell(self, x: u32, y: u32) -> Option<(u16, u16)> {
         let x = x.checked_sub(1)?;
         let y = y.checked_sub(1)?;
         if x >= self.width_px || y >= self.height_px {
@@ -64,48 +78,46 @@ impl HostGeometry {
     }
 }
 
-impl HostPixels {
-    pub(in crate::client) fn pane_position(
-        self,
-        inner: ratatui::layout::Rect,
-        child_width_px: u32,
-        child_height_px: u32,
-    ) -> Option<Pixels> {
-        let (host_column, host_row) = self.geometry.cell(self.x, self.y)?;
-        let end_column = inner.x.checked_add(inner.width)?;
-        let end_row = inner.y.checked_add(inner.height)?;
-        if host_column < inner.x
-            || host_column >= end_column
-            || host_row < inner.y
-            || host_row >= end_row
-        {
-            return None;
-        }
-        Some(Pixels {
-            cols: inner.width,
-            rows: inner.height,
-            width_px: child_width_px,
-            height_px: child_height_px,
-            x: map_axis_within_cell(
-                self.x,
-                host_column,
-                inner.x,
-                inner.width,
-                self.geometry.cols,
-                self.geometry.width_px,
-                child_width_px,
-            )?,
-            y: map_axis_within_cell(
-                self.y,
-                host_row,
-                inner.y,
-                inner.height,
-                self.geometry.rows,
-                self.geometry.height_px,
-                child_height_px,
-            )?,
-        })
+pub(in crate::client) fn pane_pixels(
+    pixels: Pixels,
+    (host_column, host_row): (u16, u16),
+    inner: ratatui::layout::Rect,
+    child_width_px: u32,
+    child_height_px: u32,
+) -> Option<Pixels> {
+    let end_column = inner.x.checked_add(inner.width)?;
+    let end_row = inner.y.checked_add(inner.height)?;
+    if host_column < inner.x
+        || host_column >= end_column
+        || host_row < inner.y
+        || host_row >= end_row
+    {
+        return None;
     }
+    Some(Pixels {
+        cols: inner.width,
+        rows: inner.height,
+        width_px: child_width_px,
+        height_px: child_height_px,
+        x: map_axis_within_cell(
+            pixels.x,
+            host_column,
+            inner.x,
+            inner.width,
+            pixels.cols,
+            pixels.width_px,
+            child_width_px,
+        )?,
+        y: map_axis_within_cell(
+            pixels.y,
+            host_row,
+            inner.y,
+            inner.height,
+            pixels.rows,
+            pixels.height_px,
+            child_height_px,
+        )?,
+    })
 }
 
 fn map_axis_within_cell(
@@ -303,10 +315,10 @@ pub(in crate::client) fn store_reported_cell_size(
 }
 
 pub(in crate::client) fn reported_cell_size_from_events(
-    events: &[crate::raw_input::InputEvent],
+    events: &[InputEvent],
 ) -> Option<(u32, u32)> {
     events.iter().rev().find_map(|event| match event {
-        crate::raw_input::InputEvent::HostCellSizeReport {
+        InputEvent::HostCellSizeReport {
             width_px,
             height_px,
         } => Some((*width_px, *height_px)),

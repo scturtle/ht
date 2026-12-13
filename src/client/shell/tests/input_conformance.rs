@@ -277,16 +277,17 @@ impl HerdrPath {
     /// Collect the pane input, ignoring side requests such as pane focus.
     /// Returns true when Herdr kept the input for itself.
     fn absorb(outcome: InputOutcome, events: &mut Vec<PaneInput>) -> bool {
-        for request in outcome.requests {
-            if let CoreCommand::PaneInput { events: batch, .. } = request {
-                events.extend(batch);
+        let mut consumed = outcome.detach;
+        for action in outcome.actions {
+            match action {
+                ShellAction::Core(CoreCommand::PaneInput { events: batch, .. }) => {
+                    events.extend(batch)
+                }
+                ShellAction::Core(_) | ShellAction::Endpoint { .. } => {}
+                _ => consumed = true,
             }
         }
-        outcome.detach
-            || outcome
-                .actions
-                .iter()
-                .any(|action| !matches!(action, ShellAction::Endpoint { .. }))
+        consumed
     }
 
     fn reset_client(&mut self) {
@@ -314,7 +315,7 @@ impl HerdrPath {
                     && events.iter().any(|event| {
                         matches!(event, InputEvent::Key(key)
                             if key.kind == KeyEventKind::Press
-                                && keybindings::resolve_direct_binding(&self.state.config.keybinds.keybinds, key).is_some())
+                                && self.state.resolve_binding(key, ShellMode::Terminal).is_some())
                     });
                 self.state.handle_input(events)
             })

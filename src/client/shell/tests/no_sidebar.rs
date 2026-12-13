@@ -56,7 +56,7 @@ fn mobile_workspace_switcher_does_not_depend_on_a_pane_surface() {
         assert!(state.surface.is_none());
         state.compose(44, 30).expect("mobile layout");
         let opened = state.handle_input_bytes(b"\x01w");
-        assert!(opened.actions.is_empty() && opened.requests.is_empty());
+        assert!(opened.actions.is_empty());
         assert_eq!(state.mode, ShellMode::Navigate);
         state
             .compose(44, 30)
@@ -71,7 +71,7 @@ fn mobile_workspace_switcher_does_not_depend_on_a_pane_surface() {
             connected
         );
         let closed = state.handle_input_bytes(b"\x1b");
-        assert!(closed.actions.is_empty() && closed.requests.is_empty());
+        assert!(closed.actions.is_empty());
         assert_eq!(state.mode, ShellMode::Terminal);
     }
 }
@@ -127,7 +127,7 @@ fn mobile_keyboard_switcher_keeps_context_targets_stable() {
     assert!(!state.hits.mobile_switch.is_empty());
     assert!(state.hits.global_launcher.is_empty());
     let opened = state.handle_input_bytes(b"\x01w");
-    assert!(opened.repaint && opened.actions.is_empty() && opened.requests.is_empty());
+    assert!(opened.repaint && opened.actions.is_empty());
     assert_eq!(state.mode, ShellMode::Navigate);
     state.compose(44, 30).expect("switcher");
     let second = state
@@ -140,7 +140,7 @@ fn mobile_keyboard_switcher_keeps_context_targets_stable() {
         })
         .expect("second workspace is visible");
     let context = click(&mut state, second, MouseButton::Right);
-    assert!(context.repaint && context.actions.is_empty() && context.requests.is_empty());
+    assert!(context.repaint && context.actions.is_empty());
     assert!(
         matches!(state.overlay.as_ref(), Some(Overlay::ContextMenu(menu))
         if matches!(&menu.target, ContextMenuTarget::Workspace { workspace_id, .. } if workspace_id == "ws_2"))
@@ -148,7 +148,7 @@ fn mobile_keyboard_switcher_keeps_context_targets_stable() {
     state.handle_input_bytes(b"\x1b");
     state.compose(44, 30).expect("switcher after context close");
     let focused = click(&mut state, second, MouseButton::Left);
-    assert!(focused.requests.is_empty());
+
     assert!(
         matches!(focused.actions.as_slice(), [ShellAction::Endpoint { request, .. }]
         if matches!(&request.action, crate::actions::Action::WorkspaceFocus(target) if target.workspace_id == "ws_2"))

@@ -118,13 +118,19 @@ pub(super) enum ChromeDrag {
 
 #[derive(Debug)]
 pub(crate) enum ShellAction {
+    Core(CoreCommand),
     Endpoint {
         boot_id: String,
         request: Box<crate::actions::ActionRequest>,
     },
     ClipboardWrite(Vec<u8>),
     OpenSafeWebUrl(String),
-    Keybind(keybindings::KeybindAction),
+}
+
+impl ShellAction {
+    pub(in crate::client) fn is_core(&self) -> bool {
+        matches!(self, Self::Core(_))
+    }
 }
 
 #[derive(Default)]
@@ -133,8 +139,25 @@ pub(crate) struct InputOutcome {
     pub repaint: bool,
     pub resize: bool,
     pub refresh_host_colors: bool,
-    pub requests: Vec<CoreCommand>,
     pub actions: Vec<ShellAction>,
+}
+
+impl InputOutcome {
+    // Local and queued actions run before direct Core commands, so they
+    // don't interrupt pane input or palette batches.
+    pub(super) fn last_core_mut(&mut self) -> Option<&mut CoreCommand> {
+        self.actions
+            .iter_mut()
+            .rev()
+            .find_map(|action| match action {
+                ShellAction::Core(command) => Some(command),
+                _ => None,
+            })
+    }
+
+    pub(super) fn push_core(&mut self, command: CoreCommand) {
+        self.actions.push(ShellAction::Core(command));
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -428,7 +451,6 @@ pub(crate) struct ShellState {
     pub(super) copy_mode: Option<CopyModeState>,
     pub(super) copy_pipeline: copy_mode::CopyPipeline,
     pub(super) pane_scroll: pane_scroll::PaneScrollTracker,
-    pub(super) host_mouse_pixels: Option<crate::client::host_terminal::HostPixels>,
     pub(super) input_leases: InputLeases,
     pub(super) next_request_id: u64,
     pub(super) pending_requests: HashMap<String, PendingEndpointRequest>,
@@ -472,7 +494,6 @@ impl ShellState {
             copy_mode: None,
             copy_pipeline: Default::default(),
             pane_scroll: Default::default(),
-            host_mouse_pixels: None,
             input_leases: InputLeases::default(),
             next_request_id: 1,
             pending_requests: HashMap::new(),
@@ -552,7 +573,6 @@ impl ShellState {
             self.mode = ShellMode::Terminal;
         }
         self.copy_pipeline.reset();
-        self.host_mouse_pixels = None;
     }
 
     pub(super) fn apply_snapshot(&mut self, snapshot: Box<Snapshot>) {
@@ -713,6 +733,5 @@ impl ShellState {
     pub(crate) fn invalidate_surface(&mut self) {
         self.surface = None;
         self.hits = ShellHitMap::default();
-        self.host_mouse_pixels = None;
     }
 }

@@ -16,7 +16,7 @@ fn workspaces(count: usize) -> Snapshot {
 fn preview_key(state: &mut ShellState, bytes: &[u8]) {
     let outcome = state.handle_input_bytes(bytes);
     assert!(outcome.actions.is_empty(), "{bytes:?}");
-    assert!(outcome.requests.is_empty(), "{bytes:?}");
+
     assert!(outcome.repaint, "{bytes:?}");
 }
 
@@ -49,34 +49,21 @@ fn empty_workspace_navigation_enter_exits_without_focusing() {
     enter_navigation(&mut state);
     assert!(state.navigate_workspace_id.is_none());
     let enter = state.handle_input_bytes(b"\r");
-    assert!(enter.actions.is_empty() && enter.requests.is_empty() && enter.repaint);
+    assert!(enter.actions.is_empty() && enter.repaint);
     assert_eq!(state.mode, ShellMode::Terminal);
 }
 
 #[test]
-fn workspace_navigation_follows_snapshot_order() {
-    let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
+fn workspace_preview_and_digit_selection_follow_snapshot_order() {
     let mut projected = workspaces(3);
     projected.workspaces.swap(1, 2);
-    state.set_snapshot(Box::new(projected));
+    let mut state = state_with_snapshot(projected);
     state.set_surface(surface());
-    state.compose(100, 28).unwrap();
     enter_navigation(&mut state);
     for id in ["ws_3", "ws_2"] {
         preview_key(&mut state, b"\x1b[B");
         assert_selected(&state, id);
     }
-}
-
-#[test]
-fn picker_digits_follow_snapshot_order() {
-    let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
-    let mut projected = workspaces(3);
-    projected.workspaces.swap(1, 2);
-    state.set_snapshot(Box::new(projected));
-    state.set_surface(surface());
-    state.compose(100, 28).unwrap();
-    enter_navigation(&mut state);
 
     let outcome = state.handle_input_bytes(b"2");
     assert!(matches!(
@@ -439,7 +426,7 @@ fn unmodified_arrows_move_workspace_preview() {
     assert_selected(&state, "ws_2");
 
     let modified = state.handle_input_bytes(b"\x1b[1;2B"); // Shift+Down.
-    assert!(modified.actions.is_empty() && modified.requests.is_empty());
+    assert!(modified.actions.is_empty());
     assert_selected(&state, "ws_2");
 
     preview_key(&mut state, b"\x1b[A");

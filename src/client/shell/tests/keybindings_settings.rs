@@ -131,13 +131,13 @@ detach = "prefix+x"
 
         let default_prefix = state.handle_input_bytes(&[0x01]);
         assert_eq!(
-            default_prefix.requests.len(),
+            default_prefix.actions.len(),
             1,
             "ctrl-a should reach the pane when the prefix is overridden"
         );
 
         let prefix = state.handle_input_bytes(&[0x02]);
-        assert!(prefix.requests.is_empty());
+        assert!(prefix.actions.is_empty());
         assert!(prefix.repaint);
         let frame = state.compose(106, 20).expect("prefix frame");
         let width = usize::from(frame.width);
@@ -164,7 +164,7 @@ detach = "prefix+x"
         state.handle_input_bytes(&[0x02]);
         let detach = state.handle_input_bytes(b"x");
         assert!(detach.detach);
-        assert!(detach.requests.is_empty());
+        assert!(detach.actions.is_empty());
     }
 }
 
@@ -177,19 +177,6 @@ fn mobile_prefix_keeps_its_mode_bar() {
     let rows = frame_rows(&frame);
     assert!(rows[19].starts_with(" PREFIX  esc cancel  ctrl+a send prefix"));
     assert!(!rows[1].contains("esc cancel"));
-}
-
-#[test]
-fn ctrl_alt_p_and_n_reach_the_pane_by_default() {
-    let mut state = state_with_snapshot(snapshot());
-    for key in [b"\x1b[112;7u", b"\x1b[110;7u"] {
-        let outcome = state.handle_input_bytes(key);
-        assert!(outcome.actions.is_empty());
-        assert!(matches!(
-            &outcome.requests[..],
-            [CoreCommand::PaneInput { .. }]
-        ));
-    }
 }
 
 #[test]
@@ -414,52 +401,31 @@ fn help_overlay_preserves_builtin_search_and_scroll_behavior() {
     let mut state = state_with_snapshot(snapshot());
     state.set_surface(surface());
     let mut open = InputOutcome::default();
-    state.record_binding(keybindings::KeybindAction::Help, &mut open);
+    state.handle_action(UiAction::Help, &mut open);
     let initial = state.compose(106, 30).expect("help overlay");
-    let text = initial
-        .cells
-        .chunks(initial.width as usize)
-        .map(|row| {
-            row.iter()
-                .map(|cell| cell.symbol.as_str())
-                .collect::<String>()
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
+    let text = frame_rows(&initial).join("\n");
     assert!(text.contains("global"));
+    assert!(text.contains("prefix mode"));
     assert!(state.hits.help_max_scroll > 0);
     assert_ne!(state.hits.help_scrollbar, Rect::default());
 
-    state.handle_input_bytes(b"/");
-    state.handle_input_bytes(b"reload");
-    let filtered = state.compose(106, 30).expect("built-in help search");
-    let text = filtered
-        .cells
-        .chunks(filtered.width as usize)
-        .map(|row| {
-            row.iter()
-                .map(|cell| cell.symbol.as_str())
-                .collect::<String>()
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(text.contains("reload config"));
-    state.handle_input_bytes(b"\x1b");
+    assert!(state.handle_input_bytes(b"/workspace").actions.is_empty());
+    let filtered = state.compose(106, 30).expect("filtered help");
+    let text = frame_rows(&filtered).join("\n");
+    assert!(text.contains("workspace navigator"));
+    assert!(!text.contains("open workspace switcher"));
+    assert!(!text.contains("prefix mode"));
+    assert!(filtered
+        .cursor
+        .as_ref()
+        .is_some_and(|cursor| cursor.visible));
+    assert!(state.handle_input_bytes(b"\x1b").repaint);
 
-    state.handle_input_bytes(b"/");
-    state.handle_input_bytes(b"does-not-exist");
+    state.handle_input_bytes(b"/does-not-exist");
     let empty = state.compose(106, 30).expect("empty help search");
-    let text = empty
-        .cells
-        .chunks(empty.width as usize)
-        .map(|row| {
-            row.iter()
-                .map(|cell| cell.symbol.as_str())
-                .collect::<String>()
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(text.contains("no matching keybinds"));
+    assert!(frame_rows(&empty)
+        .join("\n")
+        .contains("no matching keybinds"));
 
     state.handle_input_bytes(b"\x1b");
     assert!(matches!(

@@ -1,4 +1,3 @@
-use super::super::keybindings::KeybindAction;
 use super::*;
 use crate::input::TerminalKey;
 
@@ -24,7 +23,7 @@ fn shell(field: usize) -> ShellState {
             }))
         }
         4 => {
-            state.record_binding(KeybindAction::CopyMode, &mut InputOutcome::default());
+            state.handle_action(UiAction::CopyMode, &mut InputOutcome::default());
             state.handle_input_bytes(b"/");
         }
         _ => unreachable!(),
@@ -61,7 +60,7 @@ fn all_five_fields_route_shared_text_editing() {
         press(&mut state, KeyCode::Left, KeyModifiers::NONE);
         let result = press(&mut state, KeyCode::Char('X'), KeyModifiers::NONE);
         assert!(result.repaint, "field {field}");
-        assert!(result.requests.is_empty() && result.actions.is_empty());
+        assert!(result.actions.is_empty());
         assert_eq!(editor(&mut state).as_str(), "aXb");
     }
 }
@@ -81,7 +80,7 @@ fn text_delivery_paths_insert_at_the_cursor() {
             _ => state.handle_input(vec![InputEvent::Paste("X".into())]),
         };
         assert!(result.repaint, "delivery {delivery}");
-        assert!(result.requests.is_empty() && result.actions.is_empty());
+        assert!(result.actions.is_empty());
         assert_eq!(editor(&mut state).as_str(), "aXb");
     }
 }
@@ -183,7 +182,7 @@ fn copy_search_owns_prefix_but_parked_prompt_does_not_steal_input() {
     state.mode = ShellMode::Terminal;
     let input = state.handle_input(vec![InputEvent::Text("terminal".into())]);
     assert!(
-        matches!(&input.requests[..], [CoreCommand::PaneInput { events, .. }] if matches!(&events[..], [PaneInput::TextCommit(text)] if text == "terminal"))
+        matches!(&input.actions[..], [ShellAction::Core(CoreCommand::PaneInput { events, .. })] if matches!(&events[..], [PaneInput::TextCommit(text)] if text == "terminal"))
     );
     assert_eq!(editor(&mut state).as_str(), "Xab");
     state.mode = ShellMode::Copy;
@@ -221,7 +220,7 @@ fn plain_and_ime_text_fill_every_field_on_a_report_all_host() {
         state.set_host_reports_key_releases(true);
         *editor(&mut state) = TextEditor::default();
         let result = state.handle_input_bytes("x\u{4f60}\u{597d}".as_bytes());
-        assert!(result.requests.is_empty(), "field {field}");
+        assert!(result.actions.is_empty(), "field {field}");
         assert_eq!(
             editor(&mut state).as_str(),
             "x\u{4f60}\u{597d}",

@@ -376,7 +376,7 @@ impl ShellState {
                 && mouse.kind == MouseEventKind::Down(MouseButton::Left)
                 && super::contains(self.hits.mobile_switch, point)
             {
-                self.record_binding(keybindings::KeybindAction::WorkspacePicker, outcome);
+                self.handle_action(UiAction::WorkspacePicker, outcome);
                 return true;
             }
             return false;
@@ -428,7 +428,7 @@ impl ShellState {
         let method = match target {
             Some(MobileTarget::NewWorkspace) => {
                 self.mobile_switcher_suspended = true;
-                self.record_binding(keybindings::KeybindAction::NewWorkspace, outcome);
+                self.handle_action(UiAction::NewWorkspace, outcome);
                 None
             }
             Some(MobileTarget::Workspace { workspace_id }) => {
@@ -441,7 +441,7 @@ impl ShellState {
             )),
             Some(MobileTarget::NewTab) => {
                 self.mobile_switcher_suspended = true;
-                self.record_binding(keybindings::KeybindAction::NewTab, outcome);
+                self.handle_action(UiAction::NewTab, outcome);
                 None
             }
             None => None,

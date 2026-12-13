@@ -8,8 +8,8 @@ mod geometry {
     };
 
     use super::super::geometry::{
-        cell_size_fallback, current_terminal_geometry_with, pack_cell_size, resize_poll_loop_with,
-        HostGeometry, HostPixels,
+        current_terminal_geometry_with, pack_cell_size, pane_pixels, resize_poll_loop_with,
+        HostGeometry,
     };
     use crate::client::events::LoopEvent;
 
@@ -157,33 +157,19 @@ mod geometry {
     }
 
     #[test]
-    fn missing_pixel_geometry_uses_reported_or_default_cell_size() {
-        for (reported, expected) in [(pack_cell_size(13, 27), (13, 27)), (0, (8, 16))] {
-            let geometry = current_terminal_geometry_with(reported, None, None, || Ok((80, 24)))
+    fn missing_pixel_geometry_uses_reported_then_previous_then_default_cell_size() {
+        let previous = Some((9, 18));
+        for (reported, last, (width, height)) in [
+            (pack_cell_size(13, 27), previous, (13, 27)),
+            (0, previous, (9, 18)),
+            (0, None, (8, 16)),
+            (pack_cell_size(10, 0), None, (8, 16)),
+            (pack_cell_size(0, 21), None, (8, 16)),
+        ] {
+            let geometry = current_terminal_geometry_with(reported, last, None, || Ok((80, 24)))
                 .expect("a valid grid must retain fallback pixel geometry");
-
-            assert_eq!(geometry, (80, 24, expected.0, expected.1, false));
+            assert_eq!(geometry, (80, 24, width, height, false));
         }
-    }
-
-    #[test]
-    fn missing_pixel_geometry_keeps_a_valid_terminal_grid() {
-        let geometry = current_terminal_geometry_with(0, Some((9, 18)), None, || Ok((80, 24)))
-            .expect("grid geometry remains valid without pixel dimensions");
-
-        assert_eq!(geometry, (80, 24, 9, 18, false));
-    }
-
-    #[test]
-    fn cell_size_fallback_prefers_reported_then_previous_size() {
-        assert_eq!(cell_size_fallback(0, None), (8, 16));
-        assert_eq!(cell_size_fallback(0, Some((11, 22))), (11, 22));
-        assert_eq!(
-            cell_size_fallback(pack_cell_size(10, 21), Some((11, 22))),
-            (10, 21)
-        );
-        assert_eq!(cell_size_fallback(pack_cell_size(10, 0), None), (8, 16));
-        assert_eq!(cell_size_fallback(pack_cell_size(0, 21), None), (8, 16));
     }
 
     #[test]
@@ -192,42 +178,33 @@ mod geometry {
         assert_eq!(geometry.cell(220, 1), Some((21, 0)));
         assert_eq!(geometry.cell(221, 61), Some((22, 3)));
         let right_pane = ratatui::layout::Rect::new(22, 3, 105, 20);
+        let project = |x, y, rect, width, height| {
+            pane_pixels(
+                geometry.pixels(x, y),
+                geometry.cell(x, y)?,
+                rect,
+                width,
+                height,
+            )
+        };
         assert_eq!(
-            HostPixels {
-                x: 221,
-                y: 61,
-                geometry,
-            }
-            .pane_position(right_pane, 1_050, 400)
-            .map(|p| (p.x, p.y)),
+            project(221, 61, right_pane, 1_050, 400).map(|p| (p.x, p.y)),
             Some((1, 1))
         );
         assert_eq!(geometry.cell(1_270, 620), Some((126, 30)));
         assert_eq!(
-            HostPixels {
-                x: 1_270,
-                y: 460,
-                geometry,
-            }
-            .pane_position(right_pane, 1_050, 400)
-            .map(|p| (p.x, p.y)),
+            project(1_270, 460, right_pane, 1_050, 400).map(|p| (p.x, p.y)),
             Some((1_050, 400))
         );
 
         let full_grid = ratatui::layout::Rect::new(0, 0, 127, 31);
         for x in 1_271..=1_276 {
             assert_eq!(geometry.cell(x, 1), Some((126, 0)));
-            assert_eq!(
-                HostPixels { x, y: 1, geometry }.pane_position(full_grid, 1_270, 620),
-                None
-            );
+            assert_eq!(project(x, 1, full_grid, 1_270, 620), None);
         }
         for y in 621..=626 {
             assert_eq!(geometry.cell(1, y), Some((0, 30)));
-            assert_eq!(
-                HostPixels { x: 1, y, geometry }.pane_position(full_grid, 1_270, 620),
-                None
-            );
+            assert_eq!(project(1, y, full_grid, 1_270, 620), None);
         }
         assert_eq!(geometry.cell(1_277, 1), None);
         assert_eq!(geometry.cell(1, 627), None);

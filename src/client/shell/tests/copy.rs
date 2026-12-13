@@ -95,9 +95,9 @@ fn client_selection_uses_host_background_and_repaints_when_it_changes() {
             color: RgbColor { r, g, b },
         }]);
         assert!(outcome
-            .requests
+            .actions
             .iter()
-            .any(|request| matches!(request, CoreCommand::HostTheme { .. })));
+            .any(|action| matches!(action, ShellAction::Core(CoreCommand::HostTheme { .. }))));
         let frame = state.compose(106, 20).expect("host-colored selection");
         let cell = &frame.cells[cell_index];
         assert_eq!(
@@ -288,7 +288,7 @@ fn keyboard_copy_mode_owns_cursor_selection_copy_and_scroll_to_bottom() {
     state.compose(106, 20).expect("composed frame");
 
     let mut enter = InputOutcome::default();
-    state.record_binding(keybindings::KeybindAction::CopyMode, &mut enter);
+    state.handle_action(UiAction::CopyMode, &mut enter);
     assert_eq!(state.mode, ShellMode::Copy);
     assert_eq!(
         state.copy_mode.as_ref().map(|mode| mode.cursor.row),
@@ -498,8 +498,8 @@ fn host_focus_cleanup_preserves_copy_viewport_while_output_continues() {
 
     let blur = state.handle_input_bytes(b"\x1b[O");
     let mut releases = 0;
-    for request in &blur.requests {
-        if let CoreCommand::PaneInput { pane_id, events } = request {
+    for action in &blur.actions {
+        if let ShellAction::Core(CoreCommand::PaneInput { pane_id, events }) = action {
             assert_eq!(pane_id, "pane_1");
             assert!(matches!(
                 events.as_slice(),
@@ -541,9 +541,9 @@ fn host_focus_cleanup_preserves_copy_viewport_while_output_continues() {
     // A second blur has no release left to forward.
     let blur = state.handle_input_bytes(b"\x1b[O");
     assert!(!blur
-        .requests
+        .actions
         .iter()
-        .any(|request| matches!(request, CoreCommand::PaneInput { .. })));
+        .any(|action| matches!(action, ShellAction::Core(CoreCommand::PaneInput { .. }))));
 }
 
 #[test]
@@ -852,7 +852,7 @@ fn keyboard_copy_mode_content_motion_is_endpoint_backed_and_stale_safe() {
     state.set_surface(surface);
     state.compose(106, 20).expect("composed frame");
     let mut enter = InputOutcome::default();
-    state.record_binding(keybindings::KeybindAction::CopyMode, &mut enter);
+    state.handle_action(UiAction::CopyMode, &mut enter);
     let origin = state.copy_mode.as_ref().expect("copy mode").cursor;
 
     let motion = state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
@@ -901,7 +901,7 @@ fn copy_search_owns_prompt_repeat_highlights_selection_and_restore() {
     state.set_surface(surface);
     state.compose(106, 20).expect("composed frame");
     let mut enter = InputOutcome::default();
-    state.record_binding(keybindings::KeybindAction::CopyMode, &mut enter);
+    state.handle_action(UiAction::CopyMode, &mut enter);
     let origin = state.copy_mode.as_ref().expect("copy mode").cursor;
 
     state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
@@ -1474,7 +1474,7 @@ fn navigator_horizontal_arrows_and_shift_jk_jump_workspace_sections() {
         let outcome = state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
             code, modifiers,
         ))]);
-        assert!(outcome.actions.is_empty() && outcome.requests.is_empty());
+        assert!(outcome.actions.is_empty());
     };
     let selected = |state: &ShellState| {
         let Some(Overlay::Navigator(navigator)) = &state.overlay else {
@@ -1741,7 +1741,7 @@ fn navigator_owns_mouse_selection_and_stable_target_focus() {
     let mut state = state_with_snapshot(snapshot());
     state.set_surface(surface());
     let mut open = InputOutcome::default();
-    state.record_binding(keybindings::KeybindAction::OpenNavigator, &mut open);
+    state.handle_action(UiAction::OpenNavigator, &mut open);
     let navigator = state.compose(106, 30).expect("navigator overlay");
     let navigator_text = navigator
         .cells
@@ -1806,7 +1806,7 @@ fn copy_mode_survives_mouse_motion_and_parks_across_focus_changes() {
     state.set_surface(initial_surface);
     state.compose(106, 20).expect("composed frame");
     let mut enter = InputOutcome::default();
-    state.record_binding(keybindings::KeybindAction::CopyMode, &mut enter);
+    state.handle_action(UiAction::CopyMode, &mut enter);
 
     state.handle_input(vec![InputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Moved,
@@ -1914,7 +1914,7 @@ fn rapid_copy_motions_are_chained_from_the_previous_result() {
     state.set_surface(surface);
     state.compose(106, 20).expect("composed frame");
     let mut enter = InputOutcome::default();
-    state.record_binding(keybindings::KeybindAction::CopyMode, &mut enter);
+    state.handle_action(UiAction::CopyMode, &mut enter);
     let origin = state.copy_mode.as_ref().expect("copy mode").cursor;
 
     let first = state.handle_input_bytes(b"w");
@@ -1961,7 +1961,7 @@ fn queued_copy_keys_preserve_prefix_order() {
     state.set_surface(surface);
     state.compose(106, 20).expect("composed frame");
     let mut enter = InputOutcome::default();
-    state.record_binding(keybindings::KeybindAction::CopyMode, &mut enter);
+    state.handle_action(UiAction::CopyMode, &mut enter);
     let origin = state.copy_mode.as_ref().expect("copy mode").cursor;
     let motion = state.handle_input_bytes(b"w");
     state.handle_input_bytes(b"l");
@@ -2037,7 +2037,7 @@ fn copy_waits_for_endpoint_motion_before_copying_selection() {
     state.set_surface(surface);
     state.compose(106, 20).expect("composed frame");
     let mut enter = InputOutcome::default();
-    state.record_binding(keybindings::KeybindAction::CopyMode, &mut enter);
+    state.handle_action(UiAction::CopyMode, &mut enter);
     state.handle_input_bytes(b"v");
     let origin = state.copy_mode.as_ref().expect("copy mode").cursor;
     let motion = state.handle_input_bytes(b"w");
@@ -2084,7 +2084,7 @@ fn new_content_revision_invalidates_copy_search_coordinates() {
     state.set_surface(surface.clone());
     state.compose(106, 20).expect("composed frame");
     let mut enter = InputOutcome::default();
-    state.record_binding(keybindings::KeybindAction::CopyMode, &mut enter);
+    state.handle_action(UiAction::CopyMode, &mut enter);
     let copy_mode = state.copy_mode.as_mut().expect("copy mode");
     copy_mode.search_query = "needle".into();
     copy_mode
@@ -2150,7 +2150,7 @@ fn copy_mode_repeat_during_projection_gap_stays_active() {
         state.set_surface(surface);
         state.compose(106, 20).expect("composed frame");
         let mut enter = InputOutcome::default();
-        state.record_binding(keybindings::KeybindAction::CopyMode, &mut enter);
+        state.handle_action(UiAction::CopyMode, &mut enter);
         if selection_before_gap == Some(true) {
             state.handle_input_bytes(b"V");
         }

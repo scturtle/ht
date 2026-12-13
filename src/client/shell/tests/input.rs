@@ -23,10 +23,10 @@ accent = "#123456"
     assert!(background.repaint);
     assert_eq!(state.host_background, Some(color));
     assert!(matches!(
-        background.requests.as_slice(),
-        [CoreCommand::HostTheme {
+        background.actions.as_slice(),
+        [ShellAction::Core(CoreCommand::HostTheme {
             update: crate::protocol::HostThemeUpdate::DefaultColor { .. }
-        }]
+        })]
     ));
     let repeated = state.handle_input(vec![InputEvent::HostDefaultColor {
         kind: crate::terminal::DefaultColorKind::Background,
@@ -48,13 +48,13 @@ fn full_host_palette_response_is_sent_as_one_theme_update() {
 
     let outcome = state.handle_input_bytes(responses.as_bytes());
 
-    let [CoreCommand::HostTheme {
+    let [ShellAction::Core(CoreCommand::HostTheme {
         update: crate::protocol::HostThemeUpdate::PaletteColors(colors),
-    }] = outcome.requests.as_slice()
+    })] = outcome.actions.as_slice()
     else {
         panic!(
-            "expected one batched palette update, got {} requests",
-            outcome.requests.len()
+            "expected one batched palette update, got {} actions",
+            outcome.actions.len()
         );
     };
     assert_eq!(colors.len(), 256);
@@ -162,10 +162,10 @@ fn pane_key_events(
     crate::protocol::ClientKeyKind,
 )> {
     outcome
-        .requests
+        .actions
         .iter()
-        .filter_map(|request| match request {
-            CoreCommand::PaneInput { events, .. } => Some(events),
+        .filter_map(|action| match action {
+            ShellAction::Core(CoreCommand::PaneInput { events, .. }) => Some(events),
             _ => None,
         })
         .flatten()
@@ -339,7 +339,7 @@ fn highlighted_search_match_copies_after_in_flight_repeat() {
     state.set_surface(surface);
     state.compose(106, 20).expect("composed frame");
     let mut enter = InputOutcome::default();
-    state.record_binding(keybindings::KeybindAction::CopyMode, &mut enter);
+    state.handle_action(UiAction::CopyMode, &mut enter);
     let matches = vec![
         crate::actions::PaneTextRange {
             start: crate::actions::PaneTextPoint { row: 5, col: 2 },
@@ -428,13 +428,15 @@ fn pixel_host_reports_use_cells_without_target_pixel_mode_and_release_outside() 
     let x = u32::from(pane.inner_rect.x) * 10 + 21;
     let y = u32::from(pane.inner_rect.y) * 20 + 21;
 
-    let down = state.handle_pixel_mouse(
-        crate::raw_input::parse_sgr_mouse_report(format!("\x1b[<0;{x};{y}M").as_bytes()).unwrap(),
-        geometry,
-    );
+    let down = state.handle_input([geometry
+        .pixel_mouse(
+            crate::raw_input::parse_sgr_mouse_report(format!("\x1b[<0;{x};{y}M").as_bytes())
+                .unwrap(),
+        )
+        .unwrap()]);
     assert!(matches!(
-        &down.requests[..],
-        [CoreCommand::PaneInput { events, .. }]
+        &down.actions[..],
+        [ShellAction::Core(CoreCommand::PaneInput { events, .. }), ShellAction::Endpoint { .. }]
             if matches!(
                 &events[..],
                 [PaneInput::Mouse {
@@ -445,13 +447,12 @@ fn pixel_host_reports_use_cells_without_target_pixel_mode_and_release_outside() 
     ));
 
     state.hits.panes.clear();
-    let release = state.handle_pixel_mouse(
-        crate::raw_input::parse_sgr_mouse_report(b"\x1b[<0;1;1m").unwrap(),
-        geometry,
-    );
+    let release = state.handle_input([geometry
+        .pixel_mouse(crate::raw_input::parse_sgr_mouse_report(b"\x1b[<0;1;1m").unwrap())
+        .unwrap()]);
     assert!(matches!(
-        &release.requests[..],
-        [CoreCommand::PaneInput { pane_id, events }]
+        &release.actions[..],
+        [ShellAction::Core(CoreCommand::PaneInput { pane_id, events })]
             if pane_id == "pane_1"
                 && matches!(
                     &events[..],
@@ -474,8 +475,8 @@ fn shell_targets_unconsumed_input_and_keeps_prefix_local() {
     state.set_snapshot(Box::new(snapshot()));
 
     let text = state.handle_input_bytes(b"hello");
-    assert_eq!(text.requests.len(), 1);
-    let CoreCommand::PaneInput { pane_id, events } = &text.requests[0] else {
+    assert_eq!(text.actions.len(), 1);
+    let ShellAction::Core(CoreCommand::PaneInput { pane_id, events }) = &text.actions[0] else {
         panic!("expected targeted pane input");
     };
     assert_eq!(pane_id, "pane_1");
@@ -490,8 +491,8 @@ fn shell_targets_unconsumed_input_and_keeps_prefix_local() {
     ));
 
     let interrupt = state.handle_input_bytes(b"\x1b[99;5u");
-    assert_eq!(interrupt.requests.len(), 1);
-    let CoreCommand::PaneInput { events, .. } = &interrupt.requests[0] else {
+    assert_eq!(interrupt.actions.len(), 1);
+    let ShellAction::Core(CoreCommand::PaneInput { events, .. }) = &interrupt.actions[0] else {
         panic!("expected semantic interrupt");
     };
     assert!(matches!(
@@ -505,7 +506,7 @@ fn shell_targets_unconsumed_input_and_keeps_prefix_local() {
     ));
 
     let alt = state.handle_input_bytes(b"\x1b[120;3u");
-    let CoreCommand::PaneInput { events, .. } = &alt.requests[0] else {
+    let ShellAction::Core(CoreCommand::PaneInput { events, .. }) = &alt.actions[0] else {
         panic!("expected semantic alt key");
     };
     assert!(matches!(
@@ -519,7 +520,7 @@ fn shell_targets_unconsumed_input_and_keeps_prefix_local() {
     assert!(!state.handle_input_bytes(&[0x01]).detach);
     let detach = state.handle_input_bytes(b"d");
     assert!(detach.detach);
-    assert!(detach.requests.is_empty());
+    assert!(detach.actions.is_empty());
 }
 
 #[test]
@@ -528,17 +529,17 @@ fn pane_key_release_keeps_the_press_target() {
 
     let press = state.handle_input_bytes(b"\x1b[99;5u");
     let release = state.handle_input_bytes(b"\x1b[99;5:3u");
-    let CoreCommand::PaneInput {
+    let ShellAction::Core(CoreCommand::PaneInput {
         pane_id: press_target,
         ..
-    } = &press.requests[0]
+    }) = &press.actions[0]
     else {
         panic!("expected targeted press");
     };
-    let CoreCommand::PaneInput {
+    let ShellAction::Core(CoreCommand::PaneInput {
         pane_id: release_target,
         events,
-    } = &release.requests[0]
+    }) = &release.actions[0]
     else {
         panic!("expected targeted release");
     };
@@ -553,59 +554,12 @@ fn pane_key_release_keeps_the_press_target() {
 }
 
 #[test]
-fn help_overlay_uses_live_keymap_and_owns_filter_state() {
-    let mut state = state_with_snapshot(snapshot());
-    state.set_surface(surface());
-    let mut open = InputOutcome::default();
-    state.record_binding(keybindings::KeybindAction::Help, &mut open);
-    let initial = state.compose(106, 30).expect("help overlay");
-    let text = initial
-        .cells
-        .chunks(initial.width as usize)
-        .map(|row| {
-            row.iter()
-                .map(|cell| cell.symbol.as_str())
-                .collect::<String>()
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(text.contains("keybinds"));
-    assert!(text.contains("prefix mode"));
-
-    assert!(state.handle_input_bytes(b"/").actions.is_empty());
-    assert!(state.handle_input_bytes(b"workspace").actions.is_empty());
-    let filtered = state.compose(106, 30).expect("filtered help");
-    let text = filtered
-        .cells
-        .chunks(filtered.width as usize)
-        .map(|row| {
-            row.iter()
-                .map(|cell| cell.symbol.as_str())
-                .collect::<String>()
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(text.contains("workspace navigator"));
-    assert!(!text.contains("open workspace switcher"));
-    assert!(!text.contains("prefix mode"));
-    assert!(filtered
-        .cursor
-        .as_ref()
-        .is_some_and(|cursor| cursor.visible));
-
-    assert!(state.handle_input_bytes(b"\x1b").repaint);
-    assert!(matches!(state.overlay, Some(Overlay::Help(_))));
-    assert!(state.handle_input_bytes(b"\x1b").repaint);
-    assert!(state.overlay.is_none());
-}
-
-#[test]
 fn rename_pane_empty_value_is_preserved_as_a_clear_request() {
     let mut snapshot = snapshot();
     snapshot.panes[0].label = Some("build".into());
     let mut state = state_with_snapshot(snapshot);
     let mut open = InputOutcome::default();
-    state.record_binding(keybindings::KeybindAction::RenamePane, &mut open);
+    state.handle_action(UiAction::RenamePane, &mut open);
     assert!(state.handle_input_bytes(&[0x15]).actions.is_empty());
     let save = state.handle_input_bytes(b"\r");
     let [ShellAction::Endpoint { request, .. }] = &save.actions[..] else {
@@ -717,10 +671,10 @@ fn every_configured_prefix_enters_prefix_mode() {
 
 fn pane_text_commits(outcome: &InputOutcome) -> Vec<String> {
     outcome
-        .requests
+        .actions
         .iter()
-        .filter_map(|request| match request {
-            CoreCommand::PaneInput { events, .. } => Some(events),
+        .filter_map(|action| match action {
+            ShellAction::Core(CoreCommand::PaneInput { events, .. }) => Some(events),
             _ => None,
         })
         .flatten()

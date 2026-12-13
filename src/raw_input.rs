@@ -49,6 +49,8 @@ pub enum InputEvent {
     Text(String),
     Paste(String),
     Mouse(MouseEvent),
+    /// Hit-test in cells, retaining the original pixels for panes using SGR 1016.
+    PixelMouse(MouseEvent, crate::input::mouse::Pixels),
     OuterFocusGained,
     OuterFocusLost,
     HostDefaultColor {

@@ -1,5 +1,31 @@
 use super::*;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum UiAction {
+    NewWorkspace,
+    RenameWorkspace,
+    CloseWorkspace,
+    SwitchTab(usize),
+    WorkspacePicker,
+    NewTab,
+    RenameTab,
+    PreviousTab,
+    NextTab,
+    PreviousPaneInBar,
+    NextPaneInBar,
+    MoveTabPrevious,
+    MoveTabNext,
+    RenamePane,
+    ClosePane,
+    EditScrollback,
+    CopyMode,
+    LastPane,
+    Help,
+    ReloadConfig,
+    Detach,
+    OpenNavigator,
+}
+
 // The snapshot lists IDs in UI order. One step wraps at either end.
 fn adjacent<'a>(
     mut ids: impl DoubleEndedIterator<Item = &'a String> + Clone,
@@ -21,12 +47,8 @@ fn adjacent<'a>(
 }
 
 impl ShellState {
-    pub(super) fn record_binding(
-        &mut self,
-        action: keybindings::KeybindAction,
-        outcome: &mut InputOutcome,
-    ) {
-        use keybindings::KeybindAction::*;
+    pub(super) fn handle_action(&mut self, action: UiAction, outcome: &mut InputOutcome) {
+        use UiAction::*;
         match action {
             Detach => {
                 outcome.detach = true;
@@ -95,8 +117,6 @@ impl ShellState {
             _ => {
                 if let Some(method) = self.endpoint_method_for_action(action) {
                     self.push_endpoint_method(method, outcome);
-                } else {
-                    outcome.actions.push(ShellAction::Keybind(action));
                 }
                 return;
             }
@@ -443,13 +463,12 @@ impl ShellState {
 
     pub(super) fn endpoint_method_for_action(
         &mut self,
-        action: keybindings::KeybindAction,
+        action: UiAction,
     ) -> Option<crate::actions::Action> {
         use crate::actions::{Action, PaneTarget, TabCreateParams, TabMoveParams, TabTarget};
-        use keybindings::KeybindAction;
 
         let snapshot = self.endpoint.snapshot.as_deref()?;
-        if action == KeybindAction::NewTab {
+        if action == UiAction::NewTab {
             return Some(Action::TabCreate(TabCreateParams {
                 workspace_id: snapshot.focused_workspace_id.clone(),
                 cwd: None,
@@ -471,31 +490,29 @@ impl ShellState {
             .map(|p| &p.pane_id);
         let focused_tab = snapshot.focused_tab_id.as_deref();
         match action {
-            KeybindAction::SwitchTab(index) => Some(Action::TabFocus(TabTarget {
+            UiAction::SwitchTab(index) => Some(Action::TabFocus(TabTarget {
                 tab_id: tabs.nth(index)?.clone(),
             })),
-            KeybindAction::PreviousTab | KeybindAction::NextTab => {
-                Some(Action::TabFocus(TabTarget {
-                    tab_id: adjacent(tabs, focused_tab?, action == KeybindAction::PreviousTab)?,
-                }))
-            }
-            KeybindAction::PreviousPaneInBar | KeybindAction::NextPaneInBar => {
+            UiAction::PreviousTab | UiAction::NextTab => Some(Action::TabFocus(TabTarget {
+                tab_id: adjacent(tabs, focused_tab?, action == UiAction::PreviousTab)?,
+            })),
+            UiAction::PreviousPaneInBar | UiAction::NextPaneInBar => {
                 Some(Action::PaneFocus(PaneTarget {
                     pane_id: adjacent(
                         panes,
                         snapshot.focused_pane_id.as_deref()?,
-                        action == KeybindAction::PreviousPaneInBar,
+                        action == UiAction::PreviousPaneInBar,
                     )?,
                 }))
             }
-            KeybindAction::MoveTabPrevious | KeybindAction::MoveTabNext => {
+            UiAction::MoveTabPrevious | UiAction::MoveTabNext => {
                 let len = tabs.clone().count();
                 if len <= 1 {
                     return None;
                 }
                 let focused_tab = focused_tab?;
                 let source = tabs.position(|id| id == focused_tab)?;
-                let insert_index = if action == KeybindAction::MoveTabNext {
+                let insert_index = if action == UiAction::MoveTabNext {
                     if source + 1 >= len {
                         0
                     } else {
@@ -511,10 +528,10 @@ impl ShellState {
                     insert_index,
                 }))
             }
-            KeybindAction::EditScrollback => Some(Action::PaneEditScrollback(PaneTarget {
+            UiAction::EditScrollback => Some(Action::PaneEditScrollback(PaneTarget {
                 pane_id: snapshot.focused_pane_id.clone()?,
             })),
-            KeybindAction::LastPane => snapshot
+            UiAction::LastPane => snapshot
                 .focused_pane_id
                 .as_ref()
                 .map(|_| Action::PaneFocusPrevious(())),

@@ -69,8 +69,8 @@ fn local_reload_keeps_key_diagnostics_and_ignores_retired_commands() {
     std::fs::write(&path, content).unwrap();
     let previous = std::env::var_os(crate::config::CONFIG_PATH_ENV_VAR);
     std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &path);
-    // Exercise the actual shell reload method, not just the config parser.
-    state.reload_client_config();
+    let mut outcome = InputOutcome::default();
+    state.handle_action(UiAction::ReloadConfig, &mut outcome);
     match previous {
         Some(value) => std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, value),
         None => std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR),
@@ -78,6 +78,8 @@ fn local_reload_keeps_key_diagnostics_and_ignores_retired_commands() {
     let unchanged = std::fs::read_to_string(&path).unwrap();
     std::fs::remove_file(path).unwrap();
 
+    assert!(outcome.refresh_host_colors);
+    assert!(outcome.actions.is_empty());
     assert_eq!(unchanged, content);
     assert_eq!(
         state.config.keybinds.prefix,
@@ -94,10 +96,11 @@ fn local_reload_keeps_key_diagnostics_and_ignores_retired_commands() {
         state.config_diagnostic.is_some(),
         "local key diagnostics must stay visible"
     );
-    assert!(keybindings::resolve_direct_binding(
-        &state.config.keybinds.keybinds,
-        &crate::input::TerminalKey::new(KeyCode::F(8), KeyModifiers::empty()),
-    )
-    .is_none());
+    assert!(state
+        .resolve_binding(
+            &crate::input::TerminalKey::new(KeyCode::F(8), KeyModifiers::empty()),
+            ShellMode::Terminal,
+        )
+        .is_none());
     assert!(state.visible_notice.is_none());
 }

@@ -27,7 +27,6 @@ fn release(state: &mut ShellState, rect: Rect, row: u16) -> InputOutcome {
 /// Every local scrollbar event stays inside the client: no pane input and no
 /// Core request may leave the shell.
 fn assert_input_local(outcome: &InputOutcome) {
-    assert!(outcome.requests.is_empty(), "local scroll reached a pane");
     assert!(outcome.actions.is_empty(), "local scroll queued an action");
 }
 

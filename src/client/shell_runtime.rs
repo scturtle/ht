@@ -1,29 +1,33 @@
 use super::*;
+use shell::ShellAction;
 
 pub(super) fn dispatch_actions(
-    actions: Vec<shell::ShellAction>,
+    mut actions: Vec<ShellAction>,
     commands: &mut endpoint_commands::EndpointCommands,
     endpoints: &mut connection::EndpointConnection,
     shell: &mut shell::ShellState,
     children: &mut Vec<std::process::Child>,
 ) -> bool {
     let mut repaint = false;
-    for action in actions {
+    // Dispatch local actions and advance the serialized endpoint queue before
+    // sending direct commands, even when a pane press produced both.
+    for action in actions.extract_if(.., |action| !action.is_core()) {
         match action {
-            shell::ShellAction::Endpoint { boot_id, request } => {
+            ShellAction::Core(_) => unreachable!("direct commands stay in the batch"),
+            ShellAction::Endpoint { boot_id, request } => {
                 if endpoints.is_connected() {
                     commands.enqueue(boot_id, request);
                 } else {
                     repaint |= shell.cancel_endpoint_request(&request.id);
                 }
             }
-            shell::ShellAction::ClipboardWrite(bytes) => {
+            ShellAction::ClipboardWrite(bytes) => {
                 if crate::selection::write_osc52_bytes(&bytes) {
                     repaint |= shell.show_copy_notice();
                 }
             }
-            shell::ShellAction::OpenSafeWebUrl(url) => {
-                if crate::client::shell::safe_web_url(&url).is_some() {
+            ShellAction::OpenSafeWebUrl(url) => {
+                if shell::safe_web_url(&url).is_some() {
                     match crate::platform::open_url(&url) {
                         Ok(Some(child)) => children.push(child),
                         Ok(None) => {}
@@ -31,14 +35,20 @@ pub(super) fn dispatch_actions(
                     }
                 }
             }
-            shell::ShellAction::Keybind(action) => debug!(
-                ?action,
-                "client shell action awaits its presentation family"
-            ),
         }
     }
     for id in commands.send_next(endpoints) {
         repaint |= shell.cancel_endpoint_request(&id);
+    }
+    let ready = shell.has_snapshot();
+    for action in actions {
+        let ShellAction::Core(command) = action else {
+            unreachable!("local and queued actions were already dispatched");
+        };
+        // Host observations are meaningful before the first snapshot or paint.
+        if ready || matches!(command, CoreCommand::HostTheme { .. }) {
+            endpoints.send(command);
+        }
     }
     repaint
 }
@@ -101,13 +111,6 @@ pub(super) fn finish_client_shell_input(
         &mut state.shell,
         &mut state.detached_process_children,
     );
-    let ready = state.shell.has_snapshot();
-    for request in outcome.requests {
-        // Host observations are meaningful before the first snapshot or paint.
-        if matches!(&request, CoreCommand::HostTheme { .. }) || ready {
-            endpoints.send(request);
-        }
-    }
     if outcome.repaint || dispatch_repaint {
         if let Some(frame) = state
             .shell
@@ -165,7 +168,7 @@ mod tests {
                 color: crate::terminal::RgbColor { r: 4, g: 5, b: 6 },
             },
         ]);
-        assert!(outcome.requests.len() >= 2);
+        assert_eq!(outcome.actions.len(), 2);
         assert!(
             matches!(
                 finish_client_shell_input(

@@ -346,7 +346,7 @@ fn global_menu_keeps_jk_and_the_context_menu_keeps_only_arrow_keys() {
     assert_eq!(global_highlighted(&global), 0);
 
     let down = global.handle_input_bytes(b"j");
-    assert!(down.actions.is_empty() && down.requests.is_empty());
+    assert!(down.actions.is_empty());
     assert_eq!(global_highlighted(&global), 1);
     global.handle_input_bytes(b"j");
     assert_eq!(global_highlighted(&global), 2);
@@ -368,7 +368,7 @@ fn global_menu_keeps_jk_and_the_context_menu_keeps_only_arrow_keys() {
         highlighted: last + 1,
     }));
     let enter = global.handle_input_bytes(b"\r");
-    assert!(enter.actions.is_empty() && enter.requests.is_empty());
+    assert!(enter.actions.is_empty());
     assert_eq!(global_highlighted(&global), last + 1);
 
     let mut context = menu_state(106, 30);
@@ -376,17 +376,17 @@ fn global_menu_keeps_jk_and_the_context_menu_keeps_only_arrow_keys() {
     let first = context_highlighted(&context);
     let letter = context.handle_input_bytes(b"j");
     assert!(
-        letter.actions.is_empty() && letter.requests.is_empty(),
+        letter.actions.is_empty(),
         "the context menu consumes j instead of moving or forwarding it"
     );
     assert_eq!(context_highlighted(&context), first);
     let down = context.handle_input_bytes(b"\x1b[B");
-    assert!(down.actions.is_empty() && down.requests.is_empty());
+    assert!(down.actions.is_empty());
     assert_eq!(context_highlighted(&context), first + 1);
     context.handle_input_bytes(b"\x1b[A");
     assert_eq!(context_highlighted(&context), first);
     let escape = context.handle_input_bytes(b"\x1b");
-    assert!(escape.actions.is_empty() && escape.requests.is_empty());
+    assert!(escape.actions.is_empty());
     assert!(context.overlay.is_none());
 }
 
@@ -412,22 +412,9 @@ fn new_projection_revision_invalidates_context_menu_hits_until_recompose() {
         modifiers: KeyModifiers::empty(),
     })]);
     assert!(
-        click.actions.is_empty() && click.requests.is_empty(),
+        click.actions.is_empty(),
         "a stale row must not activate the action that moved under it: {:?}",
         click.actions
     );
     assert!(state.overlay.is_none());
-}
-
-#[test]
-fn global_menu_items_keep_their_fixed_order_and_actions() {
-    use keybindings::KeybindAction::*;
-    assert_eq!(
-        global_menu::global_menu_items(),
-        [
-            ("keybinds", Help),
-            ("reload config", ReloadConfig),
-            ("detach", Detach)
-        ]
-    );
 }

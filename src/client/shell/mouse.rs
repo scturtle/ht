@@ -1,6 +1,8 @@
 use super::local_scroll::LocalScrollTarget;
 use super::selection::{AutoscrollDirection, PaneClick, SelectionAutoscroll};
 use super::*;
+use crate::client::host_terminal::pane_pixels;
+use crate::input::mouse::Pixels;
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 
 const SELECTION_AUTOSCROLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(30);
@@ -373,7 +375,12 @@ impl ShellState {
     /// Routes mouse input through overlays, shell controls, and pane interactions.
     ///
     /// Hit-test order determines which overlapping control receives the event.
-    pub(super) fn handle_mouse(&mut self, mouse: MouseEvent, outcome: &mut InputOutcome) {
+    pub(super) fn handle_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        pixels: Option<Pixels>,
+        outcome: &mut InputOutcome,
+    ) {
         self.update_link_hover(mouse, outcome);
         let point = (mouse.column, mouse.row);
         if self.url_click_consumes_until_up {
@@ -404,12 +411,11 @@ impl ShellState {
                     .find(|hit| hit.pane_id == gesture.hit.pane_id)
                     .cloned()
                     .unwrap_or_else(|| gesture.hit.clone());
-                let position = self.pane_mouse_position(&hit, mouse);
+                let position = self.push_pane_mouse_event(&hit, mouse, pixels, outcome);
                 if let Some(gesture) = self.pane_mouse_gesture.as_mut() {
                     gesture.last_modifiers = mouse.modifiers;
                     gesture.last_position = position;
                 }
-                self.push_pane_mouse_event(&hit, mouse, outcome);
                 if mouse.kind == MouseEventKind::Up(button) {
                     self.pane_mouse_gesture = None;
                 }
@@ -738,7 +744,7 @@ impl ShellState {
             if let Some(hit) = selection_hit {
                 self.update_selection_drag(&hit, mouse.column, mouse.row, outcome);
                 // Consume every motion, but do not rebuild a frame for every intermediate position.
-                outcome.repaint |= !outcome.actions.is_empty()
+                outcome.repaint |= outcome.actions.iter().any(|action| !action.is_core())
                     || self.request_selection_drag_repaint(std::time::Instant::now());
                 return;
             }
@@ -790,7 +796,7 @@ impl ShellState {
                     // Right-click has no local pane action. The Core adapter
                     // decides whether the current PTY mode reports buttons.
                     let id = hit.pane_id.clone();
-                    self.forward_pane_press(hit, MouseButton::Right, mouse, outcome);
+                    self.forward_pane_press(hit, MouseButton::Right, mouse, pixels, outcome);
                     self.focus_pane(id, outcome);
                     return;
                 }
@@ -818,8 +824,8 @@ impl ShellState {
                     .iter()
                     .any(|r| contains(*r, point)) =>
             {
-                use keybindings::KeybindAction::{NextTab, PreviousTab};
-                self.record_binding(
+                use UiAction::{NextTab, PreviousTab};
+                self.handle_action(
                     if mouse.kind == MouseEventKind::ScrollUp {
                         PreviousTab
                     } else {
@@ -841,7 +847,7 @@ impl ShellState {
                     return;
                 }
                 if super::contains(self.hits.new_tab, point) {
-                    self.record_binding(keybindings::KeybindAction::NewTab, outcome);
+                    self.handle_action(UiAction::NewTab, outcome);
                     return;
                 }
                 if super::contains(self.hits.tab_scroll_left, point) {
@@ -909,7 +915,13 @@ impl ShellState {
                     .cloned();
                 if let Some(hit) = pane_hit {
                     if hit.mouse_reporting && super::contains(hit.inner_rect, point) {
-                        self.forward_pane_press(hit.clone(), MouseButton::Left, mouse, outcome);
+                        self.forward_pane_press(
+                            hit.clone(),
+                            MouseButton::Left,
+                            mouse,
+                            pixels,
+                            outcome,
+                        );
                     } else if super::contains(hit.inner_rect, point) {
                         let click = PaneClick {
                             pane_id: hit.pane_id.clone(),
@@ -951,7 +963,7 @@ impl ShellState {
                     .find(|hit| super::contains(hit.inner_rect, point) && hit.mouse_reporting)
                     .cloned()
                 {
-                    self.forward_pane_press(hit, MouseButton::Middle, mouse, outcome);
+                    self.forward_pane_press(hit, MouseButton::Middle, mouse, pixels, outcome);
                 }
             }
             MouseEventKind::Up(MouseButton::Left | MouseButton::Middle)
@@ -964,7 +976,7 @@ impl ShellState {
                     .find(|hit| super::contains(hit.inner_rect, point) && hit.mouse_reporting)
                     .cloned()
                 {
-                    self.push_pane_mouse_event(&hit, mouse, outcome);
+                    self.push_pane_mouse_event(&hit, mouse, pixels, outcome);
                 }
             }
             MouseEventKind::ScrollUp
@@ -981,7 +993,7 @@ impl ShellState {
                     if self.focused_pane_id().as_deref() != Some(hit.pane_id.as_str()) {
                         self.focus_pane(hit.pane_id.clone(), outcome);
                     }
-                    self.push_pane_mouse_event(&hit, mouse, outcome);
+                    self.push_pane_mouse_event(&hit, mouse, pixels, outcome);
                 }
             }
             _ => {}
@@ -993,11 +1005,10 @@ impl ShellState {
         hit: PaneHit,
         button: MouseButton,
         mouse: MouseEvent,
+        pixels: Option<Pixels>,
         outcome: &mut InputOutcome,
     ) {
-        let position = self.pane_mouse_position(&hit, mouse);
-        let kind = MouseEventKind::Down(button);
-        self.send_pane_mouse(&hit, kind, position, mouse.modifiers, outcome);
+        let position = self.push_pane_mouse_event(&hit, mouse, pixels, outcome);
         self.pane_mouse_gesture = Some(PaneMouseGesture {
             hit,
             button,
@@ -1006,27 +1017,30 @@ impl ShellState {
         });
     }
 
-    fn pane_mouse_position(&self, hit: &PaneHit, mouse: MouseEvent) -> MousePosition {
+    fn push_pane_mouse_event(
+        &self,
+        hit: &PaneHit,
+        mouse: MouseEvent,
+        pixels: Option<Pixels>,
+        outcome: &mut InputOutcome,
+    ) -> MousePosition {
         let mut position = MousePosition::cell(
             mouse.column.saturating_sub(hit.inner_rect.x),
             mouse.row.saturating_sub(hit.inner_rect.y),
         );
         if hit.sgr_pixel_mouse {
-            position.pixels = self.host_mouse_pixels.and_then(|pixels| {
-                pixels.pane_position(hit.inner_rect, hit.pixel_width, hit.pixel_height)
+            position.pixels = pixels.and_then(|pixels| {
+                pane_pixels(
+                    pixels,
+                    (mouse.column, mouse.row),
+                    hit.inner_rect,
+                    hit.pixel_width,
+                    hit.pixel_height,
+                )
             });
         }
+        self.send_pane_mouse(hit, mouse.kind, position, mouse.modifiers, outcome);
         position
-    }
-
-    fn push_pane_mouse_event(&self, hit: &PaneHit, mouse: MouseEvent, outcome: &mut InputOutcome) {
-        self.send_pane_mouse(
-            hit,
-            mouse.kind,
-            self.pane_mouse_position(hit, mouse),
-            mouse.modifiers,
-            outcome,
-        );
     }
 
     pub(super) fn send_pane_mouse(

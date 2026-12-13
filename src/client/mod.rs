@@ -56,7 +56,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 
 use crate::protocol::render_ansi;
 
@@ -279,7 +279,7 @@ async fn run_client_loop(
         };
         let now = std::time::Instant::now();
 
-        match event {
+        let outcome = match event {
             LoopEvent::StdinInput(data) => {
                 let events = crate::raw_input::parse_framed_input(&data);
                 if will_query_host_cell_size {
@@ -294,27 +294,11 @@ async fn run_client_loop(
                     );
                     refresh_host_keyboard_protocol(_terminal_guard, false);
                 }
-                let outcome = state.shell.handle_input(events);
-                if finish_client_shell_input(
-                    &mut state,
-                    outcome,
-                    &mut connection,
-                    &mut endpoint_commands,
-                )? {
-                    return Ok(());
-                }
+                Some(state.shell.handle_input(events))
             }
-            LoopEvent::PixelMouse(report, geometry) => {
-                let outcome = state.shell.handle_pixel_mouse(report, geometry);
-                if finish_client_shell_input(
-                    &mut state,
-                    outcome,
-                    &mut connection,
-                    &mut endpoint_commands,
-                )? {
-                    return Ok(());
-                }
-            }
+            LoopEvent::PixelMouse(report, geometry) => geometry
+                .pixel_mouse(report)
+                .map(|event| state.shell.handle_input([event])),
             LoopEvent::TerminalUnavailable(err) => {
                 info!(err = %err, "client terminal unavailable; detaching");
                 return Ok(());
@@ -360,6 +344,7 @@ async fn run_client_loop(
                     cell_height_px,
                 );
                 connection.send(msg);
+                None
             }
             LoopEvent::Core(event) => {
                 if !connection.is_connected() {
@@ -460,6 +445,7 @@ async fn run_client_loop(
                         host_sgr_pixels_active.store(next_sgr_pixels, Ordering::Release);
                     }
                 }
+                None
             }
             LoopEvent::CoreStopped(result) => {
                 return result.map_err(|error| {
@@ -486,14 +472,17 @@ async fn run_client_loop(
                     outcome.actions.extend(actions);
                 }
                 outcome.repaint |= shell.tick_notice(now) | shell.tick_workspace_highlight(now);
-                if finish_client_shell_input(
-                    &mut state,
-                    outcome,
-                    &mut connection,
-                    &mut endpoint_commands,
-                )? {
-                    return Ok(());
-                }
+                Some(outcome)
+            }
+        };
+        if let Some(outcome) = outcome {
+            if finish_client_shell_input(
+                &mut state,
+                outcome,
+                &mut connection,
+                &mut endpoint_commands,
+            )? {
+                return Ok(());
             }
         }
         if state.repaint_pending {

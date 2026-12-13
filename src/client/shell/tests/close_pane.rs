@@ -30,7 +30,7 @@ fn request_close(state: &mut ShellState, menu: bool) -> InputOutcome {
         click_close_menu_row(state, close_row)
     } else {
         let mut outcome = InputOutcome::default();
-        state.record_binding(keybindings::KeybindAction::ClosePane, &mut outcome);
+        state.handle_action(UiAction::ClosePane, &mut outcome);
         outcome
     }
 }

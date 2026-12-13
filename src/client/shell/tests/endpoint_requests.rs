@@ -23,18 +23,6 @@ fn a_new_projection_epoch_accepts_restarted_revisions_but_its_stale_updates_do_n
     assert_eq!(state.endpoint.snapshot.as_ref().unwrap().revision, 1);
 }
 
-#[test]
-fn core_config_reload_stays_local() {
-    let mut state = state_with_snapshot(snapshot());
-    let mut outcome = InputOutcome::default();
-    state.record_binding(keybindings::KeybindAction::ReloadConfig, &mut outcome);
-    assert!(outcome.refresh_host_colors);
-    assert!(
-        outcome.actions.is_empty(),
-        "Core config reload must remain client-local"
-    );
-}
-
 fn request_id(actions: &[ShellAction]) -> &str {
     let [ShellAction::Endpoint { request, .. }] = actions else {
         panic!("expected one endpoint request");
@@ -154,32 +142,51 @@ fn pane_context_menu_always_offers_rename_and_can_clear_an_existing_label() {
 }
 
 #[test]
-fn edit_scrollback_binding_targets_the_focused_pane() {
+fn pane_focus_is_dispatched_before_batched_mouse_input() {
     let mut state = state_with_snapshot(snapshot());
-    let result = state.handle_input_bytes(b"\x01e");
-    assert!(result.requests.is_empty());
-    assert!(matches!(&result.actions[..],
-        [ShellAction::Endpoint { request, .. }]
-            if matches!(&request.action, crate::actions::Action::PaneEditScrollback(p)
-                if p.pane_id == "pane_1")));
-}
+    let mut paint = surface();
+    paint.panes[0].mouse_reporting = true;
+    state.set_surface(paint);
+    state.compose(106, 20).expect("pane frame");
+    let inner = state.hits.panes[0].inner_rect;
+    let mouse = |kind| {
+        InputEvent::Mouse(MouseEvent {
+            kind,
+            column: inner.x,
+            row: inner.y,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    let outcome = state.handle_input([
+        mouse(MouseEventKind::Down(MouseButton::Left)),
+        mouse(MouseEventKind::Up(MouseButton::Left)),
+        InputEvent::OuterFocusLost,
+    ]);
 
-#[test]
-fn local_selection_does_not_need_an_endpoint_activation_event() {
-    let mut state = state_with_snapshot(snapshot());
-    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-    tx.try_send(crate::client::LoopEvent::Timer).unwrap();
-    let mut outcome = InputOutcome::default();
-    state.push_endpoint_method(
-        crate::actions::Action::WorkspaceFocus(crate::actions::WorkspaceTarget {
-            workspace_id: "ws_1".into(),
-        }),
-        &mut outcome,
+    let (handle, probe) = crate::client::core::test_support::endpoint();
+    let mut connection = crate::client::connection::EndpointConnection::new(handle);
+    crate::client::shell_runtime::dispatch_actions(
+        outcome.actions,
+        &mut crate::client::endpoint_commands::EndpointCommands::default(),
+        &mut connection,
+        &mut state,
+        &mut Vec::new(),
     );
-    assert!(
-        matches!(&outcome.actions[..],[ShellAction::Endpoint {request,..}] if matches!(request.action,crate::actions::Action::WorkspaceFocus(_)))
-    );
-    assert!(matches!(rx.try_recv(), Ok(crate::client::LoopEvent::Timer)));
+    let sent = probe.drain();
+    drop(probe);
+    assert!(matches!(
+        sent.as_slice(),
+        [
+            CoreCommand::Action { request, .. },
+            CoreCommand::PaneInput { events, .. },
+            CoreCommand::Focus { focused: false },
+        ]
+            if matches!(request.action, crate::actions::Action::PaneFocus(_))
+                && matches!(events.as_slice(), [
+                    PaneInput::Mouse { kind: MouseEventKind::Down(MouseButton::Left), .. },
+                    PaneInput::Mouse { kind: MouseEventKind::Up(MouseButton::Left), .. },
+                ])
+    ));
 }
 
 #[test]

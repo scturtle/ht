@@ -1,12 +1,10 @@
 use super::*;
 
-use keybindings::KeybindAction;
-
-pub(super) fn global_menu_items() -> &'static [(&'static str, KeybindAction)] {
+pub(super) fn global_menu_items() -> &'static [(&'static str, UiAction)] {
     &[
-        ("keybinds", KeybindAction::Help),
-        ("reload config", KeybindAction::ReloadConfig),
-        ("detach", KeybindAction::Detach),
+        ("keybinds", UiAction::Help),
+        ("reload config", UiAction::ReloadConfig),
+        ("detach", UiAction::Detach),
     ]
 }
 
@@ -42,7 +40,7 @@ impl ShellState {
             return;
         };
         self.overlay = None;
-        self.record_binding(action, outcome);
+        self.handle_action(action, outcome);
         outcome.repaint = true;
     }
 }

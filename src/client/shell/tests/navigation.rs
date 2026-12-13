@@ -32,7 +32,7 @@ fn only_mobile_prefix_w_opens_the_workspace_switcher() {
         state.set_surface(surface());
         state.compose(width, 40).expect("terminal");
         let open = state.handle_input_bytes(b"\x01w");
-        assert!(open.actions.is_empty() && open.requests.is_empty());
+        assert!(open.actions.is_empty());
         if width == 106 {
             assert_eq!(state.mode, ShellMode::Terminal);
             assert!(state.overlay.is_none());
@@ -161,7 +161,7 @@ fn navigator_ignores_retired_search_filter_and_text_input_without_pty_delivery()
         InputEvent::Paste("needle界".into()),
     ] {
         let result = state.handle_input(vec![event]);
-        assert!(result.actions.is_empty() && result.requests.is_empty());
+        assert!(result.actions.is_empty());
         let frame = state.compose(106, 30).expect("navigator remains open");
         assert!(matches!(state.overlay, Some(Overlay::Navigator(_))));
         assert!(
@@ -174,7 +174,7 @@ fn navigator_ignores_retired_search_filter_and_text_input_without_pty_delivery()
     }
     let close = state.handle_input_bytes(b"\x1b");
     assert!(state.overlay.is_none());
-    assert!(close.actions.is_empty() && close.requests.is_empty());
+    assert!(close.actions.is_empty());
 }
 
 #[test]
@@ -240,7 +240,7 @@ fn mobile_focus_uses_common_admission_for_workspace_and_tab() {
             row: rect.y,
             modifiers: KeyModifiers::empty(),
         })]);
-        assert!(outcome.requests.is_empty());
+
         let [ShellAction::Endpoint { request, .. }] = &outcome.actions[..] else {
             panic!("mobile focus request");
         };

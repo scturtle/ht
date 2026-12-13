@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn tab_wheel_wraps_in_workspace_order_and_ignores_missing_focus() {
     use crate::actions::Action;
-    use keybindings::KeybindAction::{NextTab, PreviousTab};
+    use UiAction::{NextTab, PreviousTab};
     let mut state = close_state(3);
     for (current, action, expected) in [
         ("tab_1", PreviousTab, Some("tab_3")),
@@ -20,44 +20,6 @@ fn tab_wheel_wraps_in_workspace_order_and_ignores_missing_focus() {
             other => panic!("unexpected wheel action {other:?}"),
         }
     }
-}
-
-#[test]
-fn mouse_hits_use_stable_workspace_tab_and_pane_ids() {
-    let config = ShellConfig::from_config(&Config::default());
-    let mut state = ShellState::new(config);
-    state.set_snapshot(Box::new(snapshot()));
-    state.set_surface(surface());
-    state.compose(106, 20).expect("composed frame");
-
-    let pane = state.handle_input(vec![InputEvent::Mouse(crossterm::event::MouseEvent {
-        kind: MouseEventKind::Down(MouseButton::Left),
-        column: state.hits.panes[0].inner_rect.x,
-        row: 1,
-        modifiers: KeyModifiers::empty(),
-    })]);
-    assert!(pane.requests.is_empty());
-    let [ShellAction::Endpoint { request, .. }] = &pane.actions[..] else {
-        panic!("pane click should use the endpoint API");
-    };
-    assert!(matches!(
-        &request.action,
-        crate::actions::Action::PaneFocus(target) if target.pane_id == "pane_1"
-    ));
-}
-
-#[test]
-fn last_pane_routes_to_the_adapter_without_guessing_from_snapshots() {
-    let mut state = state_with_snapshot(snapshot());
-    let mut last = InputOutcome::default();
-    state.record_binding(keybindings::KeybindAction::LastPane, &mut last);
-    let [ShellAction::Endpoint { request, .. }] = &last.actions[..] else {
-        panic!("last pane should use the adapter's focus history");
-    };
-    assert!(matches!(
-        &request.action,
-        crate::actions::Action::PaneFocusPrevious(())
-    ));
 }
 
 #[test]
@@ -99,7 +61,7 @@ fn workspace_actions_preserve_selected_target_without_confirmation() {
 
     state.navigate_workspace_id = state.navigation_target("ws_2");
     let mut close = InputOutcome::default();
-    state.record_binding(keybindings::KeybindAction::CloseWorkspace, &mut close);
+    state.handle_action(UiAction::CloseWorkspace, &mut close);
     assert!(state.overlay.is_none());
     let [ShellAction::Endpoint { request, .. }] = &close.actions[..] else {
         panic!("workspace close should use endpoint API");

@@ -15,16 +15,7 @@ fn selection_repaint_cadence_keeps_one_deadline_and_flushes_when_input_stops() {
     assert!(state.tick_selection(now + ms(16)).repaint);
     assert!(state.selection.repaint_deadline.is_none());
     assert!(!state.tick_selection(now + ms(17)).repaint);
-}
-
-#[test]
-fn an_idle_shell_asks_for_no_tick() {
-    let state = ShellState::new(ShellConfig::from_config(&Config::default()));
-    assert_eq!(
-        state.timer_delay(std::time::Instant::now()),
-        None,
-        "nothing is scheduled, so the client must be free to block on input"
-    );
+    assert_eq!(state.timer_delay(now + ms(17)), None);
 }
 
 #[test]
@@ -99,7 +90,7 @@ fn ctrl_click_opens_a_surface_osc8_link_and_owns_only_its_gesture() {
         matches!(&outcome.actions[..], [ShellAction::OpenSafeWebUrl(url)]
         if url == "https://example.test/")
     );
-    assert!(outcome.requests.is_empty() && state.pending_requests.is_empty());
+    assert!(state.pending_requests.is_empty());
 
     for kind in [
         MouseEventKind::Drag(MouseButton::Left),
@@ -110,7 +101,7 @@ fn ctrl_click_opens_a_surface_osc8_link_and_owns_only_its_gesture() {
             modifiers: KeyModifiers::empty(),
             ..down
         })]);
-        assert!(outcome.requests.is_empty() && outcome.actions.is_empty());
+        assert!(outcome.actions.is_empty());
     }
     assert!(!state.url_click_consumes_until_up);
 
@@ -119,13 +110,12 @@ fn ctrl_click_opens_a_surface_osc8_link_and_owns_only_its_gesture() {
         ..down
     })]);
     assert!(matches!(
-        &ordinary.requests[..],
-        [CoreCommand::PaneInput { .. }]
+        &ordinary.actions[..],
+        [
+            ShellAction::Core(CoreCommand::PaneInput { .. }),
+            ShellAction::Endpoint { .. }
+        ]
     ));
-    assert!(ordinary
-        .actions
-        .iter()
-        .all(|action| !matches!(action, ShellAction::OpenSafeWebUrl(_))));
 }
 
 #[test]
@@ -153,13 +143,13 @@ fn ctrl_click_without_a_web_link_keeps_normal_pane_mouse_routing() {
         };
         let outcome = state.handle_input(vec![InputEvent::Mouse(down)]);
         assert!(
-            matches!(&outcome.actions[..], [ShellAction::Endpoint { request, .. }]
+            matches!(outcome.actions.last(), Some(ShellAction::Endpoint { request, .. })
             if matches!(&request.action, crate::actions::Action::PaneFocus(_)))
         );
         assert!(!state.url_click_consumes_until_up);
         if mouse_reporting {
-            assert!(matches!(&outcome.requests[..],
-            [CoreCommand::PaneInput { events, .. }] if matches!(
+            assert!(matches!(&outcome.actions[..],
+            [ShellAction::Core(CoreCommand::PaneInput { events, .. }), ShellAction::Endpoint { .. }] if matches!(
                 &events[..],
                 [PaneInput::Mouse { modifiers, .. }] if *modifiers == KeyModifiers::CONTROL
             )));
@@ -168,11 +158,11 @@ fn ctrl_click_without_a_web_link_keeps_normal_pane_mouse_routing() {
                 ..down
             })]);
             assert!(matches!(
-                &outcome.requests[..],
-                [CoreCommand::PaneInput { .. }]
+                &outcome.actions[..],
+                [ShellAction::Core(CoreCommand::PaneInput { .. })]
             ));
         } else {
-            assert!(outcome.requests.is_empty());
+            assert_eq!(outcome.actions.len(), 1);
             assert!(state.selection.range.is_some());
         }
     }
@@ -658,7 +648,9 @@ fn pane_mouse_input_keeps_stable_target_and_endpoint_encoding() {
         row: pane.inner_rect.y + 1,
         modifiers: KeyModifiers::ALT,
     })]);
-    let [CoreCommand::PaneInput { pane_id, events }] = &click.requests[..] else {
+    let [ShellAction::Core(CoreCommand::PaneInput { pane_id, events }), ShellAction::Endpoint { .. }] =
+        &click.actions[..]
+    else {
         panic!("pane application click should use targeted canonical input");
     };
     assert_eq!(pane_id, "pane_1");
@@ -679,7 +671,7 @@ fn pane_mouse_input_keeps_stable_target_and_endpoint_encoding() {
         row: state.hits.new_tab.y,
         modifiers: KeyModifiers::ALT,
     })]);
-    assert!(moved.requests.is_empty());
+    assert!(moved.actions.is_empty());
     assert!(state.pane_mouse_gesture.is_some());
     state.hits.panes.clear();
     let release = state.handle_input(vec![InputEvent::Mouse(crossterm::event::MouseEvent {
@@ -689,8 +681,8 @@ fn pane_mouse_input_keeps_stable_target_and_endpoint_encoding() {
         modifiers: KeyModifiers::ALT,
     })]);
     assert!(matches!(
-        &release.requests[..],
-        [CoreCommand::PaneInput { pane_id, events }]
+        &release.actions[..],
+        [ShellAction::Core(CoreCommand::PaneInput { pane_id, events })]
             if pane_id == "pane_1"
                 && matches!(
                     &events[..],
@@ -722,13 +714,12 @@ fn pane_pixel_mouse_preserves_pane_relative_pixel_coordinates() {
     let y = u32::from(pane.inner_rect.y) * 20 + 21;
     let report = format!("\x1b[<0;{x};{y}M");
 
-    let outcome = state.handle_pixel_mouse(
-        crate::raw_input::parse_sgr_mouse_report(report.as_bytes()).unwrap(),
-        geometry,
-    );
+    let outcome = state.handle_input([geometry
+        .pixel_mouse(crate::raw_input::parse_sgr_mouse_report(report.as_bytes()).unwrap())
+        .unwrap()]);
     assert!(matches!(
-        &outcome.requests[..],
-        [CoreCommand::PaneInput { pane_id, events }]
+        &outcome.actions[..],
+        [ShellAction::Core(CoreCommand::PaneInput { pane_id, events }), ShellAction::Endpoint { .. }]
             if pane_id == "pane_1"
                 && matches!(
                     &events[..],
@@ -744,10 +735,10 @@ fn pane_pixel_mouse_preserves_pane_relative_pixel_coordinates() {
 
     let lost = state.handle_input(vec![InputEvent::OuterFocusLost]);
     assert!(matches!(
-        &lost.requests[..],
+        &lost.actions[..],
         [
-            CoreCommand::PaneInput { pane_id, events },
-            CoreCommand::Focus { focused: false }
+            ShellAction::Core(CoreCommand::PaneInput { pane_id, events }),
+            ShellAction::Core(CoreCommand::Focus { focused: false })
         ] if pane_id == "pane_1" && matches!(
             &events[..],
             [PaneInput::Mouse {
@@ -758,6 +749,54 @@ fn pane_pixel_mouse_preserves_pane_relative_pixel_coordinates() {
                 ..
             }]
         )
+    ));
+}
+
+#[test]
+fn pixel_coordinates_only_apply_to_their_own_event_in_a_batch() {
+    let mut state = state_with_snapshot(snapshot());
+    let mut surface = surface();
+    surface.panes[0].mouse_reporting = true;
+    surface.panes[0].sgr_pixel_mouse = true;
+    surface.panes[0].pixel_width = 39;
+    surface.panes[0].pixel_height = 38;
+    state.set_surface(surface);
+    state.compose(106, 20).expect("composed frame");
+    let inner = state.hits.panes[0].inner_rect;
+    let geometry = crate::client::host_terminal::HostGeometry::new(106, 20, 1060, 400).unwrap();
+    let x = u32::from(inner.x) * 10 + 21;
+    let y = u32::from(inner.y) * 20 + 21;
+    let report =
+        crate::raw_input::parse_sgr_mouse_report(format!("\x1b[<35;{x};{y}M").as_bytes()).unwrap();
+    let outside = crate::raw_input::parse_sgr_mouse_report(b"\x1b[<35;1061;1M").unwrap();
+    assert!(geometry.pixel_mouse(outside).is_none());
+    let outcome = state.handle_input([
+        geometry.pixel_mouse(report).unwrap(),
+        InputEvent::Mouse(report.at_cell(inner.x + 2, inner.y + 1)),
+    ]);
+    let [ShellAction::Core(CoreCommand::PaneInput { events, .. })] = &outcome.actions[..] else {
+        panic!("expected one batch of pane mouse events");
+    };
+    assert!(matches!(
+        &events[..],
+        [
+            PaneInput::Mouse {
+                position: MousePosition {
+                    column: 2,
+                    row: 1,
+                    pixels: Some(_)
+                },
+                ..
+            },
+            PaneInput::Mouse {
+                position: MousePosition {
+                    column: 2,
+                    row: 1,
+                    pixels: None
+                },
+                ..
+            },
+        ]
     ));
 }
 
@@ -797,8 +836,8 @@ fn right_click_forwards_the_complete_gesture_without_a_pane_menu() {
                 modifiers,
             })]);
             assert!(matches!(
-                &outcome.requests[..],
-                [CoreCommand::PaneInput { pane_id, events }] if pane_id == "pane_1"
+                &outcome.actions[..],
+                [ShellAction::Core(CoreCommand::PaneInput { pane_id, events }), ..] if pane_id == "pane_1"
                     && matches!(&events[..], [PaneInput::Mouse { kind, modifiers: actual, .. }]
                         if *kind == expected && *actual == modifiers)
             ));
@@ -988,9 +1027,9 @@ fn context_menu_keyboard_and_outside_click_are_client_owned() {
         }))
     ));
     let text = state.handle_input(vec![InputEvent::Text("not pane input".into())]);
-    assert!(text.requests.is_empty());
+    assert!(text.actions.is_empty());
     let paste = state.handle_input(vec![InputEvent::Paste("not pane input".into())]);
-    assert!(paste.requests.is_empty());
+    assert!(paste.actions.is_empty());
     let outside = state.handle_input(vec![InputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: 105,

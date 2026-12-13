@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 mod actions;
+use actions::UiAction;
 mod navigator;
 mod workspace_navigation;
 use workspace_navigation::{PendingWorkspaceHighlight, WorkspaceNavigationTarget};
@@ -56,14 +57,14 @@ fn push_pane_event(pane_id: String, event: PaneInput, outcome: &mut InputOutcome
     if let Some(CoreCommand::PaneInput {
         pane_id: pending_pane,
         events,
-    }) = outcome.requests.last_mut()
+    }) = outcome.last_core_mut()
     {
         if *pending_pane == pane_id {
             events.push(event);
             return;
         }
     }
-    outcome.requests.push(CoreCommand::PaneInput {
+    outcome.push_core(CoreCommand::PaneInput {
         pane_id,
         events: vec![event],
     });

@@ -1,4 +1,4 @@
-//! Pane-relative mouse positions, independent of the host terminal.
+//! Host and pane mouse coordinates, independent of terminal I/O.
 
 /// Every event retains a zero-based cell for fallback, including releases.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,7 +18,7 @@ impl Position {
     }
 }
 
-/// One-based SGR coordinates and the pane geometry used to map them.
+/// One-based SGR coordinates and the grid geometry they were reported against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Pixels {
     pub x: u32,
