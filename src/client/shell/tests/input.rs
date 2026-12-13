@@ -9,14 +9,14 @@ accent = "#123456"
 "##,
     )
     .unwrap();
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    let mut state = ShellState::new(ShellConfig::from_config(&config));
     let palette = state.config.palette.clone();
     let color = crate::terminal::RgbColor {
         r: 255,
         g: 255,
         b: 255,
     };
-    let background = state.handle_raw_events(vec![RawInputEvent::HostDefaultColor {
+    let background = state.handle_input(vec![InputEvent::HostDefaultColor {
         kind: crate::terminal::DefaultColorKind::Background,
         color,
     }]);
@@ -25,10 +25,10 @@ accent = "#123456"
     assert!(matches!(
         background.requests.as_slice(),
         [CoreCommand::HostTheme {
-            update: crate::protocol::ClientHostThemeUpdate::DefaultColor { .. }
+            update: crate::protocol::HostThemeUpdate::DefaultColor { .. }
         }]
     ));
-    let repeated = state.handle_raw_events(vec![RawInputEvent::HostDefaultColor {
+    let repeated = state.handle_input(vec![InputEvent::HostDefaultColor {
         kind: crate::terminal::DefaultColorKind::Background,
         color,
     }]);
@@ -40,7 +40,7 @@ accent = "#123456"
 fn full_host_palette_response_is_sent_as_one_theme_update() {
     use std::fmt::Write as _;
 
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
     let mut responses = String::new();
     for index in 0..=u8::MAX {
         let _ = write!(responses, "\x1b]4;{index};rgb:1111/2222/3333\x1b\\");
@@ -49,7 +49,7 @@ fn full_host_palette_response_is_sent_as_one_theme_update() {
     let outcome = state.handle_input_bytes(responses.as_bytes());
 
     let [CoreCommand::HostTheme {
-        update: crate::protocol::ClientHostThemeUpdate::PaletteColors(colors),
+        update: crate::protocol::HostThemeUpdate::PaletteColors(colors),
     }] = outcome.requests.as_slice()
     else {
         panic!(
@@ -66,11 +66,11 @@ fn full_host_palette_response_is_sent_as_one_theme_update() {
 
 #[test]
 fn host_bracketed_paste_inserts_text_through_overlay_text_path() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
-    state.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
+    let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
+    state.overlay = Some(Overlay::Rename(RenameOverlay {
         title: "rename pane",
         input: TextEditor::new("replace me", true),
-        target: ClientRenameTarget::Pane {
+        target: RenameTarget::Pane {
             pane_id: "pane_1".into(),
         },
     }));
@@ -78,7 +78,7 @@ fn host_bracketed_paste_inserts_text_through_overlay_text_path() {
     assert!(outcome.repaint);
     assert!(matches!(
         state.overlay,
-        Some(ClientShellOverlay::Rename(ClientRenameOverlay { ref input, .. }))
+        Some(Overlay::Rename(RenameOverlay { ref input, .. }))
             if input.as_str() == "feature/pasted"
     ));
 }
@@ -87,24 +87,24 @@ fn host_bracketed_paste_inserts_text_through_overlay_text_path() {
 fn client_shell_graphics_follow_final_shell_origin_and_local_overlay_visibility() {
     let mut state = state_with_snapshot(snapshot());
     state.config.tab_bar_position = TabBarPositionConfig::Top;
-    let mut pane_surface = surface();
-    let key = crate::protocol::SurfaceGraphicsAssetKey {
-        source: crate::protocol::SurfaceGraphicsSource {
+    let mut surface = surface();
+    let key = crate::protocol::GraphicsAssetKey {
+        source: crate::protocol::GraphicsSource {
             pane_id: "pane_1".into(),
             image_id: 1,
         },
         image_width: 1,
         image_height: 1,
-        format: crate::protocol::SurfaceGraphicsFormat::Rgba,
+        format: crate::protocol::GraphicsFormat::Rgba,
         data_len: 4,
         data_fingerprint: 17,
     };
-    pane_surface.graphics = crate::protocol::SurfaceGraphicsScene {
-        assets: vec![crate::protocol::SurfaceGraphicsAsset {
+    surface.graphics = crate::protocol::GraphicsScene {
+        assets: vec![crate::protocol::GraphicsAsset {
             key: key.clone(),
             data: vec![1, 2, 3, 4],
         }],
-        placements: vec![crate::protocol::SurfaceGraphicsPlacement {
+        placements: vec![crate::protocol::GraphicsPlacement {
             asset: key,
             logical_placement_id: 1,
             x: 0,
@@ -122,7 +122,7 @@ fn client_shell_graphics_follow_final_shell_origin_and_local_overlay_visibility(
         }],
         retained_assets: Vec::new(),
     };
-    state.set_pane_surface(pane_surface);
+    state.set_surface(surface);
 
     let visible = state.compose(106, 20).expect("visible graphics frame");
     let visible = visible.graphics.clone().into_inline_bytes();
@@ -132,10 +132,10 @@ fn client_shell_graphics_follow_final_shell_origin_and_local_overlay_visibility(
 
     // This live centered dialog leaves the corner placement uncovered. A full
     // height help panel would cover it and correctly retire its placement.
-    state.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
+    state.overlay = Some(Overlay::Rename(RenameOverlay {
         title: "rename pane",
         input: "name".into(),
-        target: ClientRenameTarget::Pane {
+        target: RenameTarget::Pane {
             pane_id: "pane_1".into(),
         },
     }));
@@ -156,7 +156,7 @@ fn client_shell_graphics_follow_final_shell_origin_and_local_overlay_visibility(
 }
 
 fn pane_key_events(
-    outcome: &ClientShellInput,
+    outcome: &InputOutcome,
 ) -> Vec<(
     crate::protocol::ClientKeyCode,
     crate::protocol::ClientKeyKind,
@@ -170,7 +170,7 @@ fn pane_key_events(
         })
         .flatten()
         .filter_map(|event| match event {
-            ClientPaneInputEvent::Key(key) => Some((key.code, key.kind)),
+            PaneInput::Key(key) => Some((key.code, key.kind)),
             _ => None,
         })
         .collect()
@@ -180,10 +180,10 @@ fn pane_key_events(
 fn text_press_release_survives_shift_released_first_and_never_becomes_a_repeat() {
     use crate::protocol::{ClientKeyCode, ClientKeyKind};
 
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
     state.set_host_reports_key_releases(true);
     state.set_snapshot(Box::new(snapshot()));
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
 
     // Kitty reports Shift+A with associated text. After Shift is let go,
     // the release names plain `a` with no shifted alternate.
@@ -212,10 +212,10 @@ fn text_press_release_survives_shift_released_first_and_never_becomes_a_repeat()
 fn shifted_punctuation_release_after_shift_reaches_the_pane() {
     use crate::protocol::{ClientKeyCode, ClientKeyKind};
 
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
     state.set_host_reports_key_releases(true);
     state.set_snapshot(Box::new(snapshot()));
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
 
     // The report for `?` identifies `/` even if Shift goes up first.
     let _ = state.handle_input_bytes(b"\x1b[47:63;2;63u");
@@ -240,10 +240,10 @@ fn held_key_reports_keep_their_release_around_ime_commits_and_focus_loss() {
     use crate::protocol::{ClientKeyCode, ClientKeyKind};
 
     let new_state = || {
-        let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+        let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
         state.set_host_reports_key_releases(true);
         state.set_snapshot(Box::new(snapshot()));
-        state.set_pane_surface(surface());
+        state.set_surface(surface());
         state
     };
 
@@ -278,10 +278,10 @@ fn held_key_reports_keep_their_release_around_ime_commits_and_focus_loss() {
 fn non_latin_ctrl_chord_release_matches_after_ctrl_is_let_go() {
     use crate::protocol::{ClientKeyCode, ClientKeyKind};
 
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
     state.set_host_reports_key_releases(true);
     state.set_snapshot(Box::new(snapshot()));
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
 
     // Russian layout: Ctrl+\u{441} is the C key; Ctrl goes up before C.
     let press = state.handle_input_bytes(b"\x1b[1089::99;5u");
@@ -308,15 +308,15 @@ fn non_latin_ctrl_chord_release_matches_after_ctrl_is_let_go() {
 fn unmatched_release_never_takes_a_held_key_while_herdr_owns_another_press() {
     use crate::protocol::{ClientKeyCode, ClientKeyKind};
 
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
     state.set_host_reports_key_releases(true);
     state.set_snapshot(Box::new(snapshot()));
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
 
     // Hold `x` in the pane, then press the prefix: Herdr owns that press.
     let _ = state.handle_input_bytes(b"\x1b[120;;120u");
     let _ = state.handle_input_bytes(b"\x1b[97;5u");
-    assert_eq!(state.mode, ClientShellMode::Prefix);
+    assert_eq!(state.mode, ShellMode::Prefix);
     // A release the leases cannot name must not be charged to the held `x`.
     let stray = state.handle_input_bytes(b"\x1b[47;1:3u");
     assert!(pane_key_events(&stray).is_empty());
@@ -330,15 +330,15 @@ fn unmatched_release_never_takes_a_held_key_while_herdr_owns_another_press() {
 #[test]
 fn highlighted_search_match_copies_after_in_flight_repeat() {
     let mut state = state_with_snapshot(snapshot());
-    let mut pane_surface = surface();
-    pane_surface.panes[0].scroll = Some(crate::protocol::PaneSurfaceScrollMetrics {
+    let mut surface = surface();
+    surface.panes[0].scroll = Some(crate::protocol::SurfaceScrollMetrics {
         offset_from_bottom: 0,
         max_offset_from_bottom: 20,
         viewport_rows: 2,
     });
-    state.set_pane_surface(pane_surface);
+    state.set_surface(surface);
     state.compose(106, 20).expect("composed frame");
-    let mut enter = ClientShellInput::default();
+    let mut enter = InputOutcome::default();
     state.record_binding(keybindings::KeybindAction::CopyMode, &mut enter);
     let matches = vec![
         crate::actions::PaneTextRange {
@@ -351,15 +351,16 @@ fn highlighted_search_match_copies_after_in_flight_repeat() {
         },
     ];
 
-    state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+    state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
         KeyCode::Char('/'),
         KeyModifiers::empty(),
     ))]);
-    state.handle_raw_events(vec![RawInputEvent::Text("needle".into())]);
-    let initial = state.handle_raw_events(vec![RawInputEvent::Key(
-        crate::input::TerminalKey::new(KeyCode::Enter, KeyModifiers::empty()),
-    )]);
-    let [ClientShellAction::Endpoint { request, .. }] = &initial.actions[..] else {
+    state.handle_input(vec![InputEvent::Text("needle".into())]);
+    let initial = state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
+        KeyCode::Enter,
+        KeyModifiers::empty(),
+    ))]);
+    let [ShellAction::Endpoint { request, .. }] = &initial.actions[..] else {
         panic!("initial search request");
     };
     state.handle_endpoint_result(
@@ -367,31 +368,32 @@ fn highlighted_search_match_copies_after_in_flight_repeat() {
         &request.id,
         Ok(copy_search_result(matches.clone(), Some(0))),
     );
-    let repeat = state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+    let repeat = state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
         KeyCode::Char('n'),
         KeyModifiers::empty(),
     ))]);
-    let [ClientShellAction::Endpoint { request, .. }] = &repeat.actions[..] else {
+    let [ShellAction::Endpoint { request, .. }] = &repeat.actions[..] else {
         panic!("repeat search request");
     };
     let repeat_id = request.id.clone();
 
-    let early_copy = state.handle_raw_events(vec![RawInputEvent::Key(
-        crate::input::TerminalKey::new(KeyCode::Char('y'), KeyModifiers::empty()),
-    )]);
+    let early_copy = state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
+        KeyCode::Char('y'),
+        KeyModifiers::empty(),
+    ))]);
     assert!(early_copy.actions.is_empty());
-    assert_eq!(state.mode, ClientShellMode::Copy);
+    assert_eq!(state.mode, ShellMode::Copy);
 
     let (_, actions) = state.handle_endpoint_result(
         "boot-1",
         &repeat_id,
         Ok(copy_search_result(matches, Some(1))),
     );
-    assert_eq!(state.mode, ClientShellMode::Terminal);
+    assert_eq!(state.mode, ShellMode::Terminal);
     let selection_request_id = actions
         .iter()
         .find_map(|action| match action {
-            ClientShellAction::Endpoint { request, .. }
+            ShellAction::Endpoint { request, .. }
                 if matches!(request.action, crate::actions::Action::PaneSelectionRead(_)) =>
             {
                 Some(request.id.clone())
@@ -409,16 +411,16 @@ fn highlighted_search_match_copies_after_in_flight_repeat() {
     );
     assert!(matches!(
         &clipboard[..],
-        [ClientShellAction::ClipboardWrite(bytes)] if bytes == b"needle"
+        [ShellAction::ClipboardWrite(bytes)] if bytes == b"needle"
     ));
 }
 
 #[test]
 fn pixel_host_reports_use_cells_without_target_pixel_mode_and_release_outside() {
     let mut state = state_with_snapshot(snapshot());
-    let mut pane_surface = surface();
-    pane_surface.panes[0].mouse_reporting = true;
-    state.set_pane_surface(pane_surface);
+    let mut surface = surface();
+    surface.panes[0].mouse_reporting = true;
+    state.set_surface(surface);
     state.compose(106, 20).expect("composed frame");
     let pane = state.hits.panes[0].clone();
     let geometry =
@@ -435,8 +437,8 @@ fn pixel_host_reports_use_cells_without_target_pixel_mode_and_release_outside() 
         [CoreCommand::PaneInput { events, .. }]
             if matches!(
                 &events[..],
-                [ClientPaneInputEvent::Mouse {
-                    position: ClientMousePosition { column: 2, row: 1, pixels: None },
+                [PaneInput::Mouse {
+                    position: MousePosition { column: 2, row: 1, pixels: None },
                     ..
                 }]
             )
@@ -453,11 +455,11 @@ fn pixel_host_reports_use_cells_without_target_pixel_mode_and_release_outside() 
             if pane_id == "pane_1"
                 && matches!(
                     &events[..],
-                    [ClientPaneInputEvent::Mouse {
+                    [PaneInput::Mouse {
                         kind: crate::protocol::ClientMouseKind::Up(
                             crate::protocol::ClientMouseButton::Left
                         ),
-                        position: ClientMousePosition { pixels: None, .. },
+                        position: MousePosition { pixels: None, .. },
                         ..
                     }]
                 )
@@ -467,8 +469,8 @@ fn pixel_host_reports_use_cells_without_target_pixel_mode_and_release_outside() 
 
 #[test]
 fn shell_targets_unconsumed_input_and_keeps_prefix_local() {
-    let config = ClientShellConfig::from_config(&Config::default());
-    let mut state = ClientShellState::new(config);
+    let config = ShellConfig::from_config(&Config::default());
+    let mut state = ShellState::new(config);
     state.set_snapshot(Box::new(snapshot()));
 
     let text = state.handle_input_bytes(b"hello");
@@ -480,7 +482,7 @@ fn shell_targets_unconsumed_input_and_keeps_prefix_local() {
     assert_eq!(events.len(), 5);
     assert!(matches!(
         &events[0],
-        ClientPaneInputEvent::Key(crate::input::TerminalKey {
+        PaneInput::Key(crate::input::TerminalKey {
             code: crate::protocol::ClientKeyCode::Char('h'),
             generated_text: Some(text),
             ..
@@ -494,7 +496,7 @@ fn shell_targets_unconsumed_input_and_keeps_prefix_local() {
     };
     assert!(matches!(
         &events[..],
-        [ClientPaneInputEvent::Key(crate::input::TerminalKey {
+        [PaneInput::Key(crate::input::TerminalKey {
             code: crate::protocol::ClientKeyCode::Char('c'),
             modifiers,
             kind: crate::protocol::ClientKeyKind::Press,
@@ -508,7 +510,7 @@ fn shell_targets_unconsumed_input_and_keeps_prefix_local() {
     };
     assert!(matches!(
         &events[..],
-        [ClientPaneInputEvent::Key(crate::input::TerminalKey {
+        [PaneInput::Key(crate::input::TerminalKey {
             code: crate::protocol::ClientKeyCode::Char('x'),
             modifiers,
             ..
@@ -543,7 +545,7 @@ fn pane_key_release_keeps_the_press_target() {
     assert_eq!(release_target, press_target);
     assert!(matches!(
         &events[..],
-        [ClientPaneInputEvent::Key(crate::input::TerminalKey {
+        [PaneInput::Key(crate::input::TerminalKey {
             kind: crate::protocol::ClientKeyKind::Release,
             ..
         })]
@@ -553,8 +555,8 @@ fn pane_key_release_keeps_the_press_target() {
 #[test]
 fn help_overlay_uses_live_keymap_and_owns_filter_state() {
     let mut state = state_with_snapshot(snapshot());
-    state.set_pane_surface(surface());
-    let mut open = ClientShellInput::default();
+    state.set_surface(surface());
+    let mut open = InputOutcome::default();
     state.record_binding(keybindings::KeybindAction::Help, &mut open);
     let initial = state.compose(106, 30).expect("help overlay");
     let text = initial
@@ -592,7 +594,7 @@ fn help_overlay_uses_live_keymap_and_owns_filter_state() {
         .is_some_and(|cursor| cursor.visible));
 
     assert!(state.handle_input_bytes(b"\x1b").repaint);
-    assert!(matches!(state.overlay, Some(ClientShellOverlay::Help(_))));
+    assert!(matches!(state.overlay, Some(Overlay::Help(_))));
     assert!(state.handle_input_bytes(b"\x1b").repaint);
     assert!(state.overlay.is_none());
 }
@@ -602,11 +604,11 @@ fn rename_pane_empty_value_is_preserved_as_a_clear_request() {
     let mut snapshot = snapshot();
     snapshot.panes[0].label = Some("build".into());
     let mut state = state_with_snapshot(snapshot);
-    let mut open = ClientShellInput::default();
+    let mut open = InputOutcome::default();
     state.record_binding(keybindings::KeybindAction::RenamePane, &mut open);
     assert!(state.handle_input_bytes(&[0x15]).actions.is_empty());
     let save = state.handle_input_bytes(b"\r");
-    let [ClientShellAction::Endpoint { request, .. }] = &save.actions[..] else {
+    let [ShellAction::Endpoint { request, .. }] = &save.actions[..] else {
         panic!("pane rename should use endpoint API");
     };
     assert!(matches!(
@@ -623,14 +625,14 @@ fn styled_client_composition_preserves_pane_hyperlinks() {
         "obsidian://open?vault=meta&file=note.md",
     ] {
         let mut state = state_with_snapshot(snapshot());
-        let mut pane_surface = surface();
+        let mut surface = surface();
         let linked = Buffer::with_lines(["LIVE", "PANE"]);
-        pane_surface.frame = FrameData::from_ratatui_buffer_with_hyperlinks(
+        surface.frame = FrameData::from_ratatui_buffer_with_hyperlinks(
             &linked,
             None,
             &[((0, 0), "L".into(), uri.into())],
         );
-        state.set_pane_surface(pane_surface);
+        state.set_surface(surface);
         let mut selection =
             crate::selection::Selection::absolute_range("pane_1".to_owned(), (0, 0), (0, 1));
         assert!(selection.finish());
@@ -693,27 +695,27 @@ fn every_configured_prefix_enters_prefix_mode() {
     let mut config = Config::default();
     config.keys.prefix =
         crate::config::BindingConfig::Many(vec!["ctrl+space".to_owned(), "ctrl+s".to_owned()]);
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    let mut state = ShellState::new(ShellConfig::from_config(&config));
     state.set_snapshot(Box::new(snapshot()));
 
     for combo in [
         (KeyCode::Char(' '), KeyModifiers::CONTROL),
         (KeyCode::Char('s'), KeyModifiers::CONTROL),
     ] {
-        let _ = state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+        let _ = state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
             combo.0, combo.1,
         ))]);
-        assert_eq!(state.mode, ClientShellMode::Prefix);
+        assert_eq!(state.mode, ShellMode::Prefix);
 
-        let _ = state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+        let _ = state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
             KeyCode::Esc,
             KeyModifiers::empty(),
         ))]);
-        assert_eq!(state.mode, ClientShellMode::Terminal);
+        assert_eq!(state.mode, ShellMode::Terminal);
     }
 }
 
-fn pane_text_commits(outcome: &ClientShellInput) -> Vec<String> {
+fn pane_text_commits(outcome: &InputOutcome) -> Vec<String> {
     outcome
         .requests
         .iter()
@@ -723,7 +725,7 @@ fn pane_text_commits(outcome: &ClientShellInput) -> Vec<String> {
         })
         .flatten()
         .filter_map(|event| match event {
-            ClientPaneInputEvent::TextCommit(text) => Some(text.clone()),
+            PaneInput::TextCommit(text) => Some(text.clone()),
             _ => None,
         })
         .collect()
@@ -732,11 +734,11 @@ fn pane_text_commits(outcome: &ClientShellInput) -> Vec<String> {
 /// A Kitty host with report-all enabled. Plain text can still arrive:
 /// Tern ignores report-all, IMEs commit
 /// text, and Ghostty `text:` binds type their bytes (#5255).
-fn report_all_kitty_host_state(snapshot: crate::protocol::ClientShellSnapshot) -> ClientShellState {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+fn report_all_kitty_host_state(snapshot: crate::protocol::Snapshot) -> ShellState {
+    let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
     state.set_host_reports_key_releases(true);
     state.set_snapshot(Box::new(snapshot));
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     state
 }
 
@@ -745,7 +747,7 @@ fn plain_text_after_the_prefix_runs_the_prefix_binding_on_a_report_all_host() {
     // Prefix as a key report, then a plain `d` (Tern, IME commit).
     let mut state = report_all_kitty_host_state(snapshot());
     let _ = state.handle_input_bytes(b"\x1b[97;5u");
-    assert_eq!(state.mode, ClientShellMode::Prefix);
+    assert_eq!(state.mode, ShellMode::Prefix);
     let detach = state.handle_input_bytes(b"d");
     assert!(detach.detach, "plain d after a reported prefix must detach");
     assert!(pane_text_commits(&detach).is_empty());
@@ -770,12 +772,12 @@ fn plain_text_in_navigate_mode_runs_the_navigate_binding_on_a_report_all_host() 
 
     let _ = state.handle_input_bytes(b"\x1b[97;5u");
     let _ = state.handle_input_bytes(b"\x1b[119u");
-    assert_eq!(state.mode, ClientShellMode::Navigate);
+    assert_eq!(state.mode, ShellMode::Navigate);
     let jump = state.handle_input_bytes(b"2");
     assert!(
         jump.actions.iter().any(|action| matches!(
             action,
-            ClientShellAction::Endpoint { request, .. }
+            ShellAction::Endpoint { request, .. }
                 if matches!(
                     &request.action,
                     crate::actions::Action::WorkspaceFocus(target)
@@ -791,7 +793,7 @@ fn committed_text_still_reaches_a_report_all_pane_as_text() {
     // The #5017 behavior #5255 must keep: in a pane that asked for every key,
     // IME and compose commits arrive as text, not invented key reports.
     let mut state = report_all_kitty_host_state(snapshot());
-    assert_eq!(state.mode, ClientShellMode::Terminal);
+    assert_eq!(state.mode, ShellMode::Terminal);
     let cjk = state.handle_input_bytes("\u{4f60}\u{597d}".as_bytes());
     assert_eq!(pane_text_commits(&cjk).concat(), "\u{4f60}\u{597d}");
     let ascii = state.handle_input_bytes(b"n");
@@ -800,7 +802,7 @@ fn committed_text_still_reaches_a_report_all_pane_as_text() {
     // And after leaving prefix mode the pane gets text commits again.
     let _ = state.handle_input_bytes(b"\x1b[97;5u");
     let _ = state.handle_input_bytes(b"\x1b");
-    assert_eq!(state.mode, ClientShellMode::Terminal);
+    assert_eq!(state.mode, ShellMode::Terminal);
     let after = state.handle_input_bytes("\u{3042}".as_bytes());
     assert_eq!(pane_text_commits(&after).concat(), "\u{3042}");
 }

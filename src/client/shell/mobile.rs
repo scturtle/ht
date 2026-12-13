@@ -14,7 +14,7 @@ const MOBILE_BUTTON_WIDTH: u16 = 10;
 struct MobileItem {
     line: Line<'static>,
     background: Color,
-    target: Option<ClientMobileTarget>,
+    target: Option<MobileTarget>,
 }
 
 impl MobileItem {
@@ -32,7 +32,7 @@ impl MobileItem {
         }
     }
 
-    fn action(label: &'static str, target: ClientMobileTarget, palette: &Palette) -> Self {
+    fn action(label: &'static str, target: MobileTarget, palette: &Palette) -> Self {
         Self {
             line: Line::from(Span::styled(
                 label,
@@ -50,8 +50,8 @@ impl MobileItem {
 pub(super) fn render_mobile_header(
     buffer: &mut Buffer,
     area: Rect,
-    snapshot: &ClientShellSnapshot,
-    config: &ClientShellConfig,
+    snapshot: &Snapshot,
+    config: &ShellConfig,
     hits: &mut ShellHitMap,
 ) {
     if area.is_empty() {
@@ -134,8 +134,8 @@ fn render_header_button(
 pub(super) fn render_mobile_switcher(
     buffer: &mut Buffer,
     area: Rect,
-    endpoint: &ClientShellEndpoint,
-    config: &ClientShellConfig,
+    endpoint: &ShellEndpoint,
+    config: &ShellConfig,
     selected_workspace_id: Option<&WorkspaceNavigationTarget>,
     scroll: &mut usize,
     reveal_workspace: &mut bool,
@@ -209,7 +209,7 @@ pub(super) fn render_mobile_switcher(
             items.iter().position(|item| {
                 matches!(
                     item.target.as_ref(),
-                    Some(ClientMobileTarget::Workspace { workspace_id })
+                    Some(MobileTarget::Workspace { workspace_id })
                         if selected.matches(workspace_id)
                 )
             })
@@ -253,8 +253,8 @@ pub(super) fn render_mobile_switcher(
 }
 
 fn mobile_items(
-    endpoint: &ClientShellEndpoint,
-    config: &ClientShellConfig,
+    endpoint: &ShellEndpoint,
+    config: &ShellConfig,
     selected_workspace_id: Option<&WorkspaceNavigationTarget>,
     content_width: u16,
 ) -> Vec<MobileItem> {
@@ -266,7 +266,7 @@ fn mobile_items(
     items.push(MobileItem::section("spaces", palette));
     items.push(MobileItem::action(
         "  + new workspace",
-        ClientMobileTarget::NewWorkspace,
+        MobileTarget::NewWorkspace,
         palette,
     ));
     for workspace in &snapshot.workspaces {
@@ -308,7 +308,7 @@ fn mobile_items(
                 ),
             ]),
             background,
-            target: Some(ClientMobileTarget::Workspace {
+            target: Some(MobileTarget::Workspace {
                 workspace_id: workspace.workspace_id.clone(),
             }),
         });
@@ -318,7 +318,7 @@ fn mobile_items(
         items.push(MobileItem::section("tabs", palette));
         items.push(MobileItem::action(
             "  + new tab",
-            ClientMobileTarget::NewTab,
+            MobileTarget::NewTab,
             palette,
         ));
         for (index, tab) in snapshot
@@ -350,7 +350,7 @@ fn mobile_items(
                         .add_modifier(Modifier::BOLD),
                 )),
                 background,
-                target: Some(ClientMobileTarget::Tab {
+                target: Some(MobileTarget::Tab {
                     tab_id: tab.tab_id.clone(),
                 }),
             });
@@ -360,19 +360,19 @@ fn mobile_items(
     items
 }
 
-impl ClientShellState {
+impl ShellState {
     pub(super) fn handle_mobile_mouse(
         &mut self,
         mouse: crossterm::event::MouseEvent,
-        outcome: &mut ClientShellInput,
+        outcome: &mut InputOutcome,
     ) -> bool {
         if self.overlay.is_some() {
             return false;
         }
         use crossterm::event::{MouseButton, MouseEventKind};
         let point = (mouse.column, mouse.row);
-        if self.mode != ClientShellMode::Navigate {
-            if self.mode == ClientShellMode::Terminal
+        if self.mode != ShellMode::Navigate {
+            if self.mode == ShellMode::Terminal
                 && mouse.kind == MouseEventKind::Down(MouseButton::Left)
                 && super::contains(self.hits.mobile_switch, point)
             {
@@ -401,7 +401,7 @@ impl ClientShellState {
         }
 
         if super::contains(self.hits.mobile_close, point) {
-            self.mode = ClientShellMode::Terminal;
+            self.mode = ShellMode::Terminal;
             self.navigate_workspace_id = None;
             outcome.repaint = true;
             return true;
@@ -414,10 +414,10 @@ impl ClientShellState {
             .map(|(_, target)| target.clone());
         if mouse.kind == MouseEventKind::Down(MouseButton::Right) {
             match target {
-                Some(ClientMobileTarget::Workspace { workspace_id }) => {
+                Some(MobileTarget::Workspace { workspace_id }) => {
                     self.open_workspace_context_menu(workspace_id, mouse.column, mouse.row)
                 }
-                Some(ClientMobileTarget::Tab { tab_id }) => {
+                Some(MobileTarget::Tab { tab_id }) => {
                     self.open_tab_context_menu(tab_id, mouse.column, mouse.row)
                 }
                 _ => return true,
@@ -426,20 +426,20 @@ impl ClientShellState {
             return true;
         }
         let method = match target {
-            Some(ClientMobileTarget::NewWorkspace) => {
+            Some(MobileTarget::NewWorkspace) => {
                 self.mobile_switcher_suspended = true;
                 self.record_binding(keybindings::KeybindAction::NewWorkspace, outcome);
                 None
             }
-            Some(ClientMobileTarget::Workspace { workspace_id }) => {
+            Some(MobileTarget::Workspace { workspace_id }) => {
                 Some(crate::actions::Action::WorkspaceFocus(
                     crate::actions::WorkspaceTarget { workspace_id },
                 ))
             }
-            Some(ClientMobileTarget::Tab { tab_id }) => Some(crate::actions::Action::TabFocus(
+            Some(MobileTarget::Tab { tab_id }) => Some(crate::actions::Action::TabFocus(
                 crate::actions::TabTarget { tab_id },
             )),
-            Some(ClientMobileTarget::NewTab) => {
+            Some(MobileTarget::NewTab) => {
                 self.mobile_switcher_suspended = true;
                 self.record_binding(keybindings::KeybindAction::NewTab, outcome);
                 None
@@ -448,7 +448,7 @@ impl ClientShellState {
         };
         if let Some(method) = method {
             self.push_endpoint_method(method, outcome);
-            self.mode = ClientShellMode::Terminal;
+            self.mode = ShellMode::Terminal;
             self.navigate_workspace_id = None;
         }
         outcome.repaint = true;

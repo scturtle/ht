@@ -2,13 +2,13 @@
 
 use super::*;
 
-impl ClientNavigatorRow {
+impl NavigatorRow {
     pub(super) fn is_pane(&self) -> bool {
-        matches!(self.target, ClientNavigatorTarget::Pane { .. })
+        matches!(self.target, NavigatorTarget::Pane { .. })
     }
 }
 
-pub(super) fn navigator_rows(endpoint: &ClientShellEndpoint) -> Vec<ClientNavigatorRow> {
+pub(super) fn navigator_rows(endpoint: &ShellEndpoint) -> Vec<NavigatorRow> {
     let mut rows = Vec::new();
 
     if let Some(snapshot) = endpoint.snapshot.as_deref() {
@@ -33,7 +33,7 @@ pub(super) fn navigator_rows(endpoint: &ClientShellEndpoint) -> Vec<ClientNaviga
                 .push(pane);
         }
         for workspace in &snapshot.workspaces {
-            rows.push(ClientNavigatorRow {
+            rows.push(NavigatorRow {
                 depth: 0,
                 label: workspace.label.clone(),
                 meta: String::new(),
@@ -42,7 +42,7 @@ pub(super) fn navigator_rows(endpoint: &ClientShellEndpoint) -> Vec<ClientNaviga
                 status: None,
                 current: false,
                 active_tab: false,
-                target: ClientNavigatorTarget::Workspace {
+                target: NavigatorTarget::Workspace {
                     workspace_id: workspace.workspace_id.clone(),
                 },
             });
@@ -85,7 +85,7 @@ pub(super) fn navigator_rows(endpoint: &ClientShellEndpoint) -> Vec<ClientNaviga
                         .as_deref()
                         .or(pane.cwd.as_deref())
                         .unwrap_or_default();
-                    rows.push(ClientNavigatorRow {
+                    rows.push(NavigatorRow {
                         depth: 1,
                         label,
                         meta: meta.to_owned(),
@@ -94,7 +94,7 @@ pub(super) fn navigator_rows(endpoint: &ClientShellEndpoint) -> Vec<ClientNaviga
                         status: agent.map(|agent| agent.agent_status),
                         current: snapshot.focused_pane_id.as_deref() == Some(&pane.pane_id),
                         active_tab: tab.focused,
-                        target: ClientNavigatorTarget::Pane {
+                        target: NavigatorTarget::Pane {
                             pane_id: pane.pane_id.clone(),
                         },
                     });
@@ -107,21 +107,21 @@ pub(super) fn navigator_rows(endpoint: &ClientShellEndpoint) -> Vec<ClientNaviga
 }
 
 pub(super) fn navigator_selected_index(
-    rows: &[ClientNavigatorRow],
-    navigator: &ClientNavigatorOverlay,
+    rows: &[NavigatorRow],
+    navigator: &NavigatorOverlay,
 ) -> Option<usize> {
     match navigator.selected.as_ref() {
         Some(target) => rows.iter().position(|row| row.target == *target),
         None => rows
             .iter()
-            .position(ClientNavigatorRow::is_pane)
+            .position(NavigatorRow::is_pane)
             .or_else(|| (!rows.is_empty()).then_some(0)),
     }
 }
 
 pub(super) fn selected_navigator_target(
-    rows: &[ClientNavigatorRow],
-    navigator: &ClientNavigatorOverlay,
-) -> Option<ClientNavigatorTarget> {
+    rows: &[NavigatorRow],
+    navigator: &NavigatorOverlay,
+) -> Option<NavigatorTarget> {
     navigator_selected_index(rows, navigator).map(|index| rows[index].target.clone())
 }

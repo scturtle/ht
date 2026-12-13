@@ -1,10 +1,10 @@
 use std::time::{Duration, Instant};
 
-pub(super) struct ClientLoopTimer {
+pub(super) struct LoopTimer {
     deadline: Option<Instant>,
 }
 
-impl ClientLoopTimer {
+impl LoopTimer {
     pub(super) fn new() -> Self {
         Self { deadline: None }
     }
@@ -31,7 +31,7 @@ mod tests {
     fn incoming_events_do_not_postpone_timer_deadline() {
         let start = Instant::now();
         let delay = Duration::from_millis(100);
-        let mut timer = ClientLoopTimer::new();
+        let mut timer = LoopTimer::new();
 
         let first_deadline = timer.deadline(start, delay);
         assert_eq!(
@@ -57,7 +57,7 @@ mod tests {
     #[test]
     fn earlier_client_work_can_pull_the_timer_deadline_forward() {
         let start = Instant::now();
-        let mut timer = ClientLoopTimer::new();
+        let mut timer = LoopTimer::new();
 
         assert_eq!(
             timer.deadline(start, Duration::from_millis(100)),

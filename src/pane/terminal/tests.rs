@@ -2205,7 +2205,7 @@ fn ghostty_kitty_pane_preserves_legacy_ctrl_alt_letter() {
     pane.process_pty_bytes(pane_id, b"\x1b[>5u");
 
     let mut events = crate::raw_input::parse_raw_input_bytes_sync(b"\x1b\x06");
-    let crate::raw_input::RawInputEvent::Key(key) = events.remove(0) else {
+    let crate::raw_input::InputEvent::Key(key) = events.remove(0) else {
         panic!("expected key event");
     };
     let encoded = pane.encode_terminal_key(&key);

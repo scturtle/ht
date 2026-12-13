@@ -2,13 +2,13 @@ use super::*;
 
 #[test]
 fn a_new_projection_epoch_accepts_restarted_revisions_but_its_stale_updates_do_not() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
     let mut old = snapshot();
     old.revision = 80;
     assert!(state.set_snapshot(Box::new(old)));
     let mut paint = surface();
     paint.projection_revision = 80;
-    state.set_pane_surface(paint);
+    state.set_surface(paint);
     assert!(state.compose(100, 28).is_some());
     let mut fresh = snapshot();
     fresh.boot_id = "replacement-projection".into();
@@ -16,7 +16,7 @@ fn a_new_projection_epoch_accepts_restarted_revisions_but_its_stale_updates_do_n
     assert_eq!(state.endpoint.snapshot.as_ref().unwrap().revision, 1);
     let mut paint = surface();
     paint.boot_id = fresh.boot_id.clone();
-    state.set_pane_surface(paint);
+    state.set_surface(paint);
     assert!(state.compose(100, 28).is_some());
     fresh.revision = 0;
     assert!(!state.set_snapshot(Box::new(fresh)));
@@ -26,7 +26,7 @@ fn a_new_projection_epoch_accepts_restarted_revisions_but_its_stale_updates_do_n
 #[test]
 fn core_config_reload_stays_local() {
     let mut state = state_with_snapshot(snapshot());
-    let mut outcome = ClientShellInput::default();
+    let mut outcome = InputOutcome::default();
     state.record_binding(keybindings::KeybindAction::ReloadConfig, &mut outcome);
     assert!(outcome.refresh_host_colors);
     assert!(
@@ -35,8 +35,8 @@ fn core_config_reload_stays_local() {
     );
 }
 
-fn request_id(actions: &[ClientShellAction]) -> &str {
-    let [ClientShellAction::Endpoint { request, .. }] = actions else {
+fn request_id(actions: &[ShellAction]) -> &str {
+    let [ShellAction::Endpoint { request, .. }] = actions else {
         panic!("expected one endpoint request");
     };
     &request.id
@@ -46,7 +46,7 @@ fn request_id(actions: &[ClientShellAction]) -> &str {
 fn scroll_reply_and_surface_can_arrive_in_either_order_without_losing_the_queued_offset() {
     let paint_at = |offset, max| {
         let mut paint = surface();
-        paint.panes[0].scroll = Some(crate::protocol::PaneSurfaceScrollMetrics {
+        paint.panes[0].scroll = Some(crate::protocol::SurfaceScrollMetrics {
             offset_from_bottom: offset,
             max_offset_from_bottom: max,
             viewport_rows: 2,
@@ -55,16 +55,16 @@ fn scroll_reply_and_surface_can_arrive_in_either_order_without_losing_the_queued
     };
     for surface_first in [true, false] {
         let mut state = state_with_snapshot(snapshot());
-        let mut first = ClientShellInput::default();
+        let mut first = InputOutcome::default();
         state.push_pane_scroll_offset("pane_1".into(), 10, &mut first);
-        let mut queued = ClientShellInput::default();
+        let mut queued = InputOutcome::default();
         for offset in [20, 40] {
             state.push_pane_scroll_offset("pane_1".into(), offset, &mut queued);
         }
         assert!(queued.actions.is_empty());
         if surface_first {
             // Even the latest target is satisfied at the current history limit.
-            state.set_pane_surface(paint_at(10, 10));
+            state.set_surface(paint_at(10, 10));
             assert!(!state.pane_scroll.has_target("pane_1"));
         }
         let (_, next) = state.handle_endpoint_result(
@@ -73,18 +73,18 @@ fn scroll_reply_and_surface_can_arrive_in_either_order_without_losing_the_queued
             Ok(pane_scroll_result(10)),
         );
         assert!(
-            matches!(next.as_slice(), [ClientShellAction::Endpoint { request, .. }]
+            matches!(next.as_slice(), [ShellAction::Endpoint { request, .. }]
             if matches!(&request.action, crate::actions::Action::PaneScroll(p) if p.offset_from_bottom == 40))
         );
         if surface_first {
-            state.set_pane_surface(paint_at(40, 50));
+            state.set_surface(paint_at(40, 50));
         }
         let (_, more) =
             state.handle_endpoint_result("boot-1", request_id(&next), Ok(pane_scroll_result(40)));
         assert!(more.is_empty());
         assert_eq!(state.pane_scroll.has_target("pane_1"), !surface_first);
         if !surface_first {
-            state.set_pane_surface(paint_at(40, 50));
+            state.set_surface(paint_at(40, 50));
             assert!(!state.pane_scroll.has_target("pane_1"));
         }
     }
@@ -93,9 +93,9 @@ fn scroll_reply_and_surface_can_arrive_in_either_order_without_losing_the_queued
 #[test]
 fn a_new_revision_on_the_same_boot_preserves_pending_request_fences() {
     let mut state = state_with_snapshot(snapshot());
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     let boot_id = state.endpoint.snapshot.as_ref().unwrap().boot_id.clone();
-    let mut outcome = ClientShellInput::default();
+    let mut outcome = InputOutcome::default();
     state.push_endpoint_method(
         crate::actions::Action::PaneFocus(crate::actions::PaneTarget {
             pane_id: "pane_1".into(),
@@ -130,19 +130,19 @@ fn pane_context_menu_always_offers_rename_and_can_clear_an_existing_label() {
         projected.panes[0].label = name;
         let mut state = state_with_snapshot(projected);
         state.open_tab_pane_context_menu("pane_1".into(), 0, 0);
-        let Some(ClientShellOverlay::ContextMenu(menu)) = state.overlay.as_ref() else {
+        let Some(Overlay::ContextMenu(menu)) = state.overlay.as_ref() else {
             panic!("expected a pane context menu");
         };
         let items = menu.items();
-        assert_eq!(items[0].action, ClientContextMenuAction::RenamePane);
+        assert_eq!(items[0].action, ContextMenuAction::RenamePane);
         let clear = items
             .iter()
-            .position(|item| item.action == ClientContextMenuAction::ClearPaneName);
+            .position(|item| item.action == ContextMenuAction::ClearPaneName);
         assert_eq!(clear.is_some(), labeled);
         if let Some(clear) = clear {
-            let mut outcome = ClientShellInput::default();
+            let mut outcome = InputOutcome::default();
             state.activate_context_menu_item(clear, &mut outcome);
-            let [ClientShellAction::Endpoint { request, .. }] = &outcome.actions[..] else {
+            let [ShellAction::Endpoint { request, .. }] = &outcome.actions[..] else {
                 panic!("clear must enqueue a pane rename");
             };
             assert!(
@@ -159,7 +159,7 @@ fn edit_scrollback_binding_targets_the_focused_pane() {
     let result = state.handle_input_bytes(b"\x01e");
     assert!(result.requests.is_empty());
     assert!(matches!(&result.actions[..],
-        [ClientShellAction::Endpoint { request, .. }]
+        [ShellAction::Endpoint { request, .. }]
             if matches!(&request.action, crate::actions::Action::PaneEditScrollback(p)
                 if p.pane_id == "pane_1")));
 }
@@ -168,8 +168,8 @@ fn edit_scrollback_binding_targets_the_focused_pane() {
 fn local_selection_does_not_need_an_endpoint_activation_event() {
     let mut state = state_with_snapshot(snapshot());
     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-    tx.try_send(crate::client::ClientLoopEvent::Timer).unwrap();
-    let mut outcome = ClientShellInput::default();
+    tx.try_send(crate::client::LoopEvent::Timer).unwrap();
+    let mut outcome = InputOutcome::default();
     state.push_endpoint_method(
         crate::actions::Action::WorkspaceFocus(crate::actions::WorkspaceTarget {
             workspace_id: "ws_1".into(),
@@ -177,12 +177,9 @@ fn local_selection_does_not_need_an_endpoint_activation_event() {
         &mut outcome,
     );
     assert!(
-        matches!(&outcome.actions[..],[ClientShellAction::Endpoint {request,..}] if matches!(request.action,crate::actions::Action::WorkspaceFocus(_)))
+        matches!(&outcome.actions[..],[ShellAction::Endpoint {request,..}] if matches!(request.action,crate::actions::Action::WorkspaceFocus(_)))
     );
-    assert!(matches!(
-        rx.try_recv(),
-        Ok(crate::client::ClientLoopEvent::Timer)
-    ));
+    assert!(matches!(rx.try_recv(), Ok(crate::client::LoopEvent::Timer)));
 }
 
 #[test]
@@ -192,13 +189,13 @@ fn dispatcher_cancels_requests_when_the_endpoint_queue_closes() {
 
     {
         let mut state = state_with_snapshot(snapshot());
-        state.set_pane_surface(surface());
+        state.set_surface(surface());
         let actions = workspace_focus_actions(&mut state, "ws_1");
         let (handle, probe) = crate::client::core::test_support::endpoint();
         drop(probe);
         let mut endpoints = EndpointConnection::new(handle);
         let mut commands = EndpointCommands::default();
-        let repaint = crate::client::shell_runtime::dispatch_client_shell_actions(
+        let repaint = crate::client::shell_runtime::dispatch_actions(
             actions,
             &mut commands,
             &mut endpoints,
@@ -221,7 +218,7 @@ fn old_boot_queued_request_is_cancelled_without_blocking_the_current_boot() {
     use crate::client::endpoint_commands::EndpointCommands;
 
     let mut state = state_with_snapshot(snapshot());
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     let actions = workspace_focus_actions(&mut state, "ws_stale");
     let stale_id = request_id(&actions).to_owned();
     let mut replacement = snapshot();
@@ -231,7 +228,7 @@ fn old_boot_queued_request_is_cancelled_without_blocking_the_current_boot() {
     let current_id = request_id(&current).to_owned();
     let mut commands = EndpointCommands::default();
     for action in actions.into_iter().chain(current) {
-        let ClientShellAction::Endpoint { boot_id, request } = action else {
+        let ShellAction::Endpoint { boot_id, request } = action else {
             panic!("expected endpoint request");
         };
         commands.enqueue(boot_id, request);
@@ -254,14 +251,14 @@ fn old_boot_queued_request_is_cancelled_without_blocking_the_current_boot() {
 #[test]
 fn unexpected_selection_reply_shows_a_notice_until_its_deadline() {
     let mut state = state_with_snapshot(snapshot());
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     state.config.toast.clipboard_enabled = false;
     state.selection.range = Some(crate::selection::Selection::absolute_range(
         "pane_1".into(),
         (0, 0),
         (0, 2),
     ));
-    let mut outcome = ClientShellInput::default();
+    let mut outcome = InputOutcome::default();
     state.request_selection_copy(&mut outcome, false);
     let (repaint, actions) = state.handle_endpoint_result(
         "boot-1",
@@ -281,7 +278,7 @@ fn unexpected_selection_reply_shows_a_notice_until_its_deadline() {
 #[test]
 fn failed_selection_copy_does_not_send_terminal_input() {
     let mut state = state_with_snapshot(snapshot());
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     state.selection.range = Some(crate::selection::Selection::absolute_range(
         "pane_1".into(),
         (0, 0),
@@ -301,7 +298,7 @@ fn failed_selection_copy_does_not_send_terminal_input() {
             message: "selection text is unavailable".into(),
         }),
     ] {
-        let mut outcome = ClientShellInput::default();
+        let mut outcome = InputOutcome::default();
         state.request_selection_copy(&mut outcome, false);
         let (_, actions) =
             state.handle_endpoint_result("boot-1", request_id(&outcome.actions), result);
@@ -310,11 +307,8 @@ fn failed_selection_copy_does_not_send_terminal_input() {
     }
 }
 
-fn workspace_focus_actions(
-    state: &mut ClientShellState,
-    workspace_id: &str,
-) -> Vec<ClientShellAction> {
-    let mut outcome = ClientShellInput::default();
+fn workspace_focus_actions(state: &mut ShellState, workspace_id: &str) -> Vec<ShellAction> {
+    let mut outcome = InputOutcome::default();
     state.push_endpoint_method(
         crate::actions::Action::WorkspaceFocus(crate::actions::WorkspaceTarget {
             workspace_id: workspace_id.into(),

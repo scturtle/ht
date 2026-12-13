@@ -1,7 +1,7 @@
 use super::session::replay_lines;
 use super::view::View;
 use super::*;
-use crate::{layout::PaneId, protocol::ClientSurfaceSize};
+use crate::{layout::PaneId, protocol::SurfaceSize};
 use ratatui::layout::Rect;
 use serde_json::json;
 use std::collections::HashMap;
@@ -170,9 +170,7 @@ fn queued_input_memory_is_bounded() {
     let (mut endpoint, _receiver) = endpoint();
     let paste = CoreCommand::PaneInput {
         pane_id: "opaque/terminal".into(),
-        events: vec![crate::protocol::ClientPaneInputEvent::Paste(
-            "a".repeat(512 * 1024),
-        )],
+        events: vec![crate::protocol::PaneInput::Paste("a".repeat(512 * 1024))],
     };
     let mut accepted = 0;
     while endpoint.send(paste.clone()).is_ok() {
@@ -367,7 +365,7 @@ fn fixture(count: usize) -> (model::Model, HashMap<PaneId, view::View>) {
 
 #[test]
 fn retained_projection_keeps_hidden_status_updates_from_freezing_client_overlays() {
-    use crate::client::shell::{ClientShellConfig, ClientShellState};
+    use crate::client::shell::{ShellConfig, ShellState};
     let (mut model, views) = fixture(1);
     let hidden = model.add_test_tab(
         "space",
@@ -375,15 +373,15 @@ fn retained_projection_keeps_hidden_status_updates_from_freezing_client_overlays
         [json!({"address":"hidden","state":"live"})],
     )[0];
     let mut renderer = view::Renderer::new().unwrap();
-    let size = ClientSurfaceSize {
+    let size = SurfaceSize {
         cols: 120,
         rows: 40,
     };
     let first = renderer.compose(&model, &views, size).unwrap();
     let config = toml::from_str("[keys]\nrename_workspace = 'f8'\n").unwrap();
-    let mut shell = ClientShellState::new(ClientShellConfig::from_config(&config));
+    let mut shell = ShellState::new(ShellConfig::from_config(&config));
     shell.set_snapshot(Box::new(model.snapshot()));
-    shell.set_pane_surface(first.clone());
+    shell.set_surface(first.clone());
     assert!(shell.compose(120, 40).is_some());
     model.records.get_mut(&hidden).unwrap().facts["status"] = json!({"state":"working"});
     model.revision += 1;
@@ -398,7 +396,7 @@ fn retained_projection_keeps_hidden_status_updates_from_freezing_client_overlays
     assert_eq!(first.panes, retained.panes);
     assert_eq!(retained.projection_revision, model.revision);
     assert!(retained.surface_revision > first.surface_revision);
-    shell.set_pane_surface(retained);
+    shell.set_surface(retained);
     assert!(shell.handle_input_bytes(b"\x1b[19~").repaint);
     let frame = shell
         .compose(120, 40)
@@ -413,7 +411,7 @@ fn retained_projection_keeps_hidden_status_updates_from_freezing_client_overlays
 
 #[test]
 fn pane_name_updates_reuse_retained_surface_and_original_rename_dialog() {
-    use crate::client::shell::{ClientShellConfig, ClientShellState};
+    use crate::client::shell::{ShellConfig, ShellState};
     let (mut model, views) = fixture(1);
     let id = model.focused().unwrap();
     let mut renderer = view::Renderer::new().unwrap();
@@ -421,7 +419,7 @@ fn pane_name_updates_reuse_retained_surface_and_original_rename_dialog() {
         .compose(
             &model,
             &views,
-            ClientSurfaceSize {
+            SurfaceSize {
                 cols: 120,
                 rows: 40,
             },
@@ -435,9 +433,9 @@ fn pane_name_updates_reuse_retained_surface_and_original_rename_dialog() {
     assert_eq!(retained.frame, first.frame);
     assert_eq!(retained.panes, first.panes);
     let config = toml::from_str("[keys]\nrename_pane = 'f8'\n").unwrap();
-    let mut shell = ClientShellState::new(ClientShellConfig::from_config(&config));
+    let mut shell = ShellState::new(ShellConfig::from_config(&config));
     shell.set_snapshot(Box::new(model.snapshot()));
-    shell.set_pane_surface(retained);
+    shell.set_surface(retained);
     assert!(shell.handle_input_bytes(b"\x1b[19~").repaint);
     let frame = shell.compose(120, 40).unwrap();
     let text = frame
@@ -452,7 +450,7 @@ fn pane_name_updates_reuse_retained_surface_and_original_rename_dialog() {
 fn reused_renderer_retains_semantic_cells_not_backend_diff_residue() {
     let (model, mut views) = fixture(1);
     let id = model.focused().unwrap();
-    let size = ClientSurfaceSize {
+    let size = SurfaceSize {
         cols: 120,
         rows: 40,
     };
@@ -492,7 +490,7 @@ fn hidden_output_updates_parser_without_presentation_invalidation() {
 fn presentation_surface_preserves_geometry_and_cannot_infer_agent_status() {
     let (model, views) = fixture(15);
     let mut renderer = view::Renderer::new().unwrap();
-    let size = ClientSurfaceSize {
+    let size = SurfaceSize {
         cols: 120,
         rows: 40,
     };
@@ -552,7 +550,7 @@ fn render_scale_profile_core() {
             }
         }
         let mut renderer = view::Renderer::new().unwrap();
-        let size = ClientSurfaceSize {
+        let size = SurfaceSize {
             cols: 120,
             rows: 40,
         };
@@ -581,7 +579,7 @@ fn render_stage_profile() {
     for count in [1, 15] {
         let (model, views) = fixture(count);
         let mut renderer = view::Renderer::new().unwrap();
-        let size = ClientSurfaceSize {
+        let size = SurfaceSize {
             cols: 120,
             rows: 40,
         };

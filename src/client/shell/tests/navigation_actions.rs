@@ -24,20 +24,20 @@ fn tab_wheel_wraps_in_workspace_order_and_ignores_missing_focus() {
 
 #[test]
 fn mouse_hits_use_stable_workspace_tab_and_pane_ids() {
-    let config = ClientShellConfig::from_config(&Config::default());
-    let mut state = ClientShellState::new(config);
+    let config = ShellConfig::from_config(&Config::default());
+    let mut state = ShellState::new(config);
     state.set_snapshot(Box::new(snapshot()));
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     state.compose(106, 20).expect("composed frame");
 
-    let pane = state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+    let pane = state.handle_input(vec![InputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: state.hits.panes[0].inner_rect.x,
         row: 1,
         modifiers: KeyModifiers::empty(),
     })]);
     assert!(pane.requests.is_empty());
-    let [ClientShellAction::Endpoint { request, .. }] = &pane.actions[..] else {
+    let [ShellAction::Endpoint { request, .. }] = &pane.actions[..] else {
         panic!("pane click should use the endpoint API");
     };
     assert!(matches!(
@@ -49,9 +49,9 @@ fn mouse_hits_use_stable_workspace_tab_and_pane_ids() {
 #[test]
 fn last_pane_routes_to_the_adapter_without_guessing_from_snapshots() {
     let mut state = state_with_snapshot(snapshot());
-    let mut last = ClientShellInput::default();
+    let mut last = InputOutcome::default();
     state.record_binding(keybindings::KeybindAction::LastPane, &mut last);
-    let [ClientShellAction::Endpoint { request, .. }] = &last.actions[..] else {
+    let [ShellAction::Endpoint { request, .. }] = &last.actions[..] else {
         panic!("last pane should use the adapter's focus history");
     };
     assert!(matches!(
@@ -68,27 +68,27 @@ fn workspace_actions_preserve_selected_target_without_confirmation() {
     second.label = "second".into();
     second.focused = false;
     snapshot.workspaces.push(second);
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(snapshot));
-    state.mode = ClientShellMode::Navigate;
+    state.mode = ShellMode::Navigate;
     state.navigate_workspace_id = state.navigation_target("ws_2");
 
-    let rename = state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+    let rename = state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
         KeyCode::Char('w'),
         KeyModifiers::SHIFT,
     ))]);
     assert!(rename.actions.is_empty());
     assert!(matches!(
         state.overlay.as_ref(),
-        Some(ClientShellOverlay::Rename(ClientRenameOverlay {
-            target: ClientRenameTarget::Workspace { workspace_id },
+        Some(Overlay::Rename(RenameOverlay {
+            target: RenameTarget::Workspace { workspace_id },
             ..
         })) if workspace_id == "ws_2"
     ));
     assert!(state.handle_input_bytes(&[0x15]).actions.is_empty());
     assert!(state.handle_input_bytes(b"renamed").actions.is_empty());
     let save = state.handle_input_bytes(b"\r");
-    let [ClientShellAction::Endpoint { request, .. }] = &save.actions[..] else {
+    let [ShellAction::Endpoint { request, .. }] = &save.actions[..] else {
         panic!("workspace rename should use endpoint API");
     };
     assert!(matches!(
@@ -98,10 +98,10 @@ fn workspace_actions_preserve_selected_target_without_confirmation() {
     ));
 
     state.navigate_workspace_id = state.navigation_target("ws_2");
-    let mut close = ClientShellInput::default();
+    let mut close = InputOutcome::default();
     state.record_binding(keybindings::KeybindAction::CloseWorkspace, &mut close);
     assert!(state.overlay.is_none());
-    let [ClientShellAction::Endpoint { request, .. }] = &close.actions[..] else {
+    let [ShellAction::Endpoint { request, .. }] = &close.actions[..] else {
         panic!("workspace close should use endpoint API");
     };
     assert!(matches!(
@@ -119,20 +119,20 @@ fn navigate_mode_selects_workspace_locally_then_focuses_by_stable_id() {
     second.label = "second".into();
     second.focused = false;
     snapshot.workspaces.push(second);
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(snapshot));
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
 
     state.compose(44, 20).expect("mobile layout");
     assert!(state.handle_input_bytes(&[0x01]).actions.is_empty());
     let enter_navigate = state.handle_input_bytes(b"w");
     assert!(enter_navigate.repaint);
-    assert_eq!(state.mode, ClientShellMode::Navigate);
+    assert_eq!(state.mode, ShellMode::Navigate);
     assert_eq!(state.navigate_workspace_id, state.navigation_target("ws_1"));
 
     let invalid = state.handle_input_bytes(b"9");
     assert!(invalid.actions.is_empty());
-    assert_eq!(state.mode, ClientShellMode::Navigate);
+    assert_eq!(state.mode, ShellMode::Navigate);
     assert_eq!(state.navigate_workspace_id, state.navigation_target("ws_1"));
 
     let move_selection = state.handle_input_bytes(b"\x1b[B");
@@ -153,7 +153,7 @@ fn navigate_mode_selects_workspace_locally_then_focuses_by_stable_id() {
     assert!(text.contains("switch"));
 
     let focus = state.handle_input_bytes(b"\r");
-    let [ClientShellAction::Endpoint { request, .. }] = &focus.actions[..] else {
+    let [ShellAction::Endpoint { request, .. }] = &focus.actions[..] else {
         panic!("selected workspace should use endpoint API");
     };
     assert!(matches!(
@@ -161,5 +161,5 @@ fn navigate_mode_selects_workspace_locally_then_focuses_by_stable_id() {
         crate::actions::Action::WorkspaceFocus(target)
             if target.workspace_id == "ws_2"
     ));
-    assert_eq!(state.mode, ClientShellMode::Terminal);
+    assert_eq!(state.mode, ShellMode::Terminal);
 }

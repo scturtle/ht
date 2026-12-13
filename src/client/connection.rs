@@ -1,7 +1,7 @@
 //! The UI's endpoint lifecycle. Core relay I/O and recovery live in `client::core`.
 use super::{
     core::EndpointHandle,
-    events::{ClientLoopEvent, CoreCommand},
+    events::{CoreCommand, LoopEvent},
 };
 use std::{
     io,
@@ -38,10 +38,10 @@ impl EndpointConnection {
     }
     /// Handle a synchronous failure before waiting for more events. The UI
     /// cannot send into its own bounded event queue without risking deadlock.
-    pub(super) fn take_send_failure(&mut self) -> Option<ClientLoopEvent> {
+    pub(super) fn take_send_failure(&mut self) -> Option<LoopEvent> {
         self.send_failure
             .take()
-            .map(|error| ClientLoopEvent::CoreStopped(Err(error)))
+            .map(|error| LoopEvent::CoreStopped(Err(error)))
     }
 }
 impl Drop for EndpointConnection {
@@ -69,7 +69,7 @@ mod tests {
         assert!(connection.take_send_failure().is_none());
         assert!(matches!(
             receiver.try_recv(),
-            Ok(ClientLoopEvent::CoreStopped(Ok(())))
+            Ok(LoopEvent::CoreStopped(Ok(())))
         ));
     }
 
@@ -78,7 +78,7 @@ mod tests {
         let (endpoint, probe) = endpoint();
         let (events, mut receiver) = tokio::sync::mpsc::channel(3);
         events
-            .try_send(ClientLoopEvent::Core(Box::new(CoreEvent::TerminalBell {
+            .try_send(LoopEvent::Core(Box::new(CoreEvent::TerminalBell {
                 count: 1,
             })))
             .unwrap();
@@ -87,11 +87,11 @@ mod tests {
             Err(io::Error::new(io::ErrorKind::TimedOut, "writer deadline")),
         );
         probe.finish(&events, Ok(()));
-        assert!(matches!(receiver.try_recv(), Ok(ClientLoopEvent::Core(_))));
+        assert!(matches!(receiver.try_recv(), Ok(LoopEvent::Core(_))));
         let mut connection = EndpointConnection::new(endpoint);
         assert!(!connection.send(CoreCommand::Focus { focused: false }));
         assert!(connection.take_send_failure().is_none());
-        let Ok(ClientLoopEvent::CoreStopped(Err(error))) = receiver.try_recv() else {
+        let Ok(LoopEvent::CoreStopped(Err(error))) = receiver.try_recv() else {
             panic!("expected the worker's original failure event");
         };
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
@@ -106,16 +106,14 @@ mod tests {
         let mut connection = EndpointConnection::new(endpoint);
         assert!(!connection.send(CoreCommand::PaneInput {
             pane_id: "terminal".into(),
-            events: vec![crate::protocol::ClientPaneInputEvent::Paste(
-                "a".repeat(1024 * 1024)
-            )],
+            events: vec![crate::protocol::PaneInput::Paste("a".repeat(1024 * 1024))],
         }));
         assert!(!connection.is_connected());
         assert!(!connection.send(CoreCommand::Focus { focused: false }));
         let (events, mut receiver) = tokio::sync::mpsc::channel(1);
         probe.finish(&events, Ok(()));
         assert!(receiver.try_recv().is_err());
-        let Some(ClientLoopEvent::CoreStopped(Err(error))) = connection.take_send_failure() else {
+        let Some(LoopEvent::CoreStopped(Err(error))) = connection.take_send_failure() else {
             panic!("expected a synchronous failure event");
         };
         assert_eq!(error.to_string(), "Core input exceeds 1 MiB");

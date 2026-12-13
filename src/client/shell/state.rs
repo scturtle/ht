@@ -4,7 +4,7 @@ use super::*;
 pub(super) const MIN_TAB_WIDTH: u16 = 8;
 pub(super) const NEW_TAB_WIDTH: u16 = 3;
 
-pub(crate) struct ClientShellConfig {
+pub(crate) struct ShellConfig {
     pub(super) mobile_width_threshold: u16,
     pub(super) tab_bar_position: TabBarPositionConfig,
     pub(super) status_indicators: crate::config::StatusIndicatorStyle,
@@ -17,24 +17,24 @@ pub(crate) struct ClientShellConfig {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct ClientShellLayout {
+pub(super) struct ShellLayout {
     pub tab_bar: Rect,
     pub mobile_header: Rect,
-    pub pane_surface: Rect,
+    pub surface: Rect,
 }
 
-impl ClientShellLayout {
+impl ShellLayout {
     pub(super) fn mode_bar_area(self) -> Rect {
-        if !self.tab_bar.is_empty() && self.tab_bar.y >= self.pane_surface.bottom() {
+        if !self.tab_bar.is_empty() && self.tab_bar.y >= self.surface.bottom() {
             self.tab_bar
         } else {
-            self.pane_surface
+            self.surface
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum ClientMobileTarget {
+pub(super) enum MobileTarget {
     NewWorkspace,
     Workspace { workspace_id: String },
     NewTab,
@@ -52,7 +52,7 @@ pub(super) struct ShellHitMap {
     pub(super) tab_scroll_right: Rect,
     pub(super) mobile_switch: Rect,
     pub(super) mobile_close: Rect,
-    pub(super) mobile_targets: Vec<(Rect, ClientMobileTarget)>,
+    pub(super) mobile_targets: Vec<(Rect, MobileTarget)>,
     pub(super) mobile_max_scroll: usize,
     pub(super) global_launcher: Rect,
     pub(super) notification_toast: Rect,
@@ -62,7 +62,7 @@ pub(super) struct ShellHitMap {
     pub(super) overlay_clear: Rect,
     pub(super) overlay_cancel: Rect,
     pub(super) navigator_popup: Rect,
-    pub(super) navigator_rows: Vec<(Rect, ClientNavigatorTarget)>,
+    pub(super) navigator_rows: Vec<(Rect, NavigatorTarget)>,
     pub(super) navigator_scrollbar: Rect,
     pub(super) navigator_scroll_metrics: Option<crate::pane::ScrollMetrics>,
     pub(super) help_popup: Rect,
@@ -84,21 +84,21 @@ pub(super) struct PaneHit {
     pub(super) pixel_height: u32,
 }
 
-pub(super) struct ClientPaneMouseGesture {
+pub(super) struct PaneMouseGesture {
     pub(super) hit: PaneHit,
     pub(super) button: crossterm::event::MouseButton,
     pub(super) last_modifiers: crossterm::event::KeyModifiers,
-    pub(super) last_position: crate::protocol::ClientMousePosition,
+    pub(super) last_position: crate::protocol::MousePosition,
 }
 
-pub(super) struct ClientTabPress {
+pub(super) struct TabPress {
     pub(super) tab_id: String,
     pub(super) pane_id: Option<String>,
     pub(super) workspace_id: String,
     pub(super) start_column: u16,
 }
 
-pub(super) enum ClientChromeDrag {
+pub(super) enum ChromeDrag {
     LocalScrollbar {
         target: LocalScrollTarget,
         grab_row_offset: u16,
@@ -117,7 +117,7 @@ pub(super) enum ClientChromeDrag {
 }
 
 #[derive(Debug)]
-pub(crate) enum ClientShellAction {
+pub(crate) enum ShellAction {
     Endpoint {
         boot_id: String,
         request: Box<crate::actions::ActionRequest>,
@@ -128,17 +128,17 @@ pub(crate) enum ClientShellAction {
 }
 
 #[derive(Default)]
-pub(crate) struct ClientShellInput {
+pub(crate) struct InputOutcome {
     pub detach: bool,
     pub repaint: bool,
     pub resize: bool,
     pub refresh_host_colors: bool,
     pub requests: Vec<CoreCommand>,
-    pub actions: Vec<ClientShellAction>,
+    pub actions: Vec<ShellAction>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ClientShellMode {
+pub(super) enum ShellMode {
     Terminal,
     Prefix,
     Navigate,
@@ -146,7 +146,7 @@ pub(super) enum ClientShellMode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ClientShellOverlayKind {
+pub(super) enum OverlayKind {
     Rename,
     Help,
     Navigator,
@@ -155,7 +155,7 @@ pub(super) enum ClientShellOverlayKind {
 }
 
 #[derive(Debug)]
-pub(super) enum ClientRenameTarget {
+pub(super) enum RenameTarget {
     Workspace {
         workspace_id: String,
     },
@@ -170,20 +170,20 @@ pub(super) enum ClientRenameTarget {
 }
 
 #[derive(Debug)]
-pub(super) struct ClientRenameOverlay {
+pub(super) struct RenameOverlay {
     pub(super) title: &'static str,
     pub(super) input: TextEditor,
-    pub(super) target: ClientRenameTarget,
+    pub(super) target: RenameTarget,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum ClientNavigatorTarget {
+pub(super) enum NavigatorTarget {
     Workspace { workspace_id: String },
     Pane { pane_id: String },
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct ClientNavigatorRow {
+pub(super) struct NavigatorRow {
     pub(super) depth: u8,
     pub(super) label: String,
     pub(super) meta: String,
@@ -192,29 +192,29 @@ pub(super) struct ClientNavigatorRow {
     pub(super) status: Option<crate::actions::AgentStatus>,
     pub(super) current: bool,
     pub(super) active_tab: bool,
-    pub(super) target: ClientNavigatorTarget,
+    pub(super) target: NavigatorTarget,
 }
 
 #[derive(Debug, Default)]
-pub(super) struct ClientNavigatorOverlay {
-    pub(super) selected: Option<ClientNavigatorTarget>,
+pub(super) struct NavigatorOverlay {
+    pub(super) selected: Option<NavigatorTarget>,
     pub(super) scroll: usize,
 }
 
 #[derive(Debug)]
-pub(super) struct ClientHelpOverlay {
+pub(super) struct HelpOverlay {
     pub(super) query: TextEditor,
     pub(super) search_focused: bool,
     pub(super) scroll: usize,
 }
 
 #[derive(Debug)]
-pub(super) struct ClientGlobalMenuOverlay {
+pub(super) struct GlobalMenuOverlay {
     pub(super) highlighted: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ClientContextMenuAction {
+pub(super) enum ContextMenuAction {
     Rename,
     Close,
     NewTab,
@@ -225,7 +225,7 @@ pub(super) enum ClientContextMenuAction {
 }
 
 #[derive(Debug)]
-pub(super) enum ClientContextMenuTarget {
+pub(super) enum ContextMenuTarget {
     Workspace {
         workspace_id: String,
     },
@@ -242,35 +242,35 @@ pub(super) enum ClientContextMenuTarget {
 }
 
 #[derive(Debug)]
-pub(super) struct ClientContextMenuOverlay {
-    pub(super) target: ClientContextMenuTarget,
+pub(super) struct ContextMenuOverlay {
+    pub(super) target: ContextMenuTarget,
     pub(super) x: u16,
     pub(super) y: u16,
     pub(super) highlighted: usize,
 }
 
-pub(super) struct ClientContextMenuItem {
+pub(super) struct ContextMenuItem {
     pub(super) label: &'static str,
-    pub(super) action: ClientContextMenuAction,
+    pub(super) action: ContextMenuAction,
 }
 
 #[derive(Debug)]
-pub(super) enum ClientShellOverlay {
-    Rename(ClientRenameOverlay),
-    Help(ClientHelpOverlay),
-    Navigator(ClientNavigatorOverlay),
-    ContextMenu(ClientContextMenuOverlay),
-    GlobalMenu(ClientGlobalMenuOverlay),
+pub(super) enum Overlay {
+    Rename(RenameOverlay),
+    Help(HelpOverlay),
+    Navigator(NavigatorOverlay),
+    ContextMenu(ContextMenuOverlay),
+    GlobalMenu(GlobalMenuOverlay),
 }
 
-impl ClientShellOverlay {
-    pub(super) fn kind(&self) -> ClientShellOverlayKind {
+impl Overlay {
+    pub(super) fn kind(&self) -> OverlayKind {
         match self {
-            Self::Rename(_) => ClientShellOverlayKind::Rename,
-            Self::Help(_) => ClientShellOverlayKind::Help,
-            Self::Navigator(_) => ClientShellOverlayKind::Navigator,
-            Self::ContextMenu(_) => ClientShellOverlayKind::ContextMenu,
-            Self::GlobalMenu(_) => ClientShellOverlayKind::GlobalMenu,
+            Self::Rename(_) => OverlayKind::Rename,
+            Self::Help(_) => OverlayKind::Help,
+            Self::Navigator(_) => OverlayKind::Navigator,
+            Self::ContextMenu(_) => OverlayKind::ContextMenu,
+            Self::GlobalMenu(_) => OverlayKind::GlobalMenu,
         }
     }
 }
@@ -311,16 +311,16 @@ pub(super) struct PendingEndpointRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct ClientInputContext {
-    pub(super) mode: ClientShellMode,
-    pub(super) overlay: Option<ClientShellOverlayKind>,
+pub(super) struct InputContext {
+    pub(super) mode: ShellMode,
+    pub(super) overlay: Option<OverlayKind>,
     pub(super) retained_selection: bool,
 }
 
-type ClientInputLeases = crate::input::InputLeaseTable<ClientInputContext, String>;
+type InputLeases = crate::input::InputLeaseTable<InputContext, String>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ClientCopySelection {
+pub(super) enum CopySelection {
     Character {
         anchor: crate::actions::PaneTextPoint,
     },
@@ -330,13 +330,13 @@ pub(super) enum ClientCopySelection {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct ClientCopySearchPrompt {
+pub(super) struct CopySearchPrompt {
     pub(super) direction: crate::actions::PaneCopySearchDirection,
     pub(super) query: TextEditor,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum ClientCopyOperation {
+pub(super) enum CopyOperation {
     Motion(crate::actions::PaneCopyMotion),
     Search {
         query: String,
@@ -345,7 +345,7 @@ pub(super) enum ClientCopyOperation {
     },
 }
 
-pub(super) struct ClientCopySearchResult {
+pub(super) struct CopySearchResult {
     pub(super) content_revision: u64,
     pub(super) matches: Vec<crate::actions::PaneTextRange>,
     pub(super) total: u64,
@@ -354,7 +354,7 @@ pub(super) struct ClientCopySearchResult {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct ClientCopyModeState {
+pub(super) struct CopyModeState {
     pub(super) pane_id: String,
     pub(super) content_revision: u64,
     pub(super) geometry: (u16, u16),
@@ -362,8 +362,8 @@ pub(super) struct ClientCopyModeState {
     pub(super) cursor: crate::actions::PaneTextPoint,
     pub(super) offset_from_bottom: usize,
     pub(super) max_offset_from_bottom: usize,
-    pub(super) selection: Option<ClientCopySelection>,
-    pub(super) search_prompt: Option<ClientCopySearchPrompt>,
+    pub(super) selection: Option<CopySelection>,
+    pub(super) search_prompt: Option<CopySearchPrompt>,
     pub(super) search_query: String,
     pub(super) search_direction: Option<crate::actions::PaneCopySearchDirection>,
     pub(super) search_matches: Vec<crate::actions::PaneTextRange>,
@@ -399,13 +399,13 @@ impl TabBarState {
     }
 }
 
-pub(crate) struct ClientShellState {
-    pub(super) config: ClientShellConfig,
-    pub(super) pane_surface: Option<PaneSurfaceFrame>,
+pub(crate) struct ShellState {
+    pub(super) config: ShellConfig,
+    pub(super) surface: Option<Surface>,
     pub(super) graphics: crate::kitty_graphics::surface::ClientState,
     pub(super) graphics_cell_size: crate::kitty_graphics::HostCellSize,
-    pub(super) chrome_drag: Option<ClientChromeDrag>,
-    pub(super) tab_press: Option<ClientTabPress>,
+    pub(super) chrome_drag: Option<ChromeDrag>,
+    pub(super) tab_press: Option<TabPress>,
     pub(super) tab_bar: TabBarState,
     pub(super) mobile_switcher_scroll: usize,
     pub(super) reveal_mobile_workspace: bool,
@@ -413,23 +413,23 @@ pub(crate) struct ClientShellState {
     pub(super) last_composed_size: Option<(u16, u16)>,
     pub(super) last_composed_at: Option<std::time::Instant>,
     pub(super) hits: ShellHitMap,
-    pub(super) endpoint: ClientShellEndpoint,
-    pub(super) mode: ClientShellMode,
+    pub(super) endpoint: ShellEndpoint,
+    pub(super) mode: ShellMode,
     pub(super) navigate_workspace_id: Option<WorkspaceNavigationTarget>,
     pub(super) pending_workspace_highlight: Option<PendingWorkspaceHighlight>,
-    pub(super) overlay: Option<ClientShellOverlay>,
-    pub(super) pane_mouse_gesture: Option<ClientPaneMouseGesture>,
+    pub(super) overlay: Option<Overlay>,
+    pub(super) pane_mouse_gesture: Option<PaneMouseGesture>,
     pub(super) link_hover: Option<super::link_hover::LinkHover>,
     pub(super) url_click_consumes_until_up: bool,
     /// The host terminal reports key releases (Kitty event types), so text
     /// presses can be tracked until their release arrives.
     pub(super) host_reports_key_releases: bool,
     pub(super) selection: selection::SelectionSession,
-    pub(super) copy_mode: Option<ClientCopyModeState>,
+    pub(super) copy_mode: Option<CopyModeState>,
     pub(super) copy_pipeline: copy_mode::CopyPipeline,
     pub(super) pane_scroll: pane_scroll::PaneScrollTracker,
     pub(super) host_mouse_pixels: Option<crate::client::host_terminal::HostPixels>,
-    pub(super) input_leases: ClientInputLeases,
+    pub(super) input_leases: InputLeases,
     pub(super) next_request_id: u64,
     pub(super) pending_requests: HashMap<String, PendingEndpointRequest>,
     pub(super) seen_notices: HashSet<NoticeKey>,
@@ -439,12 +439,12 @@ pub(crate) struct ClientShellState {
     pub(super) config_diagnostic: Option<String>,
 }
 
-impl ClientShellState {
-    pub(crate) fn new(mut config: ClientShellConfig) -> Self {
+impl ShellState {
+    pub(crate) fn new(mut config: ShellConfig) -> Self {
         let config_diagnostic = config.startup_config_diagnostic.take();
         Self {
             config,
-            pane_surface: None,
+            surface: None,
             graphics: crate::kitty_graphics::surface::ClientState::new(),
             graphics_cell_size: crate::kitty_graphics::HostCellSize {
                 width_px: 1,
@@ -459,8 +459,8 @@ impl ClientShellState {
             last_composed_size: None,
             last_composed_at: None,
             hits: ShellHitMap::default(),
-            endpoint: ClientShellEndpoint::default(),
-            mode: ClientShellMode::Terminal,
+            endpoint: ShellEndpoint::default(),
+            mode: ShellMode::Terminal,
             navigate_workspace_id: None,
             pending_workspace_highlight: None,
             overlay: None,
@@ -473,7 +473,7 @@ impl ClientShellState {
             copy_pipeline: Default::default(),
             pane_scroll: Default::default(),
             host_mouse_pixels: None,
-            input_leases: ClientInputLeases::default(),
+            input_leases: InputLeases::default(),
             next_request_id: 1,
             pending_requests: HashMap::new(),
             seen_notices: HashSet::new(),
@@ -499,7 +499,7 @@ impl ClientShellState {
             self.mode = self.copy_or_terminal_mode();
             self.navigate_workspace_id = None;
         } else {
-            self.mode = ClientShellMode::Navigate;
+            self.mode = ShellMode::Navigate;
         }
         true
     }
@@ -509,13 +509,13 @@ impl ClientShellState {
             .is_some_and(|(cols, rows)| !self.layout(cols, rows).mobile_header.is_empty())
     }
 
-    pub(super) fn layout(&self, cols: u16, rows: u16) -> ClientShellLayout {
+    pub(super) fn layout(&self, cols: u16, rows: u16) -> ShellLayout {
         self.config.layout(cols, rows)
     }
 
-    pub(crate) fn surface_size(&self, cols: u16, rows: u16) -> ClientSurfaceSize {
-        let surface = self.layout(cols, rows).pane_surface;
-        ClientSurfaceSize {
+    pub(crate) fn surface_size(&self, cols: u16, rows: u16) -> SurfaceSize {
+        let surface = self.layout(cols, rows).surface;
+        SurfaceSize {
             cols: surface.width.max(1),
             rows: surface.height.max(1),
         }
@@ -523,8 +523,8 @@ impl ClientShellState {
 
     pub(super) fn reset_endpoint_projection(&mut self) {
         self.hits = ShellHitMap::default();
-        self.pane_surface = None;
-        self.input_leases = ClientInputLeases::default();
+        self.surface = None;
+        self.input_leases = InputLeases::default();
         self.chrome_drag = None;
         self.tab_press = None;
         self.tab_bar = TabBarState::default();
@@ -538,7 +538,7 @@ impl ClientShellState {
         self.seen_notices.clear();
         self.visible_notice = None;
         // Keep an open preview bound to its original boot, never to a reused workspace ID.
-        if self.mode != ClientShellMode::Navigate {
+        if self.mode != ShellMode::Navigate {
             self.navigate_workspace_id = None;
         }
         self.pending_workspace_highlight = None;
@@ -548,16 +548,16 @@ impl ClientShellState {
         self.url_click_consumes_until_up = false;
         self.selection.reset_for_new_boot();
         self.copy_mode = None;
-        if self.mode == ClientShellMode::Copy {
-            self.mode = ClientShellMode::Terminal;
+        if self.mode == ShellMode::Copy {
+            self.mode = ShellMode::Terminal;
         }
         self.copy_pipeline.reset();
         self.host_mouse_pixels = None;
     }
 
-    pub(super) fn apply_snapshot(&mut self, snapshot: Box<ClientShellSnapshot>) {
+    pub(super) fn apply_snapshot(&mut self, snapshot: Box<Snapshot>) {
         if self
-            .pane_surface
+            .surface
             .as_ref()
             .is_none_or(|surface| surface.projection_revision != snapshot.revision)
         {
@@ -584,8 +584,8 @@ impl ClientShellState {
             let pane_exists = snapshot.pane(&copy_pane_id).is_some();
             let pane_focused = snapshot.focused_pane_id.as_deref() == Some(copy_pane_id.as_str());
             if pane_exists && pane_focused {
-                if self.mode == ClientShellMode::Terminal {
-                    self.mode = ClientShellMode::Copy;
+                if self.mode == ShellMode::Terminal {
+                    self.mode = ShellMode::Copy;
                 }
                 if self.selection.range.is_none() {
                     self.sync_copy_selection();
@@ -603,13 +603,13 @@ impl ClientShellState {
                 {
                     self.selection.discard_range();
                 }
-                if self.mode == ClientShellMode::Copy {
-                    self.mode = ClientShellMode::Terminal;
+                if self.mode == ShellMode::Copy {
+                    self.mode = ShellMode::Terminal;
                 }
             }
         }
         let initialize_navigation =
-            self.mode == ClientShellMode::Navigate && self.navigate_workspace_id.is_none();
+            self.mode == ShellMode::Navigate && self.navigate_workspace_id.is_none();
         self.pane_scroll.retain_snapshot(&snapshot);
 
         self.endpoint.snapshot = Some(snapshot);
@@ -621,7 +621,7 @@ impl ClientShellState {
         self.resume_mobile_switcher_if_ready();
     }
 
-    pub(crate) fn set_pane_surface(&mut self, mut surface: PaneSurfaceFrame) {
+    pub(crate) fn set_surface(&mut self, mut surface: Surface) {
         let Some(snapshot) = self.endpoint.snapshot.as_ref() else {
             tracing::warn!("dropping pane surface before first snapshot");
             return;
@@ -639,7 +639,7 @@ impl ClientShellState {
             }
             return;
         }
-        if self.pane_surface.as_ref().is_some_and(|current| {
+        if self.surface.as_ref().is_some_and(|current| {
             current.projection_revision == surface.projection_revision
                 && current.surface_revision > surface.surface_revision
         }) {
@@ -647,7 +647,7 @@ impl ClientShellState {
         }
         self.acknowledge_active_surface_agents(&surface);
         self.selection
-            .observe_surface(self.pane_surface.as_ref(), &surface);
+            .observe_surface(self.surface.as_ref(), &surface);
         for pane in &surface.panes {
             self.pane_scroll.observe_surface(pane);
         }
@@ -692,7 +692,7 @@ impl ClientShellState {
         }
         self.graphics
             .set_scene(std::mem::take(&mut surface.graphics));
-        self.pane_surface = Some(surface);
+        self.surface = Some(surface);
         self.invalidate_link_hover();
         self.resume_mobile_switcher_if_ready();
     }
@@ -710,8 +710,8 @@ impl ClientShellState {
             .map(|deadline| deadline.saturating_duration_since(now).min(cap))
     }
 
-    pub(crate) fn invalidate_pane_surface(&mut self) {
-        self.pane_surface = None;
+    pub(crate) fn invalidate_surface(&mut self) {
+        self.surface = None;
         self.hits = ShellHitMap::default();
         self.host_mouse_pixels = None;
     }

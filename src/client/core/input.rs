@@ -1,19 +1,19 @@
 //! Same semantic input and Ghostty encoders as pane input, without a PTY writer.
 use super::{view::View, CoreEvent};
 use crate::input::TerminalKey;
-use crate::protocol::ClientPaneInputEvent;
+use crate::protocol::PaneInput;
 use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
 
 /// A held gesture belongs to its original target, even after that target closes.
 /// Its continuation/cleanup must neither error nor be rerouted to a survivor.
-pub(super) fn continuation_only(events: &[ClientPaneInputEvent]) -> bool {
+pub(super) fn continuation_only(events: &[PaneInput]) -> bool {
     events.iter().all(|event| {
         matches!(
             event,
-            ClientPaneInputEvent::Key(TerminalKey {
+            PaneInput::Key(TerminalKey {
                 kind: KeyEventKind::Release | KeyEventKind::Repeat,
                 ..
-            }) | ClientPaneInputEvent::Mouse {
+            }) | PaneInput::Mouse {
                 kind: MouseEventKind::Up(_) | MouseEventKind::Drag(_) | MouseEventKind::Moved,
                 ..
             }
@@ -21,10 +21,10 @@ pub(super) fn continuation_only(events: &[ClientPaneInputEvent]) -> bool {
     })
 }
 
-pub(super) fn rejection(events: &[ClientPaneInputEvent], reason: &str) -> CoreEvent {
+pub(super) fn rejection(events: &[PaneInput], reason: &str) -> CoreEvent {
     let action = if events
         .iter()
-        .any(|event| matches!(event, ClientPaneInputEvent::Paste(_)))
+        .any(|event| matches!(event, PaneInput::Paste(_)))
     {
         "Paste"
     } else {
@@ -39,7 +39,7 @@ pub(super) fn for_target(
     model: &super::model::Model,
     views: &std::collections::HashMap<crate::layout::PaneId, View>,
     address: &str,
-    events: &[ClientPaneInputEvent],
+    events: &[PaneInput],
 ) -> std::io::Result<Option<(u32, Vec<u8>)>> {
     let id = model.id(address);
     let view = id.and_then(|id| views.get(&id)).filter(|view| !view.closed);
@@ -57,12 +57,12 @@ pub(super) fn for_target(
     Ok((!data.is_empty()).then_some((view.channel, data)))
 }
 
-pub(in crate::client) fn encode(view: &View, events: &[ClientPaneInputEvent]) -> Vec<u8> {
+pub(in crate::client) fn encode(view: &View, events: &[PaneInput]) -> Vec<u8> {
     let terminal = &view.terminal;
     let mut output = Vec::new();
     for event in events {
         match event {
-            ClientPaneInputEvent::Mouse {
+            PaneInput::Mouse {
                 kind,
                 position,
                 modifiers,
@@ -108,7 +108,7 @@ pub(in crate::client) fn encode(view: &View, events: &[ClientPaneInputEvent]) ->
                     output.extend(bytes);
                 }
             }
-            ClientPaneInputEvent::Key(key) => {
+            PaneInput::Key(key) => {
                 if matches!(key.code, KeyCode::PageUp | KeyCode::PageDown)
                     && key.modifiers.is_empty()
                     && terminal.plain_page_keys_use_host_scrollback() == Some(true)
@@ -130,11 +130,11 @@ pub(in crate::client) fn encode(view: &View, events: &[ClientPaneInputEvent]) ->
                     output.extend(terminal.encode_terminal_key(key));
                 }
             }
-            ClientPaneInputEvent::TextCommit(text) => {
+            PaneInput::TextCommit(text) => {
                 terminal.scroll_reset();
                 output.extend_from_slice(text.as_bytes());
             }
-            ClientPaneInputEvent::Paste(text) => {
+            PaneInput::Paste(text) => {
                 terminal.scroll_reset();
                 let bracketed = terminal.bracketed_paste_enabled();
                 if bracketed {
@@ -158,7 +158,7 @@ mod tests {
     fn semantic_keys_and_paste_follow_the_programs_negotiated_modes() {
         let view = View::new(80, 24, 1).unwrap();
         let key = |code| {
-            ClientPaneInputEvent::from_terminal_key(crate::input::TerminalKey::new(
+            PaneInput::from_terminal_key(crate::input::TerminalKey::new(
                 code,
                 KeyModifiers::empty(),
             ))
@@ -169,7 +169,7 @@ mod tests {
             .process_pty_bytes(PaneId::alloc(), b"\x1b[?1h\x1b[?2004h");
         assert_eq!(encode(&view, &[key(KeyCode::Up)]), b"\x1bOA");
         assert_eq!(
-            encode(&view, &[ClientPaneInputEvent::Paste("hello".into())]),
+            encode(&view, &[PaneInput::Paste("hello".into())]),
             b"\x1b[200~hello\x1b[201~"
         );
     }
@@ -179,7 +179,7 @@ mod tests {
         view.terminal
             .process_pty_bytes(PaneId::alloc(), b"\x1b[>31u");
         let key = crate::input::parse_terminal_key_sequence("\x1b[55:47;2;47u").unwrap();
-        let event = ClientPaneInputEvent::from_terminal_key(key).unwrap();
+        let event = PaneInput::from_terminal_key(key).unwrap();
         assert_eq!(encode(&view, &[event]), b"\x1b[55:47;2;47u");
     }
 
@@ -199,7 +199,7 @@ mod tests {
                 (KeyCode::Enter, b"\x1b[13;1:3u".as_slice()),
                 (KeyCode::Char('a'), b"\x1b[97;1:3u".as_slice()),
             ] {
-                let release = ClientPaneInputEvent::from_terminal_key(
+                let release = PaneInput::from_terminal_key(
                     crate::input::TerminalKey::new(code, KeyModifiers::empty())
                         .with_kind(KeyEventKind::Release),
                 )
@@ -225,7 +225,7 @@ mod tests {
                 view.terminal.scroll_metrics().unwrap().offset_from_bottom,
                 15
             );
-            let key = ClientPaneInputEvent::from_terminal_key(
+            let key = PaneInput::from_terminal_key(
                 crate::input::TerminalKey::new(KeyCode::Enter, KeyModifiers::empty())
                     .with_kind(kind),
             )
@@ -257,12 +257,12 @@ mod tests {
             .process_pty_bytes(survivor, b"\x1b[>31u\x1b[?1000h\x1b[?1006h");
         views.insert(survivor, live);
         model.remove(old);
-        let key = ClientPaneInputEvent::from_terminal_key(
+        let key = PaneInput::from_terminal_key(
             crate::input::TerminalKey::new(KeyCode::Enter, KeyModifiers::empty())
                 .with_kind(KeyEventKind::Release),
         )
         .unwrap();
-        let mouse = ClientPaneInputEvent::Mouse {
+        let mouse = PaneInput::Mouse {
             kind: ClientMouseKind::Up(ClientMouseButton::Left),
             position: crate::input::mouse::Position::cell(1, 1),
             modifiers: KeyModifiers::empty(),
@@ -279,13 +279,13 @@ mod tests {
             22
         );
         let mut repeat = key.clone();
-        if let ClientPaneInputEvent::Key(key) = &mut repeat {
+        if let PaneInput::Key(key) = &mut repeat {
             key.kind = ClientKeyKind::Repeat;
         }
         assert!(for_target(&model, &views, "old", &[repeat])
             .unwrap()
             .is_none());
-        let paste = ClientPaneInputEvent::Paste("do-not-replay".into());
+        let paste = PaneInput::Paste("do-not-replay".into());
         assert!(for_target(&model, &views, "old", std::slice::from_ref(&paste)).is_err());
         assert!(for_target(&model, &views, "old", &[key, paste]).is_err());
         views.get_mut(&survivor).unwrap().closed = true;
@@ -293,7 +293,7 @@ mod tests {
             &model,
             &views,
             "survivor",
-            &[ClientPaneInputEvent::TextCommit("new input".into())]
+            &[PaneInput::TextCommit("new input".into())]
         )
         .is_err());
         assert_eq!(model.focused(), Some(survivor));

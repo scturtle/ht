@@ -3,22 +3,21 @@ use super::*;
 #[test]
 fn shell_new_controls_use_the_same_client_action_routes_as_keybinds() {
     let config = Config::default();
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    let mut state = ShellState::new(ShellConfig::from_config(&config));
     state.set_snapshot(Box::new(snapshot()));
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     state.compose(106, 20).expect("composed frame");
 
     let new_tab = state.hits.new_tab;
-    let open_new_tab =
-        state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: new_tab.x + 1,
-            row: new_tab.y,
-            modifiers: KeyModifiers::empty(),
-        })]);
+    let open_new_tab = state.handle_input(vec![InputEvent::Mouse(crossterm::event::MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: new_tab.x + 1,
+        row: new_tab.y,
+        modifiers: KeyModifiers::empty(),
+    })]);
     assert!(state.overlay.is_none());
     assert!(matches!(open_new_tab.actions.as_slice(),
-        [ClientShellAction::Endpoint { request, .. }]
+        [ShellAction::Endpoint { request, .. }]
         if matches!(&request.action, crate::actions::Action::TabCreate(params)
             if params.workspace_id.as_deref() == Some("ws_1") && params.label.is_none())));
 }
@@ -27,7 +26,7 @@ fn shell_new_controls_use_the_same_client_action_routes_as_keybinds() {
 fn tab_bar_renders_ellipses_and_clamps_to_useful_scroll() {
     let mut projected = snapshot();
     for number in 2..=8 {
-        projected.tabs.push(ClientShellTab {
+        projected.tabs.push(SnapshotTab {
             tab_id: format!("tab_{number}"),
             workspace_id: "ws_1".into(),
             label: number.to_string(),
@@ -35,11 +34,11 @@ fn tab_bar_renders_ellipses_and_clamps_to_useful_scroll() {
             focused: false,
         });
     }
-    let mut config = ClientShellConfig::from_config(&Config::default());
+    let mut config = ShellConfig::from_config(&Config::default());
     config.mobile_width_threshold = 0;
-    let mut state = ClientShellState::new(config);
+    let mut state = ShellState::new(config);
     state.set_snapshot(Box::new(projected));
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     let frame = state.compose(60, 20).expect("overflow tabs");
     assert!(frame_rows(&frame)[usize::from(state.hits.new_tab.y)].contains('…'));
 
@@ -65,7 +64,7 @@ fn tab_bar_renders_ellipses_and_clamps_to_useful_scroll() {
     let mut replacement_surface = surface();
     replacement_surface.projection_revision = 2;
     state.set_snapshot(Box::new(replacement));
-    state.set_pane_surface(replacement_surface);
+    state.set_surface(replacement_surface);
     assert!(!state.tab_bar.reveal_focused);
     state.compose(60, 20).expect("same-size metadata update");
     assert_eq!(state.tab_bar.scroll, manual_scroll);
@@ -74,16 +73,16 @@ fn tab_bar_renders_ellipses_and_clamps_to_useful_scroll() {
 #[test]
 fn inactive_auto_named_tab_label_does_not_stack_terminal_faint() {
     let mut projected = snapshot();
-    projected.tabs.push(ClientShellTab {
+    projected.tabs.push(SnapshotTab {
         tab_id: "tab_2".into(),
         workspace_id: "ws_1".into(),
         label: "beta".into(),
         custom_label: false,
         focused: false,
     });
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(projected));
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     let frame = state.compose(106, 20).expect("tab bar frame");
     let rect = state
         .hits
@@ -113,9 +112,9 @@ detach = "prefix+x"
     .expect("configured keybinds");
     for position in [TabBarPositionConfig::Top, TabBarPositionConfig::Bottom] {
         config.ui.tab_bar_position = position;
-        let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+        let mut state = ShellState::new(ShellConfig::from_config(&config));
         let mut projected = snapshot();
-        projected.tabs.push(ClientShellTab {
+        projected.tabs.push(SnapshotTab {
             tab_id: "tab_2".into(),
             workspace_id: "ws_1".into(),
             label: "second".into(),
@@ -123,7 +122,7 @@ detach = "prefix+x"
             focused: false,
         });
         state.set_snapshot(Box::new(projected));
-        state.set_pane_surface(surface());
+        state.set_surface(surface());
         let normal = state.compose(106, 20).expect("terminal frame");
         let tabs = state.hits.tabs.clone();
         let new_tab = state.hits.new_tab;
@@ -172,7 +171,7 @@ detach = "prefix+x"
 #[test]
 fn mobile_prefix_keeps_its_mode_bar() {
     let mut state = state_with_snapshot(snapshot());
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     state.handle_input_bytes(b"\x01");
     let frame = state.compose(64, 20).expect("mobile prefix frame");
     let rows = frame_rows(&frame);
@@ -196,12 +195,12 @@ fn ctrl_alt_p_and_n_reach_the_pane_by_default() {
 #[test]
 fn prefix_core_action_uses_typed_request_with_stable_ids() {
     let config = Config::default();
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    let mut state = ShellState::new(ShellConfig::from_config(&config));
     state.set_snapshot(Box::new(snapshot()));
 
     assert!(state.handle_input_bytes(&[0x01]).actions.is_empty());
     let create = state.handle_input_bytes(b"c");
-    let [ClientShellAction::Endpoint {
+    let [ShellAction::Endpoint {
         boot_id, request, ..
     }] = &create.actions[..]
     else {
@@ -221,7 +220,7 @@ fn prefix_core_action_uses_typed_request_with_stable_ids() {
 #[test]
 fn an_unavailable_notice_is_deduplicated_and_can_be_dismissed() {
     let mut state = state_with_snapshot(snapshot());
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     assert!(state.receive_endpoint_unavailable("Core is unavailable".into()));
     assert!(!state.receive_endpoint_unavailable("Core is unavailable".into()));
 
@@ -232,13 +231,12 @@ fn an_unavailable_notice_is_deduplicated_and_can_be_dismissed() {
     assert!(state.visible_notice.is_some());
 
     let hit = state.hits.notification_toast;
-    let dismissed =
-        state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: hit.x,
-            row: hit.y,
-            modifiers: KeyModifiers::empty(),
-        })]);
+    let dismissed = state.handle_input(vec![InputEvent::Mouse(crossterm::event::MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: hit.x,
+        row: hit.y,
+        modifiers: KeyModifiers::empty(),
+    })]);
     assert!(dismissed.repaint);
     assert!(state.visible_notice.is_none());
 }
@@ -246,7 +244,7 @@ fn an_unavailable_notice_is_deduplicated_and_can_be_dismissed() {
 #[test]
 fn reloaded_toast_settings_apply_to_all_notices_on_desktop_and_mobile() {
     let mut state = state_with_snapshot(snapshot());
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     let config: Config = toml::from_str(
         r#"
 [ui.toast]
@@ -268,7 +266,7 @@ duration_seconds = 7
         let duration = std::time::Duration::from_secs(7);
         assert!(deadline >= before + duration && deadline <= std::time::Instant::now() + duration);
         for cols in [40, 106] {
-            let area = state.layout(cols, 24).pane_surface;
+            let area = state.layout(cols, 24).surface;
             state.compose(cols, 24).unwrap();
             let hit = state.hits.notification_toast;
             assert_eq!((hit.x, hit.y), (area.x, area.y));
@@ -295,7 +293,7 @@ fn a_new_notice_replaces_the_old_one_and_expires_at_its_own_deadline() {
 #[test]
 fn generic_endpoint_failures_and_control_errors_are_visible() {
     let mut state = state_with_snapshot(snapshot());
-    let mut outcome = ClientShellInput::default();
+    let mut outcome = InputOutcome::default();
     state.push_endpoint_method(
         crate::actions::Action::WorkspaceFocus(crate::actions::WorkspaceTarget {
             workspace_id: "missing".into(),
@@ -303,7 +301,7 @@ fn generic_endpoint_failures_and_control_errors_are_visible() {
         &mut outcome,
     );
     let request_id = match &outcome.actions[..] {
-        [ClientShellAction::Endpoint { request, .. }] => request.id.clone(),
+        [ShellAction::Endpoint { request, .. }] => request.id.clone(),
         other => panic!("expected generic endpoint request, got {other:?}"),
     };
     let rejected_at = std::time::Instant::now();
@@ -364,7 +362,7 @@ fn non_paste_input_errors_are_not_labeled_as_paste_rejections() {
 #[test]
 fn endpoint_timeout_is_a_deduplicated_server_notice() {
     let mut state = state_with_snapshot(snapshot());
-    let mut outcome = ClientShellInput::default();
+    let mut outcome = InputOutcome::default();
     state.push_endpoint_method(
         crate::actions::Action::WorkspaceFocus(crate::actions::WorkspaceTarget {
             workspace_id: "work".into(),
@@ -372,7 +370,7 @@ fn endpoint_timeout_is_a_deduplicated_server_notice() {
         &mut outcome,
     );
     let request_id = match &outcome.actions[..] {
-        [ClientShellAction::Endpoint { request, .. }] => request.id.clone(),
+        [ShellAction::Endpoint { request, .. }] => request.id.clone(),
         other => panic!("expected endpoint request, got {other:?}"),
     };
 
@@ -414,8 +412,8 @@ fn endpoint_notice_dedupe_resets_for_a_new_server_boot() {
 #[test]
 fn help_overlay_preserves_builtin_search_and_scroll_behavior() {
     let mut state = state_with_snapshot(snapshot());
-    state.set_pane_surface(surface());
-    let mut open = ClientShellInput::default();
+    state.set_surface(surface());
+    let mut open = InputOutcome::default();
     state.record_binding(keybindings::KeybindAction::Help, &mut open);
     let initial = state.compose(106, 30).expect("help overlay");
     let text = initial
@@ -466,7 +464,7 @@ fn help_overlay_preserves_builtin_search_and_scroll_behavior() {
     state.handle_input_bytes(b"\x1b");
     assert!(matches!(
         state.overlay,
-        Some(ClientShellOverlay::Help(ClientHelpOverlay {
+        Some(Overlay::Help(HelpOverlay {
             search_focused: false,
             ref query,
             scroll: 0,
@@ -476,16 +474,13 @@ fn help_overlay_preserves_builtin_search_and_scroll_behavior() {
     state.handle_input_bytes(b"\x1b[F");
     assert!(matches!(
         state.overlay,
-        Some(ClientShellOverlay::Help(ClientHelpOverlay { scroll, .. }))
+        Some(Overlay::Help(HelpOverlay { scroll, .. }))
             if scroll == state.hits.help_max_scroll
     ));
     state.handle_input_bytes(b"\x1b[H");
     assert!(matches!(
         state.overlay,
-        Some(ClientShellOverlay::Help(ClientHelpOverlay {
-            scroll: 0,
-            ..
-        }))
+        Some(Overlay::Help(HelpOverlay { scroll: 0, .. }))
     ));
     state.handle_input_bytes(b"?");
     assert!(state.overlay.is_none());

@@ -1,15 +1,15 @@
 use super::*;
 
-impl ClientContextMenuOverlay {
-    pub(super) fn items(&self) -> Vec<ClientContextMenuItem> {
-        use ClientContextMenuAction as Action;
+impl ContextMenuOverlay {
+    pub(super) fn items(&self) -> Vec<ContextMenuItem> {
+        use ContextMenuAction as Action;
 
-        let item = |label, action| ClientContextMenuItem { label, action };
+        let item = |label, action| ContextMenuItem { label, action };
         match &self.target {
-            ClientContextMenuTarget::Workspace { .. } => {
+            ContextMenuTarget::Workspace { .. } => {
                 vec![item("Rename", Action::Rename), item("Close", Action::Close)]
             }
-            ClientContextMenuTarget::Tab { close_pane_id, .. } => {
+            ContextMenuTarget::Tab { close_pane_id, .. } => {
                 let mut items = vec![
                     item("New tab", Action::NewTab),
                     item("Rename", Action::Rename),
@@ -19,7 +19,7 @@ impl ClientContextMenuOverlay {
                 }
                 items
             }
-            ClientContextMenuTarget::Pane {
+            ContextMenuTarget::Pane {
                 has_manual_label, ..
             } => {
                 let mut items = vec![item("Rename pane", Action::RenamePane)];
@@ -34,7 +34,7 @@ impl ClientContextMenuOverlay {
     }
 }
 
-impl ClientShellState {
+impl ShellState {
     pub(super) fn open_workspace_context_menu(&mut self, workspace_id: String, x: u16, y: u16) {
         if self
             .endpoint
@@ -43,7 +43,7 @@ impl ClientShellState {
             .and_then(|s| s.workspace(&workspace_id))
             .is_some()
         {
-            self.open_context_menu(ClientContextMenuTarget::Workspace { workspace_id }, x, y);
+            self.open_context_menu(ContextMenuTarget::Workspace { workspace_id }, x, y);
         }
     }
 
@@ -60,7 +60,7 @@ impl ClientShellState {
             _ => None,
         };
         self.open_context_menu(
-            ClientContextMenuTarget::Tab {
+            ContextMenuTarget::Tab {
                 tab_id,
                 workspace_id: tab.workspace_id.clone(),
                 close_pane_id,
@@ -80,7 +80,7 @@ impl ClientShellState {
             return;
         };
         self.open_context_menu(
-            ClientContextMenuTarget::Pane {
+            ContextMenuTarget::Pane {
                 pane_id,
                 tab_id: pane.tab_id.clone(),
                 has_manual_label: pane.label.is_some(),
@@ -90,8 +90,8 @@ impl ClientShellState {
         );
     }
 
-    fn open_context_menu(&mut self, target: ClientContextMenuTarget, x: u16, y: u16) {
-        self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
+    fn open_context_menu(&mut self, target: ContextMenuTarget, x: u16, y: u16) {
+        self.overlay = Some(Overlay::ContextMenu(ContextMenuOverlay {
             target,
             x,
             y,
@@ -100,7 +100,7 @@ impl ClientShellState {
     }
 
     pub(super) fn move_context_menu_selection(&mut self, delta: isize) {
-        let Some(ClientShellOverlay::ContextMenu(menu)) = self.overlay.as_mut() else {
+        let Some(Overlay::ContextMenu(menu)) = self.overlay.as_mut() else {
             return;
         };
         let item_count = menu.items().len();
@@ -111,17 +111,13 @@ impl ClientShellState {
             .clamp(0, item_count.saturating_sub(1) as isize) as usize;
     }
 
-    pub(super) fn activate_context_menu_item(
-        &mut self,
-        index: usize,
-        outcome: &mut ClientShellInput,
-    ) {
-        let Some(ClientShellOverlay::ContextMenu(menu)) = self.overlay.take() else {
+    pub(super) fn activate_context_menu_item(&mut self, index: usize, outcome: &mut InputOutcome) {
+        let Some(Overlay::ContextMenu(menu)) = self.overlay.take() else {
             return;
         };
         use crate::actions::{Action, PaneRenameParams, TabCreateParams, TabTarget};
-        use ClientContextMenuAction as Item;
-        use ClientContextMenuTarget::*;
+        use ContextMenuAction as Item;
+        use ContextMenuTarget::*;
 
         outcome.repaint = true;
         let Some(action) = menu.items().get(index).map(|item| item.action) else {
@@ -132,7 +128,7 @@ impl ClientShellState {
             (Item::Rename, Workspace { workspace_id }) => {
                 self.overlay = snapshot
                     .and_then(|s| s.workspace(&workspace_id))
-                    .map(ClientShellOverlay::rename_workspace);
+                    .map(Overlay::rename_workspace);
             }
             (Item::Close, Workspace { workspace_id }) => {
                 self.request_workspace_close(workspace_id, outcome)
@@ -183,7 +179,7 @@ impl ClientShellState {
                 let label = snapshot
                     .and_then(|s| s.pane(&pane_id))
                     .and_then(|p| p.label.as_deref());
-                self.overlay = Some(ClientShellOverlay::rename_pane(pane_id, label));
+                self.overlay = Some(Overlay::rename_pane(pane_id, label));
             }
             (Item::ClearPaneName, Pane { pane_id, .. }) => {
                 self.push_endpoint_method(
@@ -198,13 +194,13 @@ impl ClientShellState {
         }
     }
 
-    fn focus_and_rename_tab(&mut self, tab_id: String, outcome: &mut ClientShellInput) {
+    fn focus_and_rename_tab(&mut self, tab_id: String, outcome: &mut InputOutcome) {
         self.overlay = self
             .endpoint
             .snapshot
             .as_ref()
             .and_then(|s| s.tab(&tab_id))
-            .map(ClientShellOverlay::rename_tab);
+            .map(Overlay::rename_tab);
         self.push_endpoint_method(
             crate::actions::Action::TabFocus(crate::actions::TabTarget { tab_id }),
             outcome,

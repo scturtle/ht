@@ -4,7 +4,7 @@ use ratatui::layout::Position;
 #[test]
 fn tab_controls_and_hits_stay_inside_narrow_nonzero_origin_rectangles() {
     let projected = snapshot();
-    let config = ClientShellConfig::from_config(&Config::default());
+    let config = ShellConfig::from_config(&Config::default());
     for width in 0..=65 {
         for height in [0, 1] {
             let area = Rect::new(7, 3, width, height);
@@ -49,15 +49,15 @@ fn tab_controls_and_hits_stay_inside_narrow_nonzero_origin_rectangles() {
 #[test]
 fn mobile_workspace_switcher_does_not_depend_on_a_pane_surface() {
     for connected in [false, true] {
-        let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+        let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
         if connected {
             state.set_snapshot(Box::new(snapshot()));
         }
-        assert!(state.pane_surface.is_none());
+        assert!(state.surface.is_none());
         state.compose(44, 30).expect("mobile layout");
         let opened = state.handle_input_bytes(b"\x01w");
         assert!(opened.actions.is_empty() && opened.requests.is_empty());
-        assert_eq!(state.mode, ClientShellMode::Navigate);
+        assert_eq!(state.mode, ShellMode::Navigate);
         state
             .compose(44, 30)
             .expect("switcher without terminal paint");
@@ -67,17 +67,17 @@ fn mobile_workspace_switcher_does_not_depend_on_a_pane_surface() {
                 .hits
                 .mobile_targets
                 .iter()
-                .any(|(_, t)| matches!(t, ClientMobileTarget::Workspace { .. })),
+                .any(|(_, t)| matches!(t, MobileTarget::Workspace { .. })),
             connected
         );
         let closed = state.handle_input_bytes(b"\x1b");
         assert!(closed.actions.is_empty() && closed.requests.is_empty());
-        assert_eq!(state.mode, ClientShellMode::Terminal);
+        assert_eq!(state.mode, ShellMode::Terminal);
     }
 }
 
-fn click(state: &mut ClientShellState, rect: Rect, button: MouseButton) -> ClientShellInput {
-    state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+fn click(state: &mut ShellState, rect: Rect, button: MouseButton) -> InputOutcome {
+    state.handle_input(vec![InputEvent::Mouse(MouseEvent {
         kind: MouseEventKind::Down(button),
         column: rect.x,
         row: rect.y,
@@ -90,13 +90,13 @@ fn desktop_surface_uses_all_columns_with_top_or_bottom_tab_bar() {
     for position in [TabBarPositionConfig::Top, TabBarPositionConfig::Bottom] {
         let mut config = Config::default();
         config.ui.tab_bar_position = position;
-        let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+        let mut state = ShellState::new(ShellConfig::from_config(&config));
         state.set_snapshot(Box::new(snapshot()));
-        state.set_pane_surface(surface());
+        state.set_surface(surface());
         let layout = state.layout(106, 30);
-        assert_eq!(layout.pane_surface.x, 0);
-        assert_eq!(layout.pane_surface.width, 106);
-        assert_eq!(layout.pane_surface.height, 29);
+        assert_eq!(layout.surface.x, 0);
+        assert_eq!(layout.surface.width, 106);
+        assert_eq!(layout.surface.height, 29);
         let frame = state.compose(106, 30).expect("desktop frame");
         assert_eq!(state.hits.panes[0].rect.x, 0);
         assert_eq!(frame.width, 106);
@@ -107,7 +107,7 @@ fn desktop_surface_uses_all_columns_with_top_or_bottom_tab_bar() {
             assert!(rect.right() <= 106);
         }
         // The pane's original first cell is now at the left edge, not x=26.
-        let index = usize::from(layout.pane_surface.y) * usize::from(frame.width);
+        let index = usize::from(layout.surface.y) * usize::from(frame.width);
         assert_eq!(frame.cells[index].symbol, "L");
     }
 }
@@ -120,32 +120,38 @@ fn mobile_keyboard_switcher_keeps_context_targets_stable() {
     second.label = "SECOND SPACE".into();
     second.focused = false;
     projected.workspaces.push(second);
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(projected));
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     state.compose(44, 30).expect("mobile layout");
     assert!(!state.hits.mobile_switch.is_empty());
     assert!(state.hits.global_launcher.is_empty());
     let opened = state.handle_input_bytes(b"\x01w");
     assert!(opened.repaint && opened.actions.is_empty() && opened.requests.is_empty());
-    assert_eq!(state.mode, ClientShellMode::Navigate);
+    assert_eq!(state.mode, ShellMode::Navigate);
     state.compose(44, 30).expect("switcher");
-    let second = state.hits.mobile_targets.iter().find_map(|(rect, target)| {
-        matches!(target, ClientMobileTarget::Workspace { workspace_id } if workspace_id == "ws_2").then_some(*rect)
-    }).expect("second workspace is visible");
+    let second = state
+        .hits
+        .mobile_targets
+        .iter()
+        .find_map(|(rect, target)| {
+            matches!(target, MobileTarget::Workspace { workspace_id } if workspace_id == "ws_2")
+                .then_some(*rect)
+        })
+        .expect("second workspace is visible");
     let context = click(&mut state, second, MouseButton::Right);
     assert!(context.repaint && context.actions.is_empty() && context.requests.is_empty());
     assert!(
-        matches!(state.overlay.as_ref(), Some(ClientShellOverlay::ContextMenu(menu))
-        if matches!(&menu.target, ClientContextMenuTarget::Workspace { workspace_id, .. } if workspace_id == "ws_2"))
+        matches!(state.overlay.as_ref(), Some(Overlay::ContextMenu(menu))
+        if matches!(&menu.target, ContextMenuTarget::Workspace { workspace_id, .. } if workspace_id == "ws_2"))
     );
     state.handle_input_bytes(b"\x1b");
     state.compose(44, 30).expect("switcher after context close");
     let focused = click(&mut state, second, MouseButton::Left);
     assert!(focused.requests.is_empty());
     assert!(
-        matches!(focused.actions.as_slice(), [ClientShellAction::Endpoint { request, .. }]
+        matches!(focused.actions.as_slice(), [ShellAction::Endpoint { request, .. }]
         if matches!(&request.action, crate::actions::Action::WorkspaceFocus(target) if target.workspace_id == "ws_2"))
     );
-    assert_eq!(state.mode, ClientShellMode::Terminal);
+    assert_eq!(state.mode, ShellMode::Terminal);
 }

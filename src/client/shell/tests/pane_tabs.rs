@@ -2,7 +2,7 @@ use super::*;
 use crate::actions::Action;
 use crossterm::event::{MouseButton, MouseEventKind};
 
-fn grouped_snapshot() -> ClientShellSnapshot {
+fn grouped_snapshot() -> Snapshot {
     let mut projected = snapshot();
     let mut next_tab = projected.tabs[0].clone();
     next_tab.tab_id = "tab_2".into();
@@ -20,8 +20,8 @@ fn grouped_snapshot() -> ClientShellSnapshot {
     projected
 }
 
-fn mouse(rect: Rect, kind: MouseEventKind) -> RawInputEvent {
-    RawInputEvent::Mouse(MouseEvent {
+fn mouse(rect: Rect, kind: MouseEventKind) -> InputEvent {
+    InputEvent::Mouse(MouseEvent {
         kind,
         column: rect.x,
         row: rect.y,
@@ -29,12 +29,12 @@ fn mouse(rect: Rect, kind: MouseEventKind) -> RawInputEvent {
     })
 }
 
-fn methods(outcome: &ClientShellInput) -> Vec<&Action> {
+fn methods(outcome: &InputOutcome) -> Vec<&Action> {
     outcome
         .actions
         .iter()
         .filter_map(|action| match action {
-            ClientShellAction::Endpoint { request, .. } => Some(&request.action),
+            ShellAction::Endpoint { request, .. } => Some(&request.action),
             _ => None,
         })
         .collect()
@@ -44,7 +44,7 @@ fn methods(outcome: &ClientShellInput) -> Vec<&Action> {
 fn pane_entries_share_a_tab_group_but_clicks_target_the_exact_pane() {
     for (cols, bar_row) in [(106, 23), (56, 0)] {
         let mut state = state_with_snapshot(grouped_snapshot());
-        state.set_pane_surface(surface());
+        state.set_surface(surface());
         let frame = state.compose(cols, 24).unwrap();
         let rows = frame_rows(&frame);
         let bar = &rows[bar_row];
@@ -64,7 +64,7 @@ fn pane_entries_share_a_tab_group_but_clicks_target_the_exact_pane() {
         assert_eq!(state.hits.tabs[0].0.right(), second.right());
         let style = |rect: Rect| frame.cells[bar_row * usize::from(cols) + usize::from(rect.x)].bg;
         assert_ne!(style(*first), style(*second));
-        let outcome = state.handle_raw_events(vec![
+        let outcome = state.handle_input(vec![
             mouse(*second, MouseEventKind::Down(MouseButton::Left)),
             mouse(*second, MouseEventKind::Up(MouseButton::Left)),
         ]);
@@ -79,7 +79,7 @@ fn mobile_single_pane_tabs_are_drawn_and_clickable_on_the_first_row() {
     let mut projected = grouped_snapshot();
     projected.panes.retain(|pane| pane.pane_id != "pane_2");
     let mut state = state_with_snapshot(projected);
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
 
     let frame = state.compose(44, 24).unwrap();
     let rows = frame_rows(&frame);
@@ -94,7 +94,7 @@ fn mobile_single_pane_tabs_are_drawn_and_clickable_on_the_first_row() {
         assert_eq!((rect.y, rect.height), (0, 1));
     }
     let target = *second;
-    let outcome = state.handle_raw_events(vec![
+    let outcome = state.handle_input(vec![
         mouse(target, MouseEventKind::Down(MouseButton::Left)),
         mouse(target, MouseEventKind::Up(MouseButton::Left)),
     ]);
@@ -104,12 +104,12 @@ fn mobile_single_pane_tabs_are_drawn_and_clickable_on_the_first_row() {
 #[test]
 fn mobile_tab_can_be_dragged_along_the_header() {
     let mut state = state_with_snapshot(grouped_snapshot());
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     state.compose(56, 24).unwrap();
     let first = state.hits.tabs[0].0;
     let second = state.hits.tabs[1].0;
     let target = Rect::new(second.right() - 1, second.y, 1, 1);
-    let outcome = state.handle_raw_events(vec![
+    let outcome = state.handle_input(vec![
         mouse(first, MouseEventKind::Down(MouseButton::Left)),
         mouse(target, MouseEventKind::Drag(MouseButton::Left)),
         mouse(target, MouseEventKind::Up(MouseButton::Left)),
@@ -140,7 +140,7 @@ fn mobile_compacts_and_scrolls_even_when_all_tabs_have_one_pane() {
     projected.focused_tab_id = Some("tab_12".into());
     projected.focused_pane_id = Some("pane_12".into());
     let mut state = state_with_snapshot(projected);
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     let frame = state.compose(29, 24).unwrap();
     let rows = frame_rows(&frame);
     assert!(rows[0].contains("12"), "{}", rows[0]);
@@ -154,19 +154,19 @@ fn mobile_compacts_and_scrolls_even_when_all_tabs_have_one_pane() {
 #[test]
 fn grouped_menu_closes_only_the_clicked_pane() {
     let mut state = state_with_snapshot(grouped_snapshot());
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     state.compose(106, 24).unwrap();
     let rect = state.hits.tab_panes[1].0;
-    state.handle_raw_events(vec![mouse(rect, MouseEventKind::Down(MouseButton::Right))]);
-    let Some(ClientShellOverlay::ContextMenu(menu)) = &state.overlay else {
+    state.handle_input(vec![mouse(rect, MouseEventKind::Down(MouseButton::Right))]);
+    let Some(Overlay::ContextMenu(menu)) = &state.overlay else {
         panic!("missing context menu");
     };
     let items = menu.items();
     let index = items
         .iter()
-        .position(|item| item.action == ClientContextMenuAction::ClosePane)
+        .position(|item| item.action == ContextMenuAction::ClosePane)
         .unwrap();
-    let mut outcome = ClientShellInput::default();
+    let mut outcome = InputOutcome::default();
     state.activate_context_menu_item(index, &mut outcome);
     assert!(
         matches!(methods(&outcome).as_slice(), [Action::PaneClose(p)] if p.pane_id == "pane_2")
@@ -182,16 +182,15 @@ fn narrow_bar_reveals_focused_pane_and_cancels_a_click_when_its_slot_changes() {
         projected.panes.push(pane);
     }
     let mut state = state_with_snapshot(projected.clone());
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     state.compose(38, 24).unwrap();
     assert!(state.hits.tab_scroll_right.width > 0);
     let second = state.hits.tab_panes[1].0;
-    state.handle_raw_events(vec![mouse(second, MouseEventKind::Down(MouseButton::Left))]);
+    state.handle_input(vec![mouse(second, MouseEventKind::Down(MouseButton::Left))]);
     projected.panes.remove(1); // The old slot now shows a different pane.
     state.set_snapshot(Box::new(projected.clone()));
     state.compose(38, 24).unwrap();
-    let outcome =
-        state.handle_raw_events(vec![mouse(second, MouseEventKind::Up(MouseButton::Left))]);
+    let outcome = state.handle_input(vec![mouse(second, MouseEventKind::Up(MouseButton::Left))]);
     assert!(methods(&outcome).is_empty());
 
     projected.focused_pane_id = Some("pane_20".into());

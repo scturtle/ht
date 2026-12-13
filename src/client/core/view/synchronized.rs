@@ -42,7 +42,7 @@ impl Update {
 pub(super) struct RetainedPane {
     pub id: PaneId,
     pub channel: u32,
-    pub pane: PaneSurfacePane,
+    pub pane: SurfacePane,
 }
 
 /// Captured lazily, only if composition actually overlaps an open update. Never
@@ -52,12 +52,12 @@ pub(super) struct FrozenPane {
     pub id: PaneId,
     pub channel: u32,
     pub revision: u64,
-    pub scroll: Option<PaneSurfaceScrollMetrics>,
+    pub scroll: Option<SurfaceScrollMetrics>,
     cells: Buffer,
     cursor: Option<CursorState>,
     links: Vec<((u16, u16), String, String)>,
-    placements: Vec<SurfaceGraphicsPlacement>,
-    assets: Vec<SurfaceGraphicsAssetKey>,
+    placements: Vec<GraphicsPlacement>,
+    assets: Vec<GraphicsAssetKey>,
 }
 impl FrozenPane {
     pub fn capture(
@@ -107,7 +107,7 @@ impl FrozenPane {
             .filter(|((x, y), _, _)| area.contains((*x, *y).into()))
             .map(|((x, y), symbol, uri)| ((*x - area.x, *y - area.y), symbol.clone(), uri.clone()))
             .collect();
-        let belongs = |key: &SurfaceGraphicsAssetKey| key.source.pane_id == pane.pane_id;
+        let belongs = |key: &GraphicsAssetKey| key.source.pane_id == pane.pane_id;
         frozen.placements = surface
             .graphics
             .placements
@@ -168,7 +168,7 @@ impl FrozenPane {
     pub fn graphics(
         &self,
         area: Rect,
-        scene: &mut SurfaceGraphicsScene,
+        scene: &mut GraphicsScene,
         delivery: &mut crate::kitty_graphics::surface::DeliveryCache,
     ) {
         for key in &self.assets {

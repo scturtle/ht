@@ -25,7 +25,7 @@ fn collect_for(
     pane: &PaneTerminal,
     rect: Rect,
     delivered: &DeliveryCache,
-) -> (SurfaceGraphicsScene, DeliveryCache) {
+) -> (GraphicsScene, DeliveryCache) {
     let panes = [ScenePane {
         id: PaneId::from_raw(1),
         public_id: "t1".into(),
@@ -105,6 +105,6 @@ fn unknown_cell_size_collects_nothing() {
         HostCellSize::default(),
         &DeliveryCache::default(),
     );
-    assert_eq!(scene, SurfaceGraphicsScene::default());
+    assert_eq!(scene, GraphicsScene::default());
     assert!(cache.assets.is_empty());
 }

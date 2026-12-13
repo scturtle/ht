@@ -45,7 +45,7 @@ fn painted_global(
     let rendered = render::render_global_menu(
         &mut buffer,
         launcher,
-        &ClientGlobalMenuOverlay { highlighted },
+        &GlobalMenuOverlay { highlighted },
         palette,
     )
     .expect("global menu panel");
@@ -56,9 +56,9 @@ fn painted_global(
     }
 }
 
-fn pane_context_menu(x: u16, y: u16, highlighted: usize) -> ClientContextMenuOverlay {
-    ClientContextMenuOverlay {
-        target: ClientContextMenuTarget::Pane {
+fn pane_context_menu(x: u16, y: u16, highlighted: usize) -> ContextMenuOverlay {
+    ContextMenuOverlay {
+        target: ContextMenuTarget::Pane {
             pane_id: "pane_1".into(),
             tab_id: "tab_1".into(),
             has_manual_label: false,
@@ -72,7 +72,7 @@ fn pane_context_menu(x: u16, y: u16, highlighted: usize) -> ClientContextMenuOve
 fn painted_context(
     area: Rect,
     decorated: bool,
-    menu: &ClientContextMenuOverlay,
+    menu: &ContextMenuOverlay,
     palette: &Palette,
 ) -> PaintedMenu {
     let mut buffer = if decorated {
@@ -317,23 +317,23 @@ fn menu_rows_draw_exactly_the_rects_they_publish_as_hits() {
     }
 }
 
-fn global_highlighted(state: &ClientShellState) -> usize {
+fn global_highlighted(state: &ShellState) -> usize {
     match state.overlay.as_ref() {
-        Some(ClientShellOverlay::GlobalMenu(menu)) => menu.highlighted,
+        Some(Overlay::GlobalMenu(menu)) => menu.highlighted,
         other => panic!("global menu expected: {other:?}"),
     }
 }
 
-fn context_highlighted(state: &ClientShellState) -> usize {
+fn context_highlighted(state: &ShellState) -> usize {
     match state.overlay.as_ref() {
-        Some(ClientShellOverlay::ContextMenu(menu)) => menu.highlighted,
+        Some(Overlay::ContextMenu(menu)) => menu.highlighted,
         other => panic!("context menu expected: {other:?}"),
     }
 }
 
-fn menu_state(width: u16, height: u16) -> ClientShellState {
+fn menu_state(width: u16, height: u16) -> ShellState {
     let mut state = state_with_snapshot(snapshot());
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     state.compose(width, height).expect("shell frame");
     state
 }
@@ -364,7 +364,7 @@ fn global_menu_keeps_jk_and_the_context_menu_keeps_only_arrow_keys() {
     assert_eq!(global_highlighted(&global), last);
 
     // A highlight past the end runs nothing and keeps the menu open.
-    global.overlay = Some(ClientShellOverlay::GlobalMenu(ClientGlobalMenuOverlay {
+    global.overlay = Some(Overlay::GlobalMenu(GlobalMenuOverlay {
         highlighted: last + 1,
     }));
     let enter = global.handle_input_bytes(b"\r");
@@ -403,12 +403,9 @@ fn new_projection_revision_invalidates_context_menu_hits_until_recompose() {
     next.revision += 1;
     state.set_snapshot(Box::new(next));
     assert!(state.hits.context_menu_rows.is_empty());
-    assert!(matches!(
-        state.overlay,
-        Some(ClientShellOverlay::ContextMenu(_))
-    ));
+    assert!(matches!(state.overlay, Some(Overlay::ContextMenu(_))));
 
-    let click = state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+    let click = state.handle_input(vec![InputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: stale_row.x + 2,
         row: stale_row.y,

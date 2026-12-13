@@ -3,27 +3,26 @@ use super::*;
 #[test]
 fn tab_overflow_controls_scroll_the_client_owned_tab_bar() {
     let mut snapshot = snapshot();
-    snapshot.tabs.extend((2..=8).map(|number| ClientShellTab {
+    snapshot.tabs.extend((2..=8).map(|number| SnapshotTab {
         tab_id: format!("tab_{number}"),
         workspace_id: "ws_1".into(),
         label: number.to_string(),
         custom_label: false,
         focused: false,
     }));
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(snapshot));
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     state.compose(67, 20).expect("overflow tab bar");
 
     assert!(state.hits.tab_scroll_right.width > 0);
     let scroll_right = state.hits.tab_scroll_right;
-    let outcome =
-        state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: scroll_right.x + 1,
-            row: scroll_right.y,
-            modifiers: KeyModifiers::empty(),
-        })]);
+    let outcome = state.handle_input(vec![InputEvent::Mouse(crossterm::event::MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: scroll_right.x + 1,
+        row: scroll_right.y,
+        modifiers: KeyModifiers::empty(),
+    })]);
     assert!(outcome.repaint);
     assert_eq!(state.tab_bar.scroll, 1);
 
@@ -64,7 +63,7 @@ fn focused_last_overflow_tab_shows_its_full_label() {
     projected.tabs = labels
         .iter()
         .enumerate()
-        .map(|(index, label)| ClientShellTab {
+        .map(|(index, label)| SnapshotTab {
             tab_id: format!("tab_{}", index + 1),
             workspace_id: "ws_1".into(),
             label: (*label).into(),
@@ -72,7 +71,7 @@ fn focused_last_overflow_tab_shows_its_full_label() {
             focused: index == 7,
         })
         .collect();
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
     for number in [8, 7, 8] {
         let tab_id = format!("tab_{number}");
         projected.focused_tab_id = Some(tab_id.clone());
@@ -81,7 +80,7 @@ fn focused_last_overflow_tab_shows_its_full_label() {
             tab.focused = tab.tab_id == tab_id;
         }
         state.set_snapshot(Box::new(projected.clone()));
-        state.set_pane_surface(surface());
+        state.set_surface(surface());
         let frame = state
             .compose(120, 20)
             .expect("reporter's overflowing strip");
@@ -112,7 +111,7 @@ fn focused_last_overflow_tab_shows_its_full_label() {
     // Manual scrolling must be able to reveal the rest of a partially drawn last tab.
     let end_scroll = state.tab_bar.scroll;
     let left = state.hits.tab_scroll_left;
-    state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+    state.handle_input(vec![InputEvent::Mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: left.x + 1,
         row: left.y,
@@ -126,7 +125,7 @@ fn focused_last_overflow_tab_shows_its_full_label() {
         crate::protocol::color_to_u32(state.config.palette.overlay1),
         "right arrow stays enabled while the final tab is clipped"
     );
-    state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+    state.handle_input(vec![InputEvent::Mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: right.x + 1,
         row: right.y,
@@ -145,16 +144,22 @@ fn focused_last_overflow_tab_shows_its_full_label() {
 #[test]
 fn context_menus_capture_stable_targets_and_route_actions() {
     let mut state = state_with_snapshot(snapshot());
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     state.compose(106, 20).expect("composed frame");
 
     state.handle_input_bytes(b"\x01g");
     state.compose(106, 20).expect("workspace navigator");
-    let workspace = state.hits.navigator_rows.iter().find_map(|(rect, target)| {
-        matches!(target, ClientNavigatorTarget::Workspace { workspace_id } if workspace_id == "ws_1").then_some(*rect)
-    }).expect("workspace row");
+    let workspace = state
+        .hits
+        .navigator_rows
+        .iter()
+        .find_map(|(rect, target)| {
+            matches!(target, NavigatorTarget::Workspace { workspace_id } if workspace_id == "ws_1")
+                .then_some(*rect)
+        })
+        .expect("workspace row");
     let open_workspace_menu =
-        state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+        state.handle_input(vec![InputEvent::Mouse(crossterm::event::MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Right),
             column: workspace.x + 2,
             row: workspace.y,
@@ -163,13 +168,13 @@ fn context_menus_capture_stable_targets_and_route_actions() {
     assert!(open_workspace_menu.actions.is_empty());
     assert!(matches!(
         state.overlay,
-        Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
-            target: ClientContextMenuTarget::Workspace { ref workspace_id, .. },
+        Some(Overlay::ContextMenu(ContextMenuOverlay {
+            target: ContextMenuTarget::Workspace { ref workspace_id, .. },
             ..
         })) if workspace_id == "ws_1"
     ));
     let workspace_items = match state.overlay.as_ref() {
-        Some(ClientShellOverlay::ContextMenu(menu)) => menu.items(),
+        Some(Overlay::ContextMenu(menu)) => menu.items(),
         _ => panic!("workspace context menu"),
     };
     assert_eq!(
@@ -177,14 +182,11 @@ fn context_menus_capture_stable_targets_and_route_actions() {
             .iter()
             .map(|item| item.action)
             .collect::<Vec<_>>(),
-        vec![
-            ClientContextMenuAction::Rename,
-            ClientContextMenuAction::Close
-        ]
+        vec![ContextMenuAction::Rename, ContextMenuAction::Close]
     );
     state.compose(106, 20).expect("workspace context menu");
     let rename = state.hits.context_menu_rows[0].0;
-    state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+    state.handle_input(vec![InputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: rename.x + 1,
         row: rename.y,
@@ -192,17 +194,17 @@ fn context_menus_capture_stable_targets_and_route_actions() {
     })]);
     assert!(matches!(
         state.overlay,
-        Some(ClientShellOverlay::Rename(ClientRenameOverlay {
-            target: ClientRenameTarget::Workspace { ref workspace_id },
+        Some(Overlay::Rename(RenameOverlay {
+            target: RenameTarget::Workspace { ref workspace_id },
             ..
         })) if workspace_id == "ws_1"
     ));
 
     state.overlay = None;
-    state.mode = ClientShellMode::Terminal;
+    state.mode = ShellMode::Terminal;
     state.compose(106, 20).expect("composed frame");
     let tab = state.hits.tabs[0].0;
-    state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+    state.handle_input(vec![InputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Right),
         column: tab.x + 1,
         row: tab.y,
@@ -212,22 +214,21 @@ fn context_menus_capture_stable_targets_and_route_actions() {
         .compose(106, 20)
         .expect("single-pane tab context menu");
     let close_index = match state.overlay.as_ref() {
-        Some(ClientShellOverlay::ContextMenu(menu)) => menu
+        Some(Overlay::ContextMenu(menu)) => menu
             .items()
             .iter()
-            .position(|item| item.action == ClientContextMenuAction::ClosePane)
+            .position(|item| item.action == ContextMenuAction::ClosePane)
             .expect("close pane item"),
         _ => panic!("pane context menu"),
     };
     let close = state.hits.context_menu_rows[close_index].0;
-    let outcome =
-        state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: close.x + 1,
-            row: close.y,
-            modifiers: KeyModifiers::empty(),
-        })]);
-    let [ClientShellAction::Endpoint { request, .. }] = &outcome.actions[..] else {
+    let outcome = state.handle_input(vec![InputEvent::Mouse(crossterm::event::MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: close.x + 1,
+        row: close.y,
+        modifiers: KeyModifiers::empty(),
+    })]);
+    let [ShellAction::Endpoint { request, .. }] = &outcome.actions[..] else {
         panic!("pane close context action should use endpoint API");
     };
     assert!(matches!(
@@ -239,13 +240,13 @@ fn context_menus_capture_stable_targets_and_route_actions() {
 #[test]
 fn client_action_shortcuts_work_without_chooser_menu_or_tab_buttons() {
     let mut state = state_with_snapshot(snapshot());
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     state.compose(106, 30).expect("shell frame");
     assert!(state.hits.global_launcher.is_empty());
     assert!(state.hits.mobile_switch.is_empty());
     let help = state.handle_input_bytes(b"\x01?");
     assert!(help.actions.is_empty() && help.requests.is_empty());
-    assert!(matches!(state.overlay, Some(ClientShellOverlay::Help(_))));
+    assert!(matches!(state.overlay, Some(Overlay::Help(_))));
     state.handle_input_bytes(b"\x1b");
     let retired = state.handle_input_bytes(b"\x01s");
     assert!(retired.actions.is_empty() && retired.requests.is_empty());

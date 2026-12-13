@@ -26,7 +26,7 @@ pub(super) struct VisibleNotice {
     pub(super) deadline: std::time::Instant,
 }
 
-impl ClientShellState {
+impl ShellState {
     pub(crate) fn show_copy_notice(&mut self) -> bool {
         self.config.toast.clipboard_enabled
             && self.push_notice(
@@ -84,7 +84,7 @@ impl ClientShellState {
     pub(super) fn render_notice(
         &self,
         buffer: &mut Buffer,
-        layout: ClientShellLayout,
+        layout: ShellLayout,
         offset: u16,
     ) -> Rect {
         let Some(notice) = self.visible_notice.as_ref() else {
@@ -92,7 +92,7 @@ impl ClientShellState {
         };
         render_toast(
             buffer,
-            layout.pane_surface,
+            layout.surface,
             self.config.toast.position,
             notice,
             offset,

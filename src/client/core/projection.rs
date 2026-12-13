@@ -33,7 +33,7 @@ impl Model {
             )
     }
 
-    pub fn snapshot(&self) -> ClientShellSnapshot {
+    pub fn snapshot(&self) -> Snapshot {
         let mut panes = Vec::new();
         let mut agents = Vec::new();
         let mut workspaces = Vec::new();
@@ -55,7 +55,7 @@ impl Model {
                     let facts = &record.facts;
                     let focused = focused_pane == Some(id);
                     let cwd = facts["cwd"].as_str().map(str::to_owned);
-                    panes.push(ClientShellPane {
+                    panes.push(SnapshotPane {
                         pane_id: record.address.clone(),
                         workspace_id: workspace.id.clone(),
                         tab_id: tab.id.clone(),
@@ -67,7 +67,7 @@ impl Model {
                     if facts["status"].is_object() {
                         let pane_status = status(facts);
                         workspace_status = higher_priority_status(workspace_status, pane_status);
-                        agents.push(ClientShellAgent {
+                        agents.push(SnapshotAgent {
                             pane_id: record.address.clone(),
                             workspace_id: workspace.id.clone(),
                             display_agent: Some(
@@ -83,7 +83,7 @@ impl Model {
                         });
                     }
                 }
-                tabs.push(ClientShellTab {
+                tabs.push(SnapshotTab {
                     tab_id: tab.id.clone(),
                     workspace_id: workspace.id.clone(),
                     label: tab.display_name(index),
@@ -91,7 +91,7 @@ impl Model {
                     focused: tab_focused,
                 });
             }
-            workspaces.push(ClientShellWorkspace {
+            workspaces.push(SnapshotWorkspace {
                 workspace_id: workspace.id.clone(),
                 new_workspace_cwd: workspace
                     .tabs
@@ -106,7 +106,7 @@ impl Model {
                 agent_status: workspace_status,
             });
         }
-        ClientShellSnapshot {
+        Snapshot {
             boot_id: self.boot.clone(),
             revision: self.revision,
             focused_workspace_id: (!self.active_workspace.is_empty())

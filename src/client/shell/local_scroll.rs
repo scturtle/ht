@@ -20,7 +20,7 @@ fn local_scrollbar(
     (!track.is_empty() && metrics.max_offset_from_bottom > 0).then_some((track, metrics))
 }
 
-impl ClientShellState {
+impl ShellState {
     /// Moves the viewport that owns `target` to `offset_from_bottom` and reports
     /// whether its first visible row changed.
     ///
@@ -39,7 +39,7 @@ impl ClientShellState {
             .saturating_sub(offset_from_bottom);
         match target {
             LocalScrollTarget::Help => {
-                let Some(ClientShellOverlay::Help(help)) = self.overlay.as_mut() else {
+                let Some(Overlay::Help(help)) = self.overlay.as_mut() else {
                     return false;
                 };
                 set_local_scroll(&mut help.scroll, start)
@@ -56,13 +56,13 @@ impl ClientShellState {
         &mut self,
         target: LocalScrollTarget,
         row: u16,
-        outcome: &mut ClientShellInput,
+        outcome: &mut InputOutcome,
     ) {
         let Some((track, metrics)) = local_scrollbar(&self.hits, target) else {
             return;
         };
         if let Some(row_offset) = crate::ui::scrollbar_thumb_grab_offset(metrics, track, row) {
-            self.chrome_drag = Some(ClientChromeDrag::LocalScrollbar {
+            self.chrome_drag = Some(ChromeDrag::LocalScrollbar {
                 target,
                 grab_row_offset: row_offset,
             });
@@ -80,7 +80,7 @@ impl ClientShellState {
         target: LocalScrollTarget,
         row: u16,
         row_offset: u16,
-        outcome: &mut ClientShellInput,
+        outcome: &mut InputOutcome,
     ) {
         let Some((track, metrics)) = local_scrollbar(&self.hits, target) else {
             return;

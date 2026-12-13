@@ -2,31 +2,31 @@ use super::*;
 
 /// The accepted snapshot and its client-local agent presentation state.
 #[derive(Debug, Default)]
-pub(crate) struct ClientShellEndpoint {
-    pub(crate) snapshot: Option<Box<ClientShellSnapshot>>,
+pub(crate) struct ShellEndpoint {
+    pub(crate) snapshot: Option<Box<Snapshot>>,
     pub(super) agent_presentation: super::endpoint_agent_state::EndpointAgentPresentation,
 }
 
-impl ClientShellSnapshot {
-    pub(super) fn workspace(&self, id: &str) -> Option<&crate::protocol::ClientShellWorkspace> {
+impl Snapshot {
+    pub(super) fn workspace(&self, id: &str) -> Option<&crate::protocol::SnapshotWorkspace> {
         self.workspaces.iter().find(|w| w.workspace_id == id)
     }
-    pub(super) fn tab(&self, id: &str) -> Option<&ClientShellTab> {
+    pub(super) fn tab(&self, id: &str) -> Option<&SnapshotTab> {
         self.tabs.iter().find(|t| t.tab_id == id)
     }
-    pub(super) fn pane(&self, id: &str) -> Option<&crate::protocol::ClientShellPane> {
+    pub(super) fn pane(&self, id: &str) -> Option<&crate::protocol::SnapshotPane> {
         self.panes.iter().find(|p| p.pane_id == id)
     }
 }
 
-impl ClientShellState {
+impl ShellState {
     pub(crate) fn has_snapshot(&self) -> bool {
         self.endpoint.snapshot.is_some()
     }
 
     /// Admit and project a snapshot. Returns whether the accepted scope changed
     /// and needs a full host redraw.
-    pub(crate) fn set_snapshot(&mut self, mut snapshot: Box<ClientShellSnapshot>) -> bool {
+    pub(crate) fn set_snapshot(&mut self, mut snapshot: Box<Snapshot>) -> bool {
         let new_scope = match self.endpoint.snapshot.as_deref() {
             None => true,
             Some(old) if old.boot_id != snapshot.boot_id => {
@@ -42,7 +42,7 @@ impl ClientShellState {
         self.endpoint
             .agent_presentation
             .project_snapshot(&mut snapshot);
-        if let Some(surface) = self.pane_surface.as_ref() {
+        if let Some(surface) = self.surface.as_ref() {
             self.endpoint.agent_presentation.acknowledge_surface(
                 &mut snapshot,
                 surface,
@@ -53,7 +53,7 @@ impl ClientShellState {
         new_scope
     }
 
-    pub(crate) fn acknowledge_active_surface_agents(&mut self, surface: &PaneSurfaceFrame) -> bool {
+    pub(crate) fn acknowledge_active_surface_agents(&mut self, surface: &Surface) -> bool {
         let Some(snapshot) = self.endpoint.snapshot.as_deref_mut() else {
             return false;
         };

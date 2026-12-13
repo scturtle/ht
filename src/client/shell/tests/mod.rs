@@ -1,36 +1,35 @@
 use super::*;
 use crate::actions::AgentStatus;
 use crate::protocol::{
-    ClientShellAgent, ClientShellPane, ClientShellTab, ClientShellWorkspace, PaneSurfacePane,
-    SurfaceRect,
+    SnapshotAgent, SnapshotPane, SnapshotTab, SnapshotWorkspace, SurfacePane, SurfaceRect,
 };
 use crossterm::event::MouseEvent;
 mod no_sidebar;
 mod pane_tabs;
 mod text_editing;
 
-pub(super) fn snapshot() -> ClientShellSnapshot {
-    ClientShellSnapshot {
+pub(super) fn snapshot() -> Snapshot {
+    Snapshot {
         boot_id: "boot-1".into(),
         revision: 1,
         focused_workspace_id: Some("ws_1".into()),
         focused_tab_id: Some("tab_1".into()),
         focused_pane_id: Some("pane_1".into()),
-        workspaces: vec![ClientShellWorkspace {
+        workspaces: vec![SnapshotWorkspace {
             workspace_id: "ws_1".into(),
             new_workspace_cwd: "/repo".into(),
             label: "client-shell".into(),
             focused: true,
             agent_status: AgentStatus::Idle,
         }],
-        tabs: vec![ClientShellTab {
+        tabs: vec![SnapshotTab {
             tab_id: "tab_1".into(),
             workspace_id: "ws_1".into(),
             label: "1".into(),
             custom_label: false,
             focused: true,
         }],
-        panes: vec![ClientShellPane {
+        panes: vec![SnapshotPane {
             pane_id: "pane_1".into(),
             workspace_id: "ws_1".into(),
             tab_id: "tab_1".into(),
@@ -43,9 +42,9 @@ pub(super) fn snapshot() -> ClientShellSnapshot {
     }
 }
 
-fn surface() -> PaneSurfaceFrame {
+fn surface() -> Surface {
     let surface_buffer = Buffer::with_lines(["LIVE", "PANE"]);
-    PaneSurfaceFrame {
+    Surface {
         boot_id: "boot-1".into(),
         projection_revision: 1,
         surface_revision: 1,
@@ -59,7 +58,7 @@ fn surface() -> PaneSurfaceFrame {
             }),
             &[],
         ),
-        panes: vec![PaneSurfacePane {
+        panes: vec![SurfacePane {
             pane_id: "pane_1".into(),
             content_revision: 0,
             rect: SurfaceRect {
@@ -83,17 +82,17 @@ fn surface() -> PaneSurfaceFrame {
             pixel_width: 0,
             pixel_height: 0,
         }],
-        graphics: crate::protocol::SurfaceGraphicsScene::default(),
+        graphics: crate::protocol::GraphicsScene::default(),
     }
 }
 
-fn state_with_snapshot(snapshot: ClientShellSnapshot) -> ClientShellState {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+fn state_with_snapshot(snapshot: Snapshot) -> ShellState {
+    let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(snapshot));
     state
 }
 
-fn close_state(tab_count: usize) -> ClientShellState {
+fn close_state(tab_count: usize) -> ShellState {
     let mut projected = snapshot();
     for number in 2..=tab_count {
         let mut tab = projected.tabs[0].clone();
@@ -102,13 +101,13 @@ fn close_state(tab_count: usize) -> ClientShellState {
         projected.tabs.push(tab);
     }
     let mut state = state_with_snapshot(projected);
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     state.compose(106, 24).unwrap();
     state
 }
 
-fn click_close_menu_row(state: &mut ClientShellState, rect: Rect) -> ClientShellInput {
-    state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+fn click_close_menu_row(state: &mut ShellState, rect: Rect) -> InputOutcome {
+    state.handle_input(vec![InputEvent::Mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: rect.x,
         row: rect.y,

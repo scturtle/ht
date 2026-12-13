@@ -1,14 +1,10 @@
 use super::*;
 
-fn agent_snapshot(
-    status: crate::actions::AgentStatus,
-    sequence: u64,
-    revision: u64,
-) -> ClientShellSnapshot {
+fn agent_snapshot(status: crate::actions::AgentStatus, sequence: u64, revision: u64) -> Snapshot {
     let mut next = snapshot();
     next.revision = revision;
     let pane = &next.panes[0];
-    next.agents = vec![crate::protocol::ClientShellAgent {
+    next.agents = vec![crate::protocol::SnapshotAgent {
         pane_id: pane.pane_id.clone(),
         workspace_id: pane.workspace_id.clone(),
         display_agent: None,
@@ -20,7 +16,7 @@ fn agent_snapshot(
     next
 }
 
-fn paint(revision: u64) -> PaneSurfaceFrame {
+fn paint(revision: u64) -> Surface {
     let mut next = surface();
     next.projection_revision = revision;
     next.surface_revision = revision;
@@ -29,7 +25,7 @@ fn paint(revision: u64) -> PaneSurfaceFrame {
 
 #[test]
 fn snapshot_install_preserves_the_incoming_allocation_for_presentation() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
     let incoming = Box::new(snapshot());
     let allocation = std::ptr::from_ref(incoming.as_ref());
     assert!(state.set_snapshot(incoming));
@@ -46,12 +42,12 @@ fn snapshot_install_preserves_the_incoming_allocation_for_presentation() {
 #[test]
 fn surface_acknowledgement_updates_the_presented_snapshot_in_place() {
     use crate::actions::AgentStatus::{Done, Idle, Working};
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
     state.outer_focused = Some(false);
     state.set_snapshot(Box::new(agent_snapshot(Working, 1, 1)));
     state.set_snapshot(Box::new(agent_snapshot(Done, 2, 2)));
     let surface = paint(2);
-    state.set_pane_surface(surface.clone());
+    state.set_surface(surface.clone());
     assert_eq!(
         state.endpoint.snapshot.as_ref().unwrap().agents[0].agent_status,
         Done
@@ -69,9 +65,9 @@ fn surface_acknowledgement_updates_the_presented_snapshot_in_place() {
 #[test]
 fn a_replacement_boot_cannot_acknowledge_an_old_matching_revision() {
     use crate::actions::AgentStatus::{Done, Idle, Working};
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(agent_snapshot(Working, 1, 1)));
-    state.set_pane_surface(paint(1));
+    state.set_surface(paint(1));
     assert!(state.compose(100, 28).is_some());
 
     // A new boot can reuse the same revisions. Neither retained nor delayed
@@ -79,20 +75,20 @@ fn a_replacement_boot_cannot_acknowledge_an_old_matching_revision() {
     let mut replacement = agent_snapshot(Working, 1, 1);
     replacement.boot_id = "replacement".into();
     assert!(state.set_snapshot(Box::new(replacement)));
-    assert!(state.pane_surface.is_none());
+    assert!(state.surface.is_none());
 
     let mut completed = agent_snapshot(Done, 2, 2);
     completed.boot_id = "replacement".into();
     state.set_snapshot(Box::new(completed));
-    state.set_pane_surface(paint(2));
+    state.set_surface(paint(2));
     assert_eq!(
         state.endpoint.snapshot.as_ref().unwrap().agents[0].agent_status,
         Done
     );
-    assert!(state.pane_surface.is_none());
-    state.handle_raw_events(vec![
-        RawInputEvent::OuterFocusLost,
-        RawInputEvent::OuterFocusGained,
+    assert!(state.surface.is_none());
+    state.handle_input(vec![
+        InputEvent::OuterFocusLost,
+        InputEvent::OuterFocusGained,
     ]);
     assert_eq!(
         state.endpoint.snapshot.as_ref().unwrap().agents[0].agent_status,
@@ -100,7 +96,7 @@ fn a_replacement_boot_cannot_acknowledge_an_old_matching_revision() {
     );
     let mut current_surface = paint(2);
     current_surface.boot_id = "replacement".into();
-    state.set_pane_surface(current_surface);
+    state.set_surface(current_surface);
     assert_eq!(
         state.endpoint.snapshot.as_ref().unwrap().agents[0].agent_status,
         Idle
@@ -112,11 +108,11 @@ fn a_replacement_boot_cannot_acknowledge_an_old_matching_revision() {
 fn future_surfaces_are_dropped_without_disturbing_the_current_pair() {
     use crate::actions::AgentStatus::{Done, Idle, Working};
     for future in [2, 3] {
-        let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+        let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
         state.set_snapshot(Box::new(agent_snapshot(Working, 1, 1)));
-        state.set_pane_surface(paint(1));
+        state.set_surface(paint(1));
         assert!(state.compose(100, 28).is_some());
-        state.set_pane_surface(paint(future));
+        state.set_surface(paint(future));
         assert!(!state.hits.panes.is_empty());
         assert!(state.compose(100, 28).is_some());
 
@@ -126,7 +122,7 @@ fn future_surfaces_are_dropped_without_disturbing_the_current_pair() {
             Done
         );
         assert!(state.compose(100, 28).is_none());
-        state.set_pane_surface(paint(future));
+        state.set_surface(paint(future));
         assert_eq!(
             state.endpoint.snapshot.as_ref().unwrap().agents[0].agent_status,
             Idle
@@ -137,8 +133,8 @@ fn future_surfaces_are_dropped_without_disturbing_the_current_pair() {
 
 #[test]
 fn navigation_initialization_uses_the_new_snapshot_scope() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
-    state.mode = ClientShellMode::Navigate;
+    let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
+    state.mode = ShellMode::Navigate;
     state.set_snapshot(Box::new(snapshot()));
     assert!(state.navigation_target_valid(state.navigate_workspace_id.as_ref().unwrap()));
     state.navigate_workspace_id = None;
@@ -153,9 +149,9 @@ fn navigation_initialization_uses_the_new_snapshot_scope() {
 #[test]
 fn stale_snapshots_cannot_replace_the_allocation_or_change_completion_history() {
     use crate::actions::AgentStatus::{Done, Idle, Working};
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(agent_snapshot(Working, 5, 5)));
-    state.set_pane_surface(paint(5));
+    state.set_surface(paint(5));
     let allocation = std::ptr::from_ref(state.endpoint.snapshot.as_deref().unwrap());
     assert!(!state.set_snapshot(Box::new(agent_snapshot(Idle, 99, 4))));
     assert!(std::ptr::eq(

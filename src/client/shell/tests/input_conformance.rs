@@ -243,7 +243,7 @@ fn legacy_shell_exception(pane_mode: &[u8], key: &str, mods: u16) -> Option<Vec<
 }
 
 struct HerdrPath {
-    state: ClientShellState,
+    state: ShellState,
     framer: crate::raw_input::RawInputByteFramer,
     view: crate::client::core::view::View,
 }
@@ -259,12 +259,12 @@ impl HerdrPath {
         }
     }
 
-    fn fresh_state() -> ClientShellState {
-        let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    fn fresh_state() -> ShellState {
+        let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
         // Mirrors the client: Herdr pushes Kitty event types on Kitty hosts.
         state.set_host_reports_key_releases(true);
         state.set_snapshot(Box::new(snapshot()));
-        state.set_pane_surface(surface());
+        state.set_surface(surface());
         state
     }
 
@@ -276,7 +276,7 @@ impl HerdrPath {
 
     /// Collect the pane input, ignoring side requests such as pane focus.
     /// Returns true when Herdr kept the input for itself.
-    fn absorb(outcome: ClientShellInput, events: &mut Vec<ClientPaneInputEvent>) -> bool {
+    fn absorb(outcome: InputOutcome, events: &mut Vec<PaneInput>) -> bool {
         for request in outcome.requests {
             if let CoreCommand::PaneInput { events: batch, .. } = request {
                 events.extend(batch);
@@ -286,7 +286,7 @@ impl HerdrPath {
             || outcome
                 .actions
                 .iter()
-                .any(|action| !matches!(action, ClientShellAction::Endpoint { .. }))
+                .any(|action| !matches!(action, ShellAction::Endpoint { .. }))
     }
 
     fn reset_client(&mut self) {
@@ -309,14 +309,14 @@ impl HerdrPath {
             .iter()
             .map(|chunk| {
                 let events = crate::raw_input::parse_framed_input(chunk);
-                direct_binding |= self.state.mode == ClientShellMode::Terminal
+                direct_binding |= self.state.mode == ShellMode::Terminal
                     && self.state.overlay.is_none()
                     && events.iter().any(|event| {
-                        matches!(event, RawInputEvent::Key(key)
+                        matches!(event, InputEvent::Key(key)
                             if key.kind == KeyEventKind::Press
                                 && keybindings::resolve_direct_binding(&self.state.config.keybinds.keybinds, key).is_some())
                     });
-                self.state.handle_raw_events(events)
+                self.state.handle_input(events)
             })
             .collect();
         let delivered = self.deliver(outcomes);
@@ -330,13 +330,13 @@ impl HerdrPath {
 
     /// Route client outcomes through the Core presentation encoder and collect the bytes the
     /// pane receives. None when Herdr kept the input for itself.
-    fn deliver(&mut self, outcomes: Vec<ClientShellInput>) -> Option<Vec<u8>> {
+    fn deliver(&mut self, outcomes: Vec<InputOutcome>) -> Option<Vec<u8>> {
         let mut events = Vec::new();
         let mut herdr_owned = false;
         for outcome in outcomes {
             herdr_owned |= Self::absorb(outcome, &mut events);
         }
-        herdr_owned |= self.state.mode != ClientShellMode::Terminal || self.state.overlay.is_some();
+        herdr_owned |= self.state.mode != ShellMode::Terminal || self.state.overlay.is_some();
         if herdr_owned {
             return None;
         }
@@ -762,7 +762,7 @@ impl MouseOracle {
 const MOUSE_PANE_COLS: u16 = 40;
 const MOUSE_PANE_ROWS: u16 = 10;
 
-fn mouse_surface(mouse_reporting: bool) -> PaneSurfaceFrame {
+fn mouse_surface(mouse_reporting: bool) -> Surface {
     let mut surface = surface();
     let pane = &mut surface.panes[0];
     for rect in [&mut pane.rect, &mut pane.inner_rect] {
@@ -790,9 +790,7 @@ fn run_mouse_conformance() -> Report {
                 .or_default();
 
             let mut herdr = HerdrPath::new(&pane_mode);
-            herdr
-                .state
-                .set_pane_surface(mouse_surface(!tracking.is_empty()));
+            herdr.state.set_surface(mouse_surface(!tracking.is_empty()));
             herdr.state.compose(106, 20).expect("composed frame");
             let inner = herdr.state.hits.panes[0].inner_rect;
             let mut direct = MouseOracle::new(&pane_mode, 80, 24);
@@ -827,9 +825,7 @@ fn run_mouse_conformance() -> Report {
                                 "{pane_name}\t{mods_label}+{gesture_name}@{column},{row}"
                             ));
                             herdr.reset_client();
-                            herdr
-                                .state
-                                .set_pane_surface(mouse_surface(!tracking.is_empty()));
+                            herdr.state.set_surface(mouse_surface(!tracking.is_empty()));
                             herdr.state.compose(106, 20).expect("composed frame");
                             continue;
                         }
@@ -1537,7 +1533,7 @@ async fn help_search_opens_on_shifted_slash_from_a_report_all_pane() {
         (b"\x1b[>31u", b"\x1b[55:47;2;47u", b"\x1b[55:47;2:3u"),
     ] {
         let mut herdr = HerdrPath::new(pane_mode);
-        herdr.state.overlay = Some(ClientShellOverlay::Help(ClientHelpOverlay {
+        herdr.state.overlay = Some(Overlay::Help(HelpOverlay {
             query: TextEditor::default(),
             search_focused: false,
             scroll: 0,
@@ -1547,7 +1543,7 @@ async fn help_search_opens_on_shifted_slash_from_a_report_all_pane() {
         assert!(
             matches!(
                 &herdr.state.overlay,
-                Some(ClientShellOverlay::Help(help)) if help.search_focused
+                Some(Overlay::Help(help)) if help.search_focused
             ),
             "help search did not activate for pane {}",
             show(pane_mode)
@@ -1571,10 +1567,7 @@ async fn navigator_consumes_slash_reports_without_entering_retired_search() {
         let mut herdr = HerdrPath::new(pane_mode);
         herdr.state.open_navigator_overlay();
         assert_eq!(herdr.feed(press), None, "{}", show(press));
-        assert!(matches!(
-            herdr.state.overlay,
-            Some(ClientShellOverlay::Navigator(_))
-        ));
+        assert!(matches!(herdr.state.overlay, Some(Overlay::Navigator(_))));
         let frame = herdr.state.compose(106, 30).expect("navigator");
         assert!(frame.cursor.is_none(), "{}", show(press));
     }

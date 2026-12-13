@@ -1,7 +1,7 @@
 use super::*;
 use crate::actions::Action;
 
-fn request_close(state: &mut ClientShellState, menu: bool) -> ClientShellInput {
+fn request_close(state: &mut ShellState, menu: bool) -> InputOutcome {
     if menu {
         state.compose(106, 24).unwrap();
         let entry = state
@@ -11,7 +11,7 @@ fn request_close(state: &mut ClientShellState, menu: bool) -> ClientShellInput {
             .or_else(|| state.hits.tabs.first())
             .unwrap()
             .0;
-        state.handle_raw_events(vec![crate::raw_input::RawInputEvent::Mouse(MouseEvent {
+        state.handle_input(vec![crate::raw_input::InputEvent::Mouse(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Right),
             column: entry.x,
             row: entry.y,
@@ -19,28 +19,28 @@ fn request_close(state: &mut ClientShellState, menu: bool) -> ClientShellInput {
         })]);
         state.compose(106, 24).unwrap();
         let index = match state.overlay.as_ref() {
-            Some(ClientShellOverlay::ContextMenu(menu)) => menu
+            Some(Overlay::ContextMenu(menu)) => menu
                 .items()
                 .iter()
-                .position(|item| item.action == ClientContextMenuAction::ClosePane)
+                .position(|item| item.action == ContextMenuAction::ClosePane)
                 .unwrap(),
             _ => panic!("tab bar menu"),
         };
         let close_row = state.hits.context_menu_rows[index].0;
         click_close_menu_row(state, close_row)
     } else {
-        let mut outcome = ClientShellInput::default();
+        let mut outcome = InputOutcome::default();
         state.record_binding(keybindings::KeybindAction::ClosePane, &mut outcome);
         outcome
     }
 }
 
-fn assert_pane_close(outcome: &ClientShellInput) {
+fn assert_pane_close(outcome: &InputOutcome) {
     let methods = outcome
         .actions
         .iter()
         .filter_map(|action| match action {
-            ClientShellAction::Endpoint { request, .. } => Some(&request.action),
+            ShellAction::Endpoint { request, .. } => Some(&request.action),
             _ => None,
         })
         .filter(|method| !matches!(method, Action::TabFocus(_) | Action::PaneFocus(_)))

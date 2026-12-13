@@ -19,7 +19,7 @@ impl CopyViewportLine {
     }
 }
 
-impl ClientCopyModeState {
+impl CopyModeState {
     pub(super) fn invalidate_search_results(&mut self) {
         self.search_matches.clear();
         self.search_total = 0;
@@ -54,7 +54,7 @@ impl ClientCopyModeState {
 pub(super) struct CopyPipeline {
     generation: u64,
     pub(super) in_flight: bool,
-    operations: VecDeque<ClientCopyOperation>,
+    operations: VecDeque<CopyOperation>,
     pub(super) input: VecDeque<crate::input::TerminalKey>,
 }
 
@@ -73,12 +73,12 @@ impl CopyPipeline {
     fn has_queued_search(&self) -> bool {
         self.operations
             .iter()
-            .any(|op| matches!(op, ClientCopyOperation::Search { .. }))
+            .any(|op| matches!(op, CopyOperation::Search { .. }))
     }
 }
 
-impl ClientShellState {
-    pub(super) fn enter_copy_mode(&mut self, outcome: &mut ClientShellInput) -> bool {
+impl ShellState {
+    pub(super) fn enter_copy_mode(&mut self, outcome: &mut InputOutcome) -> bool {
         let pane_id = match self.focused_pane_id() {
             Some(pane_id) => pane_id,
             None => return false,
@@ -88,7 +88,7 @@ impl ClientShellState {
             .as_ref()
             .is_some_and(|copy_mode| copy_mode.pane_id == pane_id)
         {
-            self.mode = ClientShellMode::Copy;
+            self.mode = ShellMode::Copy;
             return true;
         }
         if self.copy_mode.is_some() {
@@ -111,7 +111,7 @@ impl ClientShellState {
             .saturating_sub(metrics.offset_from_bottom)
             .min(u32::MAX as usize) as u32;
         let cursor = self
-            .pane_surface
+            .surface
             .as_ref()
             .and_then(|surface| {
                 let pane = surface.panes.iter().find(|pane| pane.pane_id == pane_id)?;
@@ -138,13 +138,13 @@ impl ClientShellState {
         self.selection.discard_range();
         self.copy_pipeline.reset();
         let (content_revision, alternate_screen_active) = self
-            .pane_surface
+            .surface
             .as_ref()
             .and_then(|surface| surface.panes.iter().find(|pane| pane.pane_id == pane_id))
             .map_or((0, false), |pane| {
                 (pane.content_revision, pane.alternate_screen_active)
             });
-        self.copy_mode = Some(ClientCopyModeState {
+        self.copy_mode = Some(CopyModeState {
             pane_id,
             content_revision,
             geometry: (hit.inner_rect.width, hit.inner_rect.height),
@@ -163,14 +163,14 @@ impl ClientShellState {
             search_generation: 0,
             copy_after_search: false,
         });
-        self.mode = ClientShellMode::Copy;
+        self.mode = ShellMode::Copy;
         true
     }
 
     pub(super) fn route_copy_mode_key(
         &mut self,
         key: &crate::input::TerminalKey,
-        outcome: &mut ClientShellInput,
+        outcome: &mut InputOutcome,
     ) {
         use crate::actions::PaneCopyMotion;
 
@@ -281,7 +281,7 @@ impl ClientShellState {
     fn route_copy_search_prompt_key(
         &mut self,
         key: &crate::input::TerminalKey,
-        outcome: &mut ClientShellInput,
+        outcome: &mut InputOutcome,
     ) -> bool {
         let Some(copy_mode) = self.copy_mode.as_mut() else {
             return false;
@@ -306,7 +306,7 @@ impl ClientShellState {
     }
 
     pub(super) fn insert_copy_search_text(&mut self, text: &str) -> bool {
-        if self.mode != ClientShellMode::Copy || self.overlay.is_some() {
+        if self.mode != ShellMode::Copy || self.overlay.is_some() {
             return false;
         }
         let Some(prompt) = self
@@ -324,13 +324,13 @@ impl ClientShellState {
         let Some(copy_mode) = self.copy_mode.as_mut() else {
             return;
         };
-        copy_mode.search_prompt = Some(ClientCopySearchPrompt {
+        copy_mode.search_prompt = Some(CopySearchPrompt {
             direction,
             query: TextEditor::default(),
         });
     }
 
-    fn repeat_copy_search(&mut self, reverse: bool, outcome: &mut ClientShellInput) {
+    fn repeat_copy_search(&mut self, reverse: bool, outcome: &mut InputOutcome) {
         let Some(copy_mode) = self.copy_mode.as_ref() else {
             return;
         };
@@ -384,14 +384,14 @@ impl ClientShellState {
         query: String,
         direction: crate::actions::PaneCopySearchDirection,
         repeat: bool,
-        outcome: &mut ClientShellInput,
+        outcome: &mut InputOutcome,
     ) {
         if query.is_empty() || self.copy_mode.is_none() {
             return;
         }
         self.copy_pipeline
             .operations
-            .push_back(ClientCopyOperation::Search {
+            .push_back(CopyOperation::Search {
                 query,
                 direction,
                 repeat,
@@ -407,8 +407,8 @@ impl ClientShellState {
         direction: crate::actions::PaneCopySearchDirection,
         repeat: bool,
         generation: u64,
-        result: ClientCopySearchResult,
-        outcome: &mut ClientShellInput,
+        result: CopySearchResult,
+        outcome: &mut InputOutcome,
     ) -> bool {
         let search_queued = self.copy_pipeline.has_queued_search();
         let Some(copy_mode) = self.copy_mode.as_mut() else {
@@ -452,7 +452,7 @@ impl ClientShellState {
         &mut self,
         session_generation: u64,
         continue_queue: bool,
-        outcome: &mut ClientShellInput,
+        outcome: &mut InputOutcome,
     ) {
         if self.copy_pipeline.generation != session_generation {
             return;
@@ -466,7 +466,7 @@ impl ClientShellState {
         }
     }
 
-    fn dispatch_queued_copy_input(&mut self, outcome: &mut ClientShellInput) {
+    fn dispatch_queued_copy_input(&mut self, outcome: &mut InputOutcome) {
         while !self.copy_pipeline.in_flight {
             let Some(key) = self.copy_pipeline.input.pop_front() else {
                 return;
@@ -490,7 +490,7 @@ impl ClientShellState {
         self.hits.panes.iter().find(|hit| &hit.pane_id == id)
     }
 
-    fn move_copy_cursor_row(&mut self, row_delta: i16, outcome: &mut ClientShellInput) {
+    fn move_copy_cursor_row(&mut self, row_delta: i16, outcome: &mut InputOutcome) {
         let Some(copy_mode) = self.copy_mode.as_mut() else {
             return;
         };
@@ -532,7 +532,7 @@ impl ClientShellState {
         )
     }
 
-    fn scroll_copy_line(&mut self, direction: i8, outcome: &mut ClientShellInput) {
+    fn scroll_copy_line(&mut self, direction: i8, outcome: &mut InputOutcome) {
         let last_row = self.copy_viewport_last_row_offset();
         let Some(copy_mode) = self.copy_mode.as_mut() else {
             return;
@@ -570,7 +570,7 @@ impl ClientShellState {
         self.sync_copy_selection();
     }
 
-    fn center_copy_cursor(&mut self, outcome: &mut ClientShellInput) {
+    fn center_copy_cursor(&mut self, outcome: &mut InputOutcome) {
         let middle = CopyViewportLine::Middle.row_offset(self.copy_viewport_last_row_offset());
         let Some(copy_mode) = self.copy_mode.as_ref() else {
             return;
@@ -580,7 +580,7 @@ impl ClientShellState {
         self.set_copy_viewport_offset(offset, outcome);
     }
 
-    fn set_copy_viewport_offset(&mut self, offset: usize, outcome: &mut ClientShellInput) {
+    fn set_copy_viewport_offset(&mut self, offset: usize, outcome: &mut InputOutcome) {
         if let Some(copy_mode) = self
             .copy_mode
             .as_mut()
@@ -592,7 +592,7 @@ impl ClientShellState {
         }
     }
 
-    fn move_copy_page(&mut self, direction: i8, half_page: bool, outcome: &mut ClientShellInput) {
+    fn move_copy_page(&mut self, direction: i8, half_page: bool, outcome: &mut InputOutcome) {
         let Some(height) = self.copy_hit().map(|h| h.inner_rect.height) else {
             return;
         };
@@ -617,7 +617,7 @@ impl ClientShellState {
         self.scroll_to_copy_position(outcome);
     }
 
-    fn move_copy_history(&mut self, top: bool, outcome: &mut ClientShellInput) {
+    fn move_copy_history(&mut self, top: bool, outcome: &mut InputOutcome) {
         let Some(height) = self.copy_hit().map(|h| h.inner_rect.height) else {
             return;
         };
@@ -632,7 +632,7 @@ impl ClientShellState {
         self.scroll_to_copy_position(outcome);
     }
 
-    fn scroll_to_copy_position(&mut self, outcome: &mut ClientShellInput) {
+    fn scroll_to_copy_position(&mut self, outcome: &mut InputOutcome) {
         if let Some(mode) = self.copy_mode.as_ref() {
             self.push_pane_scroll_offset(mode.pane_id.clone(), mode.offset_from_bottom, outcome);
             self.sync_copy_selection();
@@ -646,7 +646,7 @@ impl ClientShellState {
         }
     }
 
-    fn reveal_copy_cursor(&mut self, outcome: &mut ClientShellInput, avoid_mode_bar: bool) {
+    fn reveal_copy_cursor(&mut self, outcome: &mut InputOutcome, avoid_mode_bar: bool) {
         let Some(mode) = self.copy_mode.as_ref() else {
             return;
         };
@@ -671,7 +671,7 @@ impl ClientShellState {
         };
         let end_col = width.unwrap_or(copy_mode.geometry.0).saturating_sub(1);
         if linewise {
-            copy_mode.selection = Some(ClientCopySelection::Linewise {
+            copy_mode.selection = Some(CopySelection::Linewise {
                 anchor_row: copy_mode.cursor.row,
             });
             self.selection.range = Some(crate::selection::Selection::line_range(
@@ -681,7 +681,7 @@ impl ClientShellState {
                 end_col,
             ));
         } else {
-            copy_mode.selection = Some(ClientCopySelection::Character {
+            copy_mode.selection = Some(CopySelection::Character {
                 anchor: copy_mode.cursor,
             });
             self.selection.range = Some(crate::selection::Selection::absolute_anchor(
@@ -699,41 +699,37 @@ impl ClientShellState {
             return;
         };
         self.selection.range = Some(match selection {
-            ClientCopySelection::Character { anchor } => {
-                crate::selection::Selection::absolute_range(
-                    copy_mode.pane_id.clone(),
-                    (anchor.row, anchor.col),
-                    (copy_mode.cursor.row, copy_mode.cursor.col),
-                )
-            }
-            ClientCopySelection::Linewise { anchor_row } => {
-                crate::selection::Selection::line_range(
-                    copy_mode.pane_id.clone(),
-                    anchor_row,
-                    copy_mode.cursor.row,
-                    self.copy_hit()
-                        .map_or(copy_mode.geometry.0, |hit| hit.inner_rect.width)
-                        .saturating_sub(1),
-                )
-            }
+            CopySelection::Character { anchor } => crate::selection::Selection::absolute_range(
+                copy_mode.pane_id.clone(),
+                (anchor.row, anchor.col),
+                (copy_mode.cursor.row, copy_mode.cursor.col),
+            ),
+            CopySelection::Linewise { anchor_row } => crate::selection::Selection::line_range(
+                copy_mode.pane_id.clone(),
+                anchor_row,
+                copy_mode.cursor.row,
+                self.copy_hit()
+                    .map_or(copy_mode.geometry.0, |hit| hit.inner_rect.width)
+                    .saturating_sub(1),
+            ),
         });
     }
 
     fn request_copy_motion(
         &mut self,
         motion: crate::actions::PaneCopyMotion,
-        outcome: &mut ClientShellInput,
+        outcome: &mut InputOutcome,
     ) {
         if self.copy_mode.is_none() {
             return;
         }
         self.copy_pipeline
             .operations
-            .push_back(ClientCopyOperation::Motion(motion));
+            .push_back(CopyOperation::Motion(motion));
         self.dispatch_next_copy_operation(outcome);
     }
 
-    pub(super) fn dispatch_next_copy_operation(&mut self, outcome: &mut ClientShellInput) {
+    pub(super) fn dispatch_next_copy_operation(&mut self, outcome: &mut InputOutcome) {
         if self.copy_pipeline.in_flight {
             return;
         }
@@ -746,7 +742,7 @@ impl ClientShellState {
             let pane_id = copy_mode.pane_id.clone();
             let origin = copy_mode.cursor;
             let (method, kind) = match operation {
-                ClientCopyOperation::Motion(motion) => (
+                CopyOperation::Motion(motion) => (
                     crate::actions::Action::PaneCopyMotion(crate::actions::PaneCopyMotionParams {
                         pane_id: pane_id.clone(),
                         cursor: origin,
@@ -759,7 +755,7 @@ impl ClientShellState {
                         session_generation,
                     },
                 ),
-                ClientCopyOperation::Search {
+                CopyOperation::Search {
                     query,
                     direction,
                     repeat,
@@ -814,7 +810,7 @@ impl ClientShellState {
         origin: crate::actions::PaneTextPoint,
         cursor: crate::actions::PaneTextPoint,
         content_revision: u64,
-        outcome: &mut ClientShellInput,
+        outcome: &mut InputOutcome,
     ) -> bool {
         let Some(copy_mode) = self.copy_mode.as_mut() else {
             return false;
@@ -832,7 +828,7 @@ impl ClientShellState {
         true
     }
 
-    pub(super) fn exit_copy_mode(&mut self, copy: bool, outcome: &mut ClientShellInput) {
+    pub(super) fn exit_copy_mode(&mut self, copy: bool, outcome: &mut InputOutcome) {
         let live_selection = self
             .selection
             .range
@@ -870,7 +866,7 @@ impl ClientShellState {
         self.selection.range = None;
         self.selection.highlight_clear_deadline = None;
         self.push_pane_scroll_offset(copy_mode.pane_id, 0, outcome);
-        self.mode = ClientShellMode::Terminal;
+        self.mode = ShellMode::Terminal;
         outcome.repaint = true;
     }
 }

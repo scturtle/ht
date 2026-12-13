@@ -2,14 +2,14 @@ use super::*;
 use std::time::Instant;
 
 #[derive(Clone, Debug)]
-pub(super) struct ClientPaneClick {
+pub(super) struct PaneClick {
     pub(super) pane_id: String,
     pub(super) viewport_row: u16,
     pub(super) col: u16,
     pub(super) at: std::time::Instant,
 }
 
-impl ClientPaneClick {
+impl PaneClick {
     pub(super) fn is_double_click_for(&self, next: &Self) -> bool {
         self.pane_id == next.pane_id
             && next.at.duration_since(self.at) <= std::time::Duration::from_millis(350)
@@ -19,15 +19,15 @@ impl ClientPaneClick {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ClientSelectionAutoscrollDirection {
+pub(super) enum AutoscrollDirection {
     Up,
     Down,
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct ClientSelectionAutoscroll {
+pub(super) struct SelectionAutoscroll {
     pub(super) pane_id: String,
-    pub(super) direction: ClientSelectionAutoscrollDirection,
+    pub(super) direction: AutoscrollDirection,
     pub(super) last_mouse_column: u16,
     pub(super) last_mouse_row: u16,
     pub(super) inner_rect: Rect,
@@ -38,10 +38,10 @@ pub(super) struct ClientSelectionAutoscroll {
 #[derive(Default)]
 pub(super) struct SelectionSession {
     pub(super) range: Option<crate::selection::Selection<String>>,
-    pub(super) last_click: Option<ClientPaneClick>,
-    pub(super) word_gesture: Option<ClientWordSelection>,
+    pub(super) last_click: Option<PaneClick>,
+    pub(super) word_gesture: Option<WordSelection>,
     pub(super) word_generation: u64,
-    pub(super) autoscroll: Option<ClientSelectionAutoscroll>,
+    pub(super) autoscroll: Option<SelectionAutoscroll>,
     pub(super) autoscroll_deadline: Option<Instant>,
     pub(super) repaint_deadline: Option<Instant>,
     pub(super) highlight_clear_deadline: Option<Instant>,
@@ -78,7 +78,7 @@ impl SelectionSession {
         true
     }
 
-    pub(super) fn observe_focus(&mut self, snapshot: &ClientShellSnapshot) {
+    pub(super) fn observe_focus(&mut self, snapshot: &Snapshot) {
         let selection_focus_lost = if let Some(gesture) = self.word_gesture.as_mut() {
             let focused_pane = snapshot.focused_pane_id.as_deref();
             // Remember confirmed focus across intermediate snapshots with no
@@ -100,11 +100,7 @@ impl SelectionSession {
         }
     }
 
-    pub(super) fn observe_surface(
-        &mut self,
-        previous: Option<&PaneSurfaceFrame>,
-        surface: &PaneSurfaceFrame,
-    ) {
+    pub(super) fn observe_surface(&mut self, previous: Option<&Surface>, surface: &Surface) {
         let selection_pane = match &self.word_gesture {
             Some(gesture) => Some(&gesture.pane_id),
             None => self.range.as_ref().map(|selection| &selection.pane_id),

@@ -36,7 +36,7 @@ fn fixture(count: usize) -> (Session, Vec<PaneId>) {
             channels,
             document_version: 1,
             exit_when_empty: false,
-            size: ClientSurfaceSize { cols: 80, rows: 24 },
+            size: SurfaceSize { cols: 80, rows: 24 },
             cells: (8, 16),
             renderer,
             dirty: true,
@@ -98,7 +98,7 @@ fn turn_status_does_not_close_a_live_pane_or_corrupt_its_lifecycle() {
             &session.model,
             &session.views,
             "p0",
-            &[crate::protocol::ClientPaneInputEvent::Paste("x".into())],
+            &[crate::protocol::PaneInput::Paste("x".into())],
         )
         .unwrap();
         assert_eq!(input, Some((channel, b"x".to_vec())));
@@ -175,17 +175,17 @@ fn data(session: &mut Session, id: PaneId, bytes: &[u8]) -> Vec<CoreEvent> {
         })
         .unwrap()
 }
-fn surface(session: &mut Session) -> Option<PaneSurfaceFrame> {
+fn surface(session: &mut Session) -> Option<Surface> {
     session
         .publish()
         .unwrap()
         .into_iter()
         .find_map(|m| match m {
-            CoreEvent::PaneSurface(s) => Some(s),
+            CoreEvent::Surface(s) => Some(s),
             _ => None,
         })
 }
-fn text(frame: &PaneSurfaceFrame) -> String {
+fn text(frame: &Surface) -> String {
     frame
         .frame
         .cells
@@ -198,7 +198,7 @@ fn text(frame: &PaneSurfaceFrame) -> String {
 fn publish_orders_new_and_retained_surfaces_after_their_snapshot() {
     let (mut session, _) = fixture(1);
     let assert_snapshot_first = |events: &[CoreEvent], revision| {
-        let [CoreEvent::Snapshot(snapshot), CoreEvent::PaneSurface(surface), ..] = events else {
+        let [CoreEvent::Snapshot(snapshot), CoreEvent::Surface(surface), ..] = events else {
             panic!("expected snapshot followed by pane surface");
         };
         assert_eq!(snapshot.revision, revision);
@@ -310,7 +310,7 @@ fn synchronized_geometry_uses_latest_grid_and_clips_wide_cells_without_leaking()
         payload: [2u16.to_le_bytes(), 5u16.to_le_bytes()].concat(),
     })
     .unwrap();
-    s.size = ClientSurfaceSize { cols: 2, rows: 5 };
+    s.size = SurfaceSize { cols: 2, rows: 5 };
     let held = surface(&mut s).unwrap();
     assert_eq!((held.frame.width, held.frame.height), (2, 5));
     assert_eq!((s.views[&id].size.0, s.views[&id].size.1), (2, 5));

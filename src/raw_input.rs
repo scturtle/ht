@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 /// Decode bytes the byte framer already split into complete input. This applies
 /// no timing policy of its own: the reader decided where each event ends.
-pub(crate) fn parse_framed_input(data: &[u8]) -> Vec<RawInputEvent> {
+pub(crate) fn parse_framed_input(data: &[u8]) -> Vec<InputEvent> {
     let mut events = Vec::new();
     let mut rest = data;
     while !rest.is_empty() {
@@ -14,7 +14,7 @@ pub(crate) fn parse_framed_input(data: &[u8]) -> Vec<RawInputEvent> {
                     .ok()
                     .and_then(parse_terminal_key_sequence)
                 {
-                    events.push(RawInputEvent::Key(key));
+                    events.push(InputEvent::Key(key));
                 }
             }
             break;
@@ -44,7 +44,7 @@ const BRACKETED_PASTE_START: &[u8] = b"\x1b[200~";
 const BRACKETED_PASTE_END: &[u8] = b"\x1b[201~";
 
 #[derive(Debug)]
-pub enum RawInputEvent {
+pub enum InputEvent {
     Key(TerminalKey),
     Text(String),
     Paste(String),
@@ -66,7 +66,7 @@ pub enum RawInputEvent {
 }
 
 #[cfg(test)]
-fn events_from_framed_chunks(chunks: Vec<Vec<u8>>) -> Vec<RawInputEvent> {
+fn events_from_framed_chunks(chunks: Vec<Vec<u8>>) -> Vec<InputEvent> {
     chunks
         .iter()
         .flat_map(|chunk| parse_framed_input(chunk))
@@ -486,7 +486,7 @@ impl RawInputByteFramer {
             if self.host_reply_activity_at.is_some() {
                 if let Some(reply) = host_reply(frame) {
                     match reply {
-                        RawInputEvent::HostCellSizeReport { .. } => {
+                        InputEvent::HostCellSizeReport { .. } => {
                             self.host_cell_size_replies_awaited =
                                 self.host_cell_size_replies_awaited.saturating_sub(1);
                         }
@@ -537,10 +537,10 @@ fn plausible_control_string_tail(family: ControlStringFamily, buffer: &[u8]) -> 
     }
 }
 
-pub(crate) fn events_require_host_mode_refresh(events: &[RawInputEvent]) -> bool {
+pub(crate) fn events_require_host_mode_refresh(events: &[InputEvent]) -> bool {
     events
         .iter()
-        .any(|event| matches!(event, RawInputEvent::OuterFocusGained))
+        .any(|event| matches!(event, InputEvent::OuterFocusGained))
 }
 
 /// One complete frame. X10 mouse coordinates are binary; everything else
@@ -560,47 +560,47 @@ fn first_frame(buffer: &[u8]) -> Option<&[u8]> {
     Some(frame)
 }
 
-fn host_reply(frame: &[u8]) -> Option<RawInputEvent> {
+fn host_reply(frame: &[u8]) -> Option<InputEvent> {
     if frame.starts_with(b"\x1b]") {
         let seq = std::str::from_utf8(frame).ok()?;
         if let Some((kind, color)) = parse_default_color_response(seq) {
-            return Some(RawInputEvent::HostDefaultColor { kind, color });
+            return Some(InputEvent::HostDefaultColor { kind, color });
         }
         let entry = parse_palette_color_response(seq)?;
-        return Some(RawInputEvent::HostPaletteColors {
+        return Some(InputEvent::HostPaletteColors {
             colors: vec![entry],
         });
     }
     let (width_px, height_px) = parse_host_cell_size_report(frame)?;
-    Some(RawInputEvent::HostCellSizeReport {
+    Some(InputEvent::HostCellSizeReport {
         width_px,
         height_px,
     })
 }
 
-fn extract_one_event(buffer: &[u8]) -> Option<(RawInputEvent, usize)> {
+fn extract_one_event(buffer: &[u8]) -> Option<(InputEvent, usize)> {
     let frame = first_frame(buffer)?;
     let event = if frame.starts_with(b"\x1b[M") {
         parse_default_mouse(frame)
-            .map(RawInputEvent::Mouse)
-            .unwrap_or(RawInputEvent::Unsupported)
+            .map(InputEvent::Mouse)
+            .unwrap_or(InputEvent::Unsupported)
     } else if let Some(paste) = frame.strip_prefix(BRACKETED_PASTE_START) {
         let text = paste.strip_suffix(BRACKETED_PASTE_END)?;
-        RawInputEvent::Paste(std::str::from_utf8(text).ok()?.to_owned())
+        InputEvent::Paste(std::str::from_utf8(text).ok()?.to_owned())
     } else if frame[0] != ESC {
         let key = parse_terminal_key_sequence(std::str::from_utf8(frame).ok()?)?;
-        RawInputEvent::Key(key.with_text_commit())
+        InputEvent::Key(key.with_text_commit())
     } else if let Some(reply) = host_reply(frame) {
         reply
     } else {
         let seq = std::str::from_utf8(frame).ok()?;
         match seq {
-            "\x1b[I" => RawInputEvent::OuterFocusGained,
-            "\x1b[O" => RawInputEvent::OuterFocusLost,
+            "\x1b[I" => InputEvent::OuterFocusGained,
+            "\x1b[O" => InputEvent::OuterFocusLost,
             _ => parse_sgr_mouse(frame)
-                .map(RawInputEvent::Mouse)
-                .or_else(|| parse_terminal_key_sequence(seq).map(RawInputEvent::Key))
-                .unwrap_or(RawInputEvent::Unsupported),
+                .map(InputEvent::Mouse)
+                .or_else(|| parse_terminal_key_sequence(seq).map(InputEvent::Key))
+                .unwrap_or(InputEvent::Unsupported),
         }
     };
     Some((event, frame.len()))

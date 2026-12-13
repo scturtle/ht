@@ -3,7 +3,7 @@ use super::*;
 /// Held second press. Keep only one row read in flight and use the latest
 /// pointer position when it returns, so remote latency cannot queue up motion.
 #[derive(Debug)]
-pub(super) struct ClientWordSelection {
+pub(super) struct WordSelection {
     pub(super) pane_id: String,
     pub(super) focus_confirmed: bool,
     anchor: (u32, u16),
@@ -17,17 +17,17 @@ pub(super) struct ClientWordSelection {
     pub(super) released: bool,
 }
 
-impl ClientShellState {
+impl ShellState {
     pub(super) fn request_word_selection(
         &mut self,
         hit: &PaneHit,
         viewport_row: u16,
         col: u16,
-        outcome: &mut ClientShellInput,
+        outcome: &mut InputOutcome,
     ) {
         let row = crate::selection::absolute_row_for_viewport(viewport_row, hit.scroll);
         self.selection.word_generation = self.selection.word_generation.saturating_add(1);
-        self.selection.word_gesture = Some(ClientWordSelection {
+        self.selection.word_gesture = Some(WordSelection {
             pane_id: hit.pane_id.clone(),
             focus_confirmed: self
                 .endpoint
@@ -39,7 +39,7 @@ impl ClientShellState {
             anchor_bounds: None,
             cursor: (row, col),
             end_col: hit.inner_rect.width.saturating_sub(1),
-            content_revision: self.pane_surface.as_ref().and_then(|surface| {
+            content_revision: self.surface.as_ref().and_then(|surface| {
                 surface
                     .panes
                     .iter()
@@ -60,7 +60,7 @@ impl ClientShellState {
         self.selection.stop_autoscroll();
     }
 
-    fn request_word_selection_row(&mut self, row: u32, outcome: &mut ClientShellInput) {
+    fn request_word_selection_row(&mut self, row: u32, outcome: &mut InputOutcome) {
         let Some(gesture) = self.selection.word_gesture.as_mut() else {
             return;
         };
@@ -91,11 +91,7 @@ impl ClientShellState {
         }
     }
 
-    pub(super) fn drag_word_selection(
-        &mut self,
-        cursor: (u32, u16),
-        outcome: &mut ClientShellInput,
-    ) {
+    pub(super) fn drag_word_selection(&mut self, cursor: (u32, u16), outcome: &mut InputOutcome) {
         let Some(gesture) = self.selection.word_gesture.as_mut() else {
             return;
         };
@@ -107,7 +103,7 @@ impl ClientShellState {
         self.update_word_selection(outcome);
     }
 
-    pub(super) fn finish_word_selection(&mut self, outcome: &mut ClientShellInput) {
+    pub(super) fn finish_word_selection(&mut self, outcome: &mut InputOutcome) {
         self.selection.stop_autoscroll();
         if let Some(gesture) = self.selection.word_gesture.as_mut() {
             gesture.released = true;
@@ -116,7 +112,7 @@ impl ClientShellState {
         self.update_word_selection(outcome);
     }
 
-    fn update_word_selection(&mut self, outcome: &mut ClientShellInput) {
+    fn update_word_selection(&mut self, outcome: &mut InputOutcome) {
         let Some(gesture) = self.selection.word_gesture.as_ref() else {
             return;
         };
@@ -163,7 +159,7 @@ impl ClientShellState {
         absolute_row: u32,
         generation: u64,
         result: Result<crate::actions::ActionResult, CoreActionError>,
-    ) -> (bool, Vec<ClientShellAction>) {
+    ) -> (bool, Vec<ShellAction>) {
         if self.selection.word_generation != generation
             || self.selection.word_gesture.as_ref().is_none_or(|gesture| {
                 gesture.pane_id != pane_id || gesture.pending_row != Some(absolute_row)
@@ -213,7 +209,7 @@ impl ClientShellState {
             }
         }
         gesture.cached_row = Some((absolute_row, text));
-        let mut outcome = ClientShellInput::default();
+        let mut outcome = InputOutcome::default();
         self.update_word_selection(&mut outcome);
         (outcome.repaint, outcome.actions)
     }

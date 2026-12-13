@@ -1,14 +1,12 @@
 use super::local_scroll::LocalScrollTarget;
-use super::selection::{
-    ClientPaneClick, ClientSelectionAutoscroll, ClientSelectionAutoscrollDirection,
-};
+use super::selection::{AutoscrollDirection, PaneClick, SelectionAutoscroll};
 use super::*;
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 
 const SELECTION_AUTOSCROLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(30);
 const SELECTION_REPAINT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(16);
 
-impl ClientShellState {
+impl ShellState {
     fn pane_scrollbar_offset(
         hit: &PaneHit,
         row: u16,
@@ -70,7 +68,7 @@ impl ClientShellState {
         column: u16,
         row: u16,
         metrics: Option<crate::pane::ScrollMetrics>,
-        outcome: &mut ClientShellInput,
+        outcome: &mut InputOutcome,
     ) {
         if self.selection.word_gesture.is_some() {
             let viewport_row = row
@@ -91,7 +89,7 @@ impl ClientShellState {
         hit: &PaneHit,
         column: u16,
         row: u16,
-        outcome: &mut ClientShellInput,
+        outcome: &mut InputOutcome,
     ) {
         let metrics = self.selection_scroll_metrics(hit);
         let was_dragging = self
@@ -130,31 +128,29 @@ impl ClientShellState {
         let bottom = hit.inner_rect.y + hit.inner_rect.height.saturating_sub(1);
         let (direction, immediate_lines) = if row < top {
             (
-                ClientSelectionAutoscrollDirection::Up,
+                AutoscrollDirection::Up,
                 Self::selection_edge_scroll_lines(top - row),
             )
         } else if row > bottom {
             (
-                ClientSelectionAutoscrollDirection::Down,
+                AutoscrollDirection::Down,
                 Self::selection_edge_scroll_lines(row - bottom),
             )
         } else if row == top {
-            (ClientSelectionAutoscrollDirection::Up, 0)
+            (AutoscrollDirection::Up, 0)
         } else if row == bottom {
-            (ClientSelectionAutoscrollDirection::Down, 0)
+            (AutoscrollDirection::Down, 0)
         } else {
             self.selection.stop_autoscroll();
             return;
         };
 
         let offset_from_bottom = match direction {
-            ClientSelectionAutoscrollDirection::Up => metrics
+            AutoscrollDirection::Up => metrics
                 .offset_from_bottom
                 .saturating_add(immediate_lines)
                 .min(metrics.max_offset_from_bottom),
-            ClientSelectionAutoscrollDirection::Down => {
-                metrics.offset_from_bottom.saturating_sub(immediate_lines)
-            }
+            AutoscrollDirection::Down => metrics.offset_from_bottom.saturating_sub(immediate_lines),
         };
         if offset_from_bottom != metrics.offset_from_bottom {
             let projected = crate::pane::ScrollMetrics {
@@ -164,7 +160,7 @@ impl ClientShellState {
             self.update_selection_cursor_with_metrics(hit, column, row, Some(projected), outcome);
             self.push_pane_scroll_offset(hit.pane_id.clone(), offset_from_bottom, outcome);
         }
-        self.selection.autoscroll = Some(ClientSelectionAutoscroll {
+        self.selection.autoscroll = Some(SelectionAutoscroll {
             pane_id: hit.pane_id.clone(),
             direction,
             last_mouse_column: column,
@@ -180,7 +176,7 @@ impl ClientShellState {
     fn scroll_in_progress_selection(
         &mut self,
         mouse: MouseEvent,
-        outcome: &mut ClientShellInput,
+        outcome: &mut InputOutcome,
     ) -> bool {
         if !matches!(
             mouse.kind,
@@ -230,8 +226,8 @@ impl ClientShellState {
         self.selection.repaint_deadline.is_none()
     }
 
-    pub(crate) fn tick_selection(&mut self, now: std::time::Instant) -> ClientShellInput {
-        let mut outcome = ClientShellInput {
+    pub(crate) fn tick_selection(&mut self, now: std::time::Instant) -> InputOutcome {
+        let mut outcome = InputOutcome {
             repaint: self.selection.expire_highlight(now),
             ..Default::default()
         };
@@ -281,13 +277,11 @@ impl ClientShellState {
             return outcome;
         }
         let next_offset = match autoscroll.direction {
-            ClientSelectionAutoscrollDirection::Up => autoscroll
+            AutoscrollDirection::Up => autoscroll
                 .offset_from_bottom
                 .saturating_add(1)
                 .min(autoscroll.max_offset_from_bottom),
-            ClientSelectionAutoscrollDirection::Down => {
-                autoscroll.offset_from_bottom.saturating_sub(1)
-            }
+            AutoscrollDirection::Down => autoscroll.offset_from_bottom.saturating_sub(1),
         };
         if next_offset == autoscroll.offset_from_bottom {
             self.selection.stop_autoscroll();
@@ -379,7 +373,7 @@ impl ClientShellState {
     /// Routes mouse input through overlays, shell controls, and pane interactions.
     ///
     /// Hit-test order determines which overlapping control receives the event.
-    pub(super) fn handle_mouse(&mut self, mouse: MouseEvent, outcome: &mut ClientShellInput) {
+    pub(super) fn handle_mouse(&mut self, mouse: MouseEvent, outcome: &mut InputOutcome) {
         self.update_link_hover(mouse, outcome);
         let point = (mouse.column, mouse.row);
         if self.url_click_consumes_until_up {
@@ -449,7 +443,7 @@ impl ClientShellState {
         }
         if mouse.kind == MouseEventKind::Drag(MouseButton::Left) {
             match self.chrome_drag.as_ref() {
-                Some(ClientChromeDrag::LocalScrollbar {
+                Some(ChromeDrag::LocalScrollbar {
                     target,
                     grab_row_offset,
                 }) => {
@@ -458,7 +452,7 @@ impl ClientShellState {
                     self.drag_local_scrollbar(target, mouse.row, grab_row_offset, outcome);
                     return;
                 }
-                Some(ClientChromeDrag::PaneScrollbar {
+                Some(ChromeDrag::PaneScrollbar {
                     hit,
                     grab_row_offset,
                     last_sent_offset,
@@ -485,7 +479,7 @@ impl ClientShellState {
                             now.duration_since(last) >= std::time::Duration::from_millis(33)
                         });
                     if should_send {
-                        if let Some(ClientChromeDrag::PaneScrollbar {
+                        if let Some(ChromeDrag::PaneScrollbar {
                             last_sent_offset,
                             last_sent_at,
                             ..
@@ -498,9 +492,9 @@ impl ClientShellState {
                     }
                     return;
                 }
-                Some(ClientChromeDrag::Tab { .. }) => {
+                Some(ChromeDrag::Tab { .. }) => {
                     let insert_index = self.tab_drop_index_at(point);
-                    if let Some(ClientChromeDrag::Tab {
+                    if let Some(ChromeDrag::Tab {
                         insert_index: current,
                         ..
                     }) = self.chrome_drag.as_mut()
@@ -515,7 +509,7 @@ impl ClientShellState {
             if let Some(press) = self.tab_press.as_ref() {
                 if mouse.column != press.start_column {
                     if let Some(insert_index) = self.tab_drop_index_at(point) {
-                        self.chrome_drag = Some(ClientChromeDrag::Tab {
+                        self.chrome_drag = Some(ChromeDrag::Tab {
                             tab_id: press.tab_id.clone(),
                             workspace_id: press.workspace_id.clone(),
                             insert_index: Some(insert_index),
@@ -530,7 +524,7 @@ impl ClientShellState {
             if let Some(drag) = self.chrome_drag.take() {
                 self.tab_press = None;
                 match drag {
-                    ClientChromeDrag::Tab {
+                    ChromeDrag::Tab {
                         tab_id,
                         workspace_id,
                         ..
@@ -563,7 +557,7 @@ impl ClientShellState {
                         }
                         outcome.repaint = true;
                     }
-                    ClientChromeDrag::PaneScrollbar {
+                    ChromeDrag::PaneScrollbar {
                         hit,
                         grab_row_offset,
                         last_sent_offset,
@@ -586,7 +580,7 @@ impl ClientShellState {
                             }
                         }
                     }
-                    ClientChromeDrag::LocalScrollbar { .. } => {}
+                    ChromeDrag::LocalScrollbar { .. } => {}
                 }
                 return;
             }
@@ -614,10 +608,10 @@ impl ClientShellState {
             }
         }
         let menu = match self.overlay.as_mut() {
-            Some(ClientShellOverlay::GlobalMenu(menu)) => {
+            Some(Overlay::GlobalMenu(menu)) => {
                 Some((&mut menu.highlighted, &self.hits.global_menu_rows, true))
             }
-            Some(ClientShellOverlay::ContextMenu(menu)) => {
+            Some(Overlay::ContextMenu(menu)) => {
                 Some((&mut menu.highlighted, &self.hits.context_menu_rows, false))
             }
             _ => None,
@@ -645,7 +639,7 @@ impl ClientShellState {
             }
             return;
         }
-        if let Some(ClientShellOverlay::Help(help)) = self.overlay.as_mut() {
+        if let Some(Overlay::Help(help)) = self.overlay.as_mut() {
             match mouse.kind {
                 MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                     let next = if mouse.kind == MouseEventKind::ScrollUp {
@@ -673,7 +667,7 @@ impl ClientShellState {
             }
             return;
         }
-        if let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() {
+        if let Some(Overlay::Navigator(navigator)) = self.overlay.as_mut() {
             let row_hit = Self::hit_at(&self.hits.navigator_rows, point).cloned();
             match mouse.kind {
                 MouseEventKind::Moved => {
@@ -700,9 +694,9 @@ impl ClientShellState {
                 MouseEventKind::Down(MouseButton::Right) => {
                     if let Some(target) = row_hit {
                         match target {
-                            ClientNavigatorTarget::Workspace { workspace_id } => self
+                            NavigatorTarget::Workspace { workspace_id } => self
                                 .open_workspace_context_menu(workspace_id, mouse.column, mouse.row),
-                            ClientNavigatorTarget::Pane { .. } => return,
+                            NavigatorTarget::Pane { .. } => return,
                         }
                         outcome.repaint = true;
                     }
@@ -724,11 +718,11 @@ impl ClientShellState {
                 return;
             }
             if super::contains(self.hits.overlay_primary, point) {
-                if matches!(self.overlay, Some(ClientShellOverlay::Rename(_))) {
+                if matches!(self.overlay, Some(Overlay::Rename(_))) {
                     self.save_rename_overlay(outcome);
                 }
             } else if super::contains(self.hits.overlay_clear, point) {
-                if let Some(ClientShellOverlay::Rename(rename)) = self.overlay.as_mut() {
+                if let Some(Overlay::Rename(rename)) = self.overlay.as_mut() {
                     rename.input.clear();
                     outcome.repaint = true;
                 }
@@ -863,7 +857,7 @@ impl ClientShellState {
                 }
                 let tab_press = Self::hit_at(&self.hits.tabs, point).and_then(|tab_id| {
                     let tab = self.endpoint.snapshot.as_ref()?.tab(tab_id)?;
-                    Some(ClientTabPress {
+                    Some(TabPress {
                         tab_id: tab.tab_id.clone(),
                         pane_id: Self::hit_at(&self.hits.tab_panes, point).cloned(),
                         workspace_id: tab.workspace_id.clone(),
@@ -887,7 +881,7 @@ impl ClientShellState {
                     })
                     .cloned();
                 if let Some(hit) = scrollbar_hit {
-                    self.mode = ClientShellMode::Terminal;
+                    self.mode = ShellMode::Terminal;
                     self.focus_pane(hit.pane_id.clone(), outcome);
                     let (Some(track), Some(metrics)) = (hit.scrollbar_rect, hit.scroll) else {
                         return;
@@ -895,7 +889,7 @@ impl ClientShellState {
                     if let Some(grab_row_offset) =
                         crate::ui::scrollbar_thumb_grab_offset(metrics, track, mouse.row)
                     {
-                        self.chrome_drag = Some(ClientChromeDrag::PaneScrollbar {
+                        self.chrome_drag = Some(ChromeDrag::PaneScrollbar {
                             hit,
                             grab_row_offset,
                             last_sent_offset: None,
@@ -917,7 +911,7 @@ impl ClientShellState {
                     if hit.mouse_reporting && super::contains(hit.inner_rect, point) {
                         self.forward_pane_press(hit.clone(), MouseButton::Left, mouse, outcome);
                     } else if super::contains(hit.inner_rect, point) {
-                        let click = ClientPaneClick {
+                        let click = PaneClick {
                             pane_id: hit.pane_id.clone(),
                             viewport_row: mouse.row.saturating_sub(hit.inner_rect.y),
                             col: mouse.column.saturating_sub(hit.inner_rect.x),
@@ -999,12 +993,12 @@ impl ClientShellState {
         hit: PaneHit,
         button: MouseButton,
         mouse: MouseEvent,
-        outcome: &mut ClientShellInput,
+        outcome: &mut InputOutcome,
     ) {
         let position = self.pane_mouse_position(&hit, mouse);
         let kind = MouseEventKind::Down(button);
         self.send_pane_mouse(&hit, kind, position, mouse.modifiers, outcome);
-        self.pane_mouse_gesture = Some(ClientPaneMouseGesture {
+        self.pane_mouse_gesture = Some(PaneMouseGesture {
             hit,
             button,
             last_position: position,
@@ -1012,8 +1006,8 @@ impl ClientShellState {
         });
     }
 
-    fn pane_mouse_position(&self, hit: &PaneHit, mouse: MouseEvent) -> ClientMousePosition {
-        let mut position = ClientMousePosition::cell(
+    fn pane_mouse_position(&self, hit: &PaneHit, mouse: MouseEvent) -> MousePosition {
+        let mut position = MousePosition::cell(
             mouse.column.saturating_sub(hit.inner_rect.x),
             mouse.row.saturating_sub(hit.inner_rect.y),
         );
@@ -1025,12 +1019,7 @@ impl ClientShellState {
         position
     }
 
-    fn push_pane_mouse_event(
-        &self,
-        hit: &PaneHit,
-        mouse: MouseEvent,
-        outcome: &mut ClientShellInput,
-    ) {
+    fn push_pane_mouse_event(&self, hit: &PaneHit, mouse: MouseEvent, outcome: &mut InputOutcome) {
         self.send_pane_mouse(
             hit,
             mouse.kind,
@@ -1044,13 +1033,13 @@ impl ClientShellState {
         &self,
         hit: &PaneHit,
         kind: MouseEventKind,
-        position: ClientMousePosition,
+        position: MousePosition,
         modifiers: crossterm::event::KeyModifiers,
-        outcome: &mut ClientShellInput,
+        outcome: &mut InputOutcome,
     ) {
         push_pane_event(
             hit.pane_id.clone(),
-            ClientPaneInputEvent::Mouse {
+            PaneInput::Mouse {
                 kind,
                 position,
                 modifiers,

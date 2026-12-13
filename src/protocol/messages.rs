@@ -19,7 +19,7 @@ pub const MAX_GRAPHICS_FRAME_SIZE: usize = 32 * 1024 * 1024;
 
 /// Size of the pane surface requested by a client-owned shell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ClientSurfaceSize {
+pub struct SurfaceSize {
     pub cols: u16,
     pub rows: u16,
 }
@@ -30,26 +30,26 @@ pub use crossterm::event::{
     MouseEventKind as ClientMouseKind,
 };
 
-pub(crate) use crate::input::mouse::Position as ClientMousePosition;
+pub(crate) use crate::input::mouse::Position as MousePosition;
 
 /// Pane-domain input after the client has classified and consumed shell actions.
 ///
 /// Keys are semantic rather than outer-terminal VT bytes so the target pane can
 /// encode them for the child application's negotiated keyboard protocol.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ClientPaneInputEvent {
+pub enum PaneInput {
     Key(crate::input::TerminalKey),
     TextCommit(String),
     Mouse {
         kind: crossterm::event::MouseEventKind,
-        position: ClientMousePosition,
+        position: MousePosition,
         modifiers: crossterm::event::KeyModifiers,
         lines: u16,
     },
     Paste(String),
 }
 
-impl ClientPaneInputEvent {
+impl PaneInput {
     pub(crate) fn from_terminal_key(key: crate::input::TerminalKey) -> Option<Self> {
         use crossterm::event::KeyCode::*;
         // Only forward keys supported by the pane encoder.
@@ -67,7 +67,7 @@ pub use crate::terminal::{
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ClientHostThemeUpdate {
+pub enum HostThemeUpdate {
     DefaultColor {
         kind: ClientHostDefaultColorKind,
         color: ClientHostColor,
@@ -282,7 +282,7 @@ impl FrameData {
 
 /// In-process projection used by the client-owned shell.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClientShellSnapshot {
+pub struct Snapshot {
     /// Changes whenever the adapter projection is rebuilt, including relay recovery.
     pub boot_id: String,
     /// Monotonic replacement revision within one endpoint boot.
@@ -290,14 +290,14 @@ pub struct ClientShellSnapshot {
     pub focused_workspace_id: Option<String>,
     pub focused_tab_id: Option<String>,
     pub focused_pane_id: Option<String>,
-    pub workspaces: Vec<ClientShellWorkspace>,
-    pub tabs: Vec<ClientShellTab>,
-    pub panes: Vec<ClientShellPane>,
-    pub agents: Vec<ClientShellAgent>,
+    pub workspaces: Vec<SnapshotWorkspace>,
+    pub tabs: Vec<SnapshotTab>,
+    pub panes: Vec<SnapshotPane>,
+    pub agents: Vec<SnapshotAgent>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClientShellWorkspace {
+pub struct SnapshotWorkspace {
     pub workspace_id: String,
     pub new_workspace_cwd: String,
     pub label: String,
@@ -306,7 +306,7 @@ pub struct ClientShellWorkspace {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClientShellTab {
+pub struct SnapshotTab {
     pub tab_id: String,
     pub workspace_id: String,
     pub label: String,
@@ -315,7 +315,7 @@ pub struct ClientShellTab {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClientShellPane {
+pub struct SnapshotPane {
     pub pane_id: String,
     pub workspace_id: String,
     pub tab_id: String,
@@ -326,7 +326,7 @@ pub struct ClientShellPane {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClientShellAgent {
+pub struct SnapshotAgent {
     pub pane_id: String,
     pub workspace_id: String,
     pub display_agent: Option<String>,
@@ -338,13 +338,13 @@ pub struct ClientShellAgent {
 
 /// Origin-relative geometry for one pane in a rendered pane surface.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PaneSurfacePane {
+pub struct SurfacePane {
     pub pane_id: String,
     pub content_revision: u64,
     pub rect: SurfaceRect,
     pub inner_rect: SurfaceRect,
     pub scrollbar_rect: Option<SurfaceRect>,
-    pub scroll: Option<PaneSurfaceScrollMetrics>,
+    pub scroll: Option<SurfaceScrollMetrics>,
     pub focused: bool,
     pub mouse_reporting: bool,
     pub sgr_pixel_mouse: bool,
@@ -354,7 +354,7 @@ pub struct PaneSurfacePane {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PaneSurfaceScrollMetrics {
+pub struct SurfaceScrollMetrics {
     pub offset_from_bottom: u64,
     pub max_offset_from_bottom: u64,
     pub viewport_rows: u64,
@@ -381,34 +381,34 @@ impl From<ratatui::layout::Rect> for SurfaceRect {
 }
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
-pub struct SurfaceGraphicsSource {
+pub struct GraphicsSource {
     pub pane_id: String,
     pub image_id: u32,
 }
 
-pub use crate::ghostty::KittyImageFormat as SurfaceGraphicsFormat;
+pub use crate::ghostty::KittyImageFormat as GraphicsFormat;
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
-pub struct SurfaceGraphicsAssetKey {
-    pub source: SurfaceGraphicsSource,
+pub struct GraphicsAssetKey {
+    pub source: GraphicsSource,
     pub image_width: u32,
     pub image_height: u32,
-    pub format: SurfaceGraphicsFormat,
+    pub format: GraphicsFormat,
     pub data_len: u64,
     pub data_fingerprint: u64,
 }
 
 /// Image bytes newly needed by this connection's complete desired scene.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SurfaceGraphicsAsset {
-    pub key: SurfaceGraphicsAssetKey,
+pub struct GraphicsAsset {
+    pub key: GraphicsAssetKey,
     pub data: Vec<u8>,
 }
 
 /// One already-clipped desired placement relative to its target surface.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SurfaceGraphicsPlacement {
-    pub asset: SurfaceGraphicsAssetKey,
+pub struct GraphicsPlacement {
+    pub asset: GraphicsAssetKey,
     pub logical_placement_id: u32,
     pub x: u16,
     pub y: u16,
@@ -427,17 +427,17 @@ pub struct SurfaceGraphicsPlacement {
 /// Complete desired placements plus only the image bytes not already sent for
 /// the current live scene on this connection.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SurfaceGraphicsScene {
-    pub assets: Vec<SurfaceGraphicsAsset>,
-    pub placements: Vec<SurfaceGraphicsPlacement>,
+pub struct GraphicsScene {
+    pub assets: Vec<GraphicsAsset>,
+    pub placements: Vec<GraphicsPlacement>,
     /// Direct-uploaded assets that remain live for this client even while their
     /// pane is outside the selected scene.
-    pub retained_assets: Vec<SurfaceGraphicsAssetKey>,
+    pub retained_assets: Vec<GraphicsAssetKey>,
 }
 
 /// One server-rendered active-tab surface without sidebar, tab bar, or overlays.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PaneSurfaceFrame {
+pub struct Surface {
     /// Endpoint process identity that produced this surface.
     pub boot_id: String,
     /// Projection revision whose focused IDs and topology produced this surface.
@@ -445,8 +445,8 @@ pub struct PaneSurfaceFrame {
     /// Monotonic surface revision on one connection.
     pub surface_revision: u64,
     pub frame: FrameData,
-    pub panes: Vec<PaneSurfacePane>,
-    pub graphics: SurfaceGraphicsScene,
+    pub panes: Vec<SurfacePane>,
+    pub graphics: GraphicsScene,
 }
 
 // ---------------------------------------------------------------------------

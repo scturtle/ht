@@ -1,21 +1,21 @@
 use super::*;
 
-impl ClientShellOverlay {
-    pub(super) fn rename_workspace(w: &crate::protocol::ClientShellWorkspace) -> Self {
-        Self::Rename(ClientRenameOverlay {
+impl Overlay {
+    pub(super) fn rename_workspace(w: &crate::protocol::SnapshotWorkspace) -> Self {
+        Self::Rename(RenameOverlay {
             title: "rename workspace",
             input: TextEditor::new(&w.label, false),
-            target: ClientRenameTarget::Workspace {
+            target: RenameTarget::Workspace {
                 workspace_id: w.workspace_id.clone(),
             },
         })
     }
 
-    pub(super) fn rename_tab(tab: &ClientShellTab) -> Self {
-        Self::Rename(ClientRenameOverlay {
+    pub(super) fn rename_tab(tab: &SnapshotTab) -> Self {
+        Self::Rename(RenameOverlay {
             title: "rename tab",
             input: TextEditor::new(&tab.label, false),
-            target: ClientRenameTarget::Tab {
+            target: RenameTarget::Tab {
                 tab_id: tab.tab_id.clone(),
                 auto_name: !tab.custom_label,
                 original_name: tab.label.clone(),
@@ -24,15 +24,15 @@ impl ClientShellOverlay {
     }
 
     pub(super) fn rename_pane(pane_id: String, label: Option<&str>) -> Self {
-        Self::Rename(ClientRenameOverlay {
+        Self::Rename(RenameOverlay {
             title: "rename pane",
             input: TextEditor::new(label.unwrap_or_default(), label.is_none()),
-            target: ClientRenameTarget::Pane { pane_id },
+            target: RenameTarget::Pane { pane_id },
         })
     }
 }
 
-impl ClientHelpOverlay {
+impl HelpOverlay {
     fn scroll_by(&mut self, delta: isize, max: usize) {
         self.scroll = self.scroll.saturating_add_signed(delta).min(max);
     }
@@ -44,19 +44,19 @@ impl ClientHelpOverlay {
     }
 }
 
-impl ClientShellState {
+impl ShellState {
     pub(super) fn open_navigator_overlay(&mut self) {
-        let mut navigator = ClientNavigatorOverlay::default();
+        let mut navigator = NavigatorOverlay::default();
         let rows = super::navigator::navigator_rows(&self.endpoint);
         navigator.selected = rows
             .iter()
             .find(|row| row.current)
             .map(|row| row.target.clone());
-        self.overlay = Some(ClientShellOverlay::Navigator(navigator));
+        self.overlay = Some(Overlay::Navigator(navigator));
     }
 
     pub(super) fn move_navigator_selection(&mut self, delta: isize) {
-        let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() else {
+        let Some(Overlay::Navigator(navigator)) = self.overlay.as_mut() else {
             return;
         };
         let rows = super::navigator::navigator_rows(&self.endpoint);
@@ -87,7 +87,7 @@ impl ClientShellState {
     }
 
     pub(super) fn scroll_navigator_to(&mut self, scroll: usize, viewport_rows: usize) {
-        let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() else {
+        let Some(Overlay::Navigator(navigator)) = self.overlay.as_mut() else {
             return;
         };
         let rows = super::navigator::navigator_rows(&self.endpoint);
@@ -108,7 +108,7 @@ impl ClientShellState {
     }
 
     fn move_navigator_workspace(&mut self, forward: bool) {
-        let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() else {
+        let Some(Overlay::Navigator(navigator)) = self.overlay.as_mut() else {
             return;
         };
         let rows = super::navigator::navigator_rows(&self.endpoint);
@@ -120,7 +120,7 @@ impl ClientShellState {
             .rposition(|row| !row.is_pane())
             .unwrap_or(selected);
         let mut destinations = rows.windows(2).enumerate().filter(|(index, pair)| {
-            matches!(pair[0].target, ClientNavigatorTarget::Workspace { .. })
+            matches!(pair[0].target, NavigatorTarget::Workspace { .. })
                 && pair[1].is_pane()
                 && if forward {
                     *index > section
@@ -138,9 +138,9 @@ impl ClientShellState {
         }
     }
 
-    pub(super) fn accept_navigator_selection(&mut self, outcome: &mut ClientShellInput) {
+    pub(super) fn accept_navigator_selection(&mut self, outcome: &mut InputOutcome) {
         let target = self.overlay.as_ref().and_then(|overlay| match overlay {
-            ClientShellOverlay::Navigator(navigator) => {
+            Overlay::Navigator(navigator) => {
                 let rows = super::navigator::navigator_rows(&self.endpoint);
                 super::navigator::selected_navigator_target(&rows, navigator)
             }
@@ -150,12 +150,12 @@ impl ClientShellState {
             return;
         };
         let method = match target {
-            ClientNavigatorTarget::Workspace { workspace_id } => {
+            NavigatorTarget::Workspace { workspace_id } => {
                 crate::actions::Action::WorkspaceFocus(crate::actions::WorkspaceTarget {
                     workspace_id,
                 })
             }
-            ClientNavigatorTarget::Pane { pane_id } => {
+            NavigatorTarget::Pane { pane_id } => {
                 crate::actions::Action::PaneFocus(crate::actions::PaneTarget { pane_id })
             }
         };
@@ -184,7 +184,7 @@ impl ClientShellState {
             .as_ref()
             .and_then(|s| s.workspace(&self.workspace_action_id()?))
         {
-            self.overlay = Some(ClientShellOverlay::rename_workspace(workspace));
+            self.overlay = Some(Overlay::rename_workspace(workspace));
         }
     }
 
@@ -195,7 +195,7 @@ impl ClientShellState {
             .as_ref()
             .and_then(|s| s.tab(s.focused_tab_id.as_deref()?))
         {
-            self.overlay = Some(ClientShellOverlay::rename_tab(tab));
+            self.overlay = Some(Overlay::rename_tab(tab));
         }
     }
 
@@ -206,7 +206,7 @@ impl ClientShellState {
             .as_ref()
             .and_then(|s| s.pane(s.focused_pane_id.as_deref()?))
         {
-            self.overlay = Some(ClientShellOverlay::rename_pane(
+            self.overlay = Some(Overlay::rename_pane(
                 pane.pane_id.clone(),
                 pane.label.as_deref(),
             ));
@@ -215,11 +215,11 @@ impl ClientShellState {
 
     pub(super) fn insert_overlay_text(&mut self, text: &str) -> bool {
         match self.overlay.as_mut() {
-            Some(ClientShellOverlay::Rename(rename)) => {
+            Some(Overlay::Rename(rename)) => {
                 rename.input.insert(text);
                 true
             }
-            Some(ClientShellOverlay::Help(help)) if help.search_focused => {
+            Some(Overlay::Help(help)) if help.search_focused => {
                 if help.query.insert(text) {
                     help.scroll = 0;
                 }
@@ -232,12 +232,12 @@ impl ClientShellState {
     pub(super) fn route_overlay_key(
         &mut self,
         key: &crate::input::TerminalKey,
-        outcome: &mut ClientShellInput,
+        outcome: &mut InputOutcome,
     ) {
         use crate::config::terminal_key_matches_combo;
         use crossterm::event::KeyModifiers;
-        use ClientShellOverlay::*;
         use KeyCode::*;
+        use Overlay::*;
 
         let Some(overlay) = self.overlay.as_mut() else {
             return;
@@ -352,19 +352,19 @@ impl ClientShellState {
         outcome.repaint = true;
     }
 
-    pub(super) fn save_rename_overlay(&mut self, outcome: &mut ClientShellInput) {
-        let Some(ClientShellOverlay::Rename(rename)) = self.overlay.take() else {
+    pub(super) fn save_rename_overlay(&mut self, outcome: &mut InputOutcome) {
+        let Some(Overlay::Rename(rename)) = self.overlay.take() else {
             return;
         };
         let trimmed = rename.input.trim();
         let method = match rename.target {
-            ClientRenameTarget::Workspace { workspace_id } => (!trimmed.is_empty()).then(|| {
+            RenameTarget::Workspace { workspace_id } => (!trimmed.is_empty()).then(|| {
                 crate::actions::Action::WorkspaceRename(crate::actions::WorkspaceRenameParams {
                     workspace_id,
                     label: trimmed.to_owned(),
                 })
             }),
-            ClientRenameTarget::Tab {
+            RenameTarget::Tab {
                 tab_id,
                 auto_name,
                 original_name,
@@ -374,7 +374,7 @@ impl ClientShellState {
                     label: trimmed.to_owned(),
                 })
             }),
-            ClientRenameTarget::Pane { pane_id } => Some(crate::actions::Action::PaneRename(
+            RenameTarget::Pane { pane_id } => Some(crate::actions::Action::PaneRename(
                 crate::actions::PaneRenameParams {
                     pane_id,
                     label: Some(trimmed.to_owned()),
@@ -390,7 +390,7 @@ impl ClientShellState {
     pub(super) fn request_workspace_close(
         &mut self,
         workspace_id: String,
-        outcome: &mut ClientShellInput,
+        outcome: &mut InputOutcome,
     ) {
         self.push_endpoint_method(
             crate::actions::Action::WorkspaceClose(crate::actions::WorkspaceCloseParams {
@@ -400,7 +400,7 @@ impl ClientShellState {
         );
     }
 
-    pub(super) fn request_pane_close(&mut self, pane_id: String, outcome: &mut ClientShellInput) {
+    pub(super) fn request_pane_close(&mut self, pane_id: String, outcome: &mut InputOutcome) {
         self.push_endpoint_method(
             crate::actions::Action::PaneClose(crate::actions::PaneTarget { pane_id }),
             outcome,

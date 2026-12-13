@@ -1,6 +1,6 @@
 use super::*;
 
-impl ClientShellState {
+impl ShellState {
     pub(crate) fn take_pending_graphics_cleanup(&mut self) -> Vec<u8> {
         self.graphics.take_pending_cleanup()
     }
@@ -14,11 +14,11 @@ impl ClientShellState {
 
     pub(super) fn compose_graphics(
         &mut self,
-        layout: ClientShellLayout,
+        layout: ShellLayout,
         occlusion: &crate::kitty_graphics::surface::Occlusion,
     ) -> crate::kitty_graphics::GraphicsOutput {
         self.graphics.encode_output(
-            (layout.pane_surface.x, layout.pane_surface.y),
+            (layout.surface.x, layout.surface.y),
             self.graphics_cell_size,
             occlusion,
         )

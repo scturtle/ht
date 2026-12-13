@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn selection_repaint_cadence_keeps_one_deadline_and_flushes_when_input_stops() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
     let now = std::time::Instant::now();
     let ms = std::time::Duration::from_millis;
     state.last_composed_at = Some(now);
@@ -19,7 +19,7 @@ fn selection_repaint_cadence_keeps_one_deadline_and_flushes_when_input_stops() {
 
 #[test]
 fn an_idle_shell_asks_for_no_tick() {
-    let state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let state = ShellState::new(ShellConfig::from_config(&Config::default()));
     assert_eq!(
         state.timer_delay(std::time::Instant::now()),
         None,
@@ -29,7 +29,7 @@ fn an_idle_shell_asks_for_no_tick() {
 
 #[test]
 fn selection_repaint_cadence_allows_immediate_paint_when_due() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
     let now = std::time::Instant::now();
     assert!(state.request_selection_drag_repaint(now));
     state.last_composed_at = Some(now);
@@ -39,7 +39,7 @@ fn selection_repaint_cadence_allows_immediate_paint_when_due() {
 
 #[test]
 fn selection_repaint_cadence_does_not_leave_work_after_another_composition() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
     let now = std::time::Instant::now();
     state.selection.repaint_deadline = Some(now);
     state.compose(106, 20).expect("frame");
@@ -50,7 +50,7 @@ fn selection_repaint_cadence_does_not_leave_work_after_another_composition() {
 #[test]
 fn selection_release_copies_latest_position_before_deferred_paint() {
     let mut state = state_with_snapshot(snapshot());
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     state.compose(106, 20).expect("pane frame");
     let pane = state.hits.panes[0].clone();
     let mut mouse = MouseEvent {
@@ -59,17 +59,17 @@ fn selection_release_copies_latest_position_before_deferred_paint() {
         row: pane.inner_rect.y,
         modifiers: KeyModifiers::empty(),
     };
-    state.handle_raw_events(vec![RawInputEvent::Mouse(mouse)]);
+    state.handle_input(vec![InputEvent::Mouse(mouse)]);
     mouse.kind = MouseEventKind::Drag(MouseButton::Left);
     mouse.column += 2;
-    state.handle_raw_events(vec![RawInputEvent::Mouse(mouse)]);
+    state.handle_input(vec![InputEvent::Mouse(mouse)]);
     state.selection.repaint_deadline = Some(std::time::Instant::now());
     mouse.kind = MouseEventKind::Up(MouseButton::Left);
-    let release = state.handle_raw_events(vec![RawInputEvent::Mouse(mouse)]);
+    let release = state.handle_input(vec![InputEvent::Mouse(mouse)]);
     assert!(release.repaint);
     assert!(matches!(
         &release.actions[..],
-        [ClientShellAction::Endpoint { request, .. }]
+        [ShellAction::Endpoint { request, .. }]
             if matches!(&request.action,
                 crate::actions::Action::PaneSelectionRead(params)
                     if params.cursor == crate::actions::PaneTextPoint { row: 0, col: 2 })
@@ -85,7 +85,7 @@ fn ctrl_click_opens_a_surface_osc8_link_and_owns_only_its_gesture() {
     paint.panes[0].mouse_reporting = true;
     paint.frame.hyperlinks.push("https://example.test/".into());
     paint.frame.cells[1].hyperlink = Some(0);
-    state.set_pane_surface(paint);
+    state.set_surface(paint);
     state.compose(106, 20).expect("pane frame");
     let pane = state.hits.panes[0].clone();
     let down = MouseEvent {
@@ -94,9 +94,9 @@ fn ctrl_click_opens_a_surface_osc8_link_and_owns_only_its_gesture() {
         row: pane.inner_rect.y,
         modifiers: KeyModifiers::CONTROL,
     };
-    let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(down)]);
+    let outcome = state.handle_input(vec![InputEvent::Mouse(down)]);
     assert!(
-        matches!(&outcome.actions[..], [ClientShellAction::OpenSafeWebUrl(url)]
+        matches!(&outcome.actions[..], [ShellAction::OpenSafeWebUrl(url)]
         if url == "https://example.test/")
     );
     assert!(outcome.requests.is_empty() && state.pending_requests.is_empty());
@@ -105,7 +105,7 @@ fn ctrl_click_opens_a_surface_osc8_link_and_owns_only_its_gesture() {
         MouseEventKind::Drag(MouseButton::Left),
         MouseEventKind::Up(MouseButton::Left),
     ] {
-        let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+        let outcome = state.handle_input(vec![InputEvent::Mouse(MouseEvent {
             kind,
             modifiers: KeyModifiers::empty(),
             ..down
@@ -114,7 +114,7 @@ fn ctrl_click_opens_a_surface_osc8_link_and_owns_only_its_gesture() {
     }
     assert!(!state.url_click_consumes_until_up);
 
-    let ordinary = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+    let ordinary = state.handle_input(vec![InputEvent::Mouse(MouseEvent {
         modifiers: KeyModifiers::empty(),
         ..down
     })]);
@@ -125,7 +125,7 @@ fn ctrl_click_opens_a_surface_osc8_link_and_owns_only_its_gesture() {
     assert!(ordinary
         .actions
         .iter()
-        .all(|action| !matches!(action, ClientShellAction::OpenSafeWebUrl(_))));
+        .all(|action| !matches!(action, ShellAction::OpenSafeWebUrl(_))));
 }
 
 #[test]
@@ -142,7 +142,7 @@ fn ctrl_click_without_a_web_link_keeps_normal_pane_mouse_routing() {
             paint.frame.hyperlinks.push(url.into());
             paint.frame.cells[1].hyperlink = Some(0);
         }
-        state.set_pane_surface(paint);
+        state.set_surface(paint);
         state.compose(106, 20).expect("pane frame");
         let pane = &state.hits.panes[0];
         let down = MouseEvent {
@@ -151,9 +151,9 @@ fn ctrl_click_without_a_web_link_keeps_normal_pane_mouse_routing() {
             row: pane.inner_rect.y,
             modifiers: KeyModifiers::CONTROL,
         };
-        let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(down)]);
+        let outcome = state.handle_input(vec![InputEvent::Mouse(down)]);
         assert!(
-            matches!(&outcome.actions[..], [ClientShellAction::Endpoint { request, .. }]
+            matches!(&outcome.actions[..], [ShellAction::Endpoint { request, .. }]
             if matches!(&request.action, crate::actions::Action::PaneFocus(_)))
         );
         assert!(!state.url_click_consumes_until_up);
@@ -161,9 +161,9 @@ fn ctrl_click_without_a_web_link_keeps_normal_pane_mouse_routing() {
             assert!(matches!(&outcome.requests[..],
             [CoreCommand::PaneInput { events, .. }] if matches!(
                 &events[..],
-                [ClientPaneInputEvent::Mouse { modifiers, .. }] if *modifiers == KeyModifiers::CONTROL
+                [PaneInput::Mouse { modifiers, .. }] if *modifiers == KeyModifiers::CONTROL
             )));
-            let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+            let outcome = state.handle_input(vec![InputEvent::Mouse(MouseEvent {
                 kind: MouseEventKind::Up(MouseButton::Left),
                 ..down
             })]);
@@ -210,14 +210,12 @@ fn client_double_click_selects_word_and_copies_only_after_release() {
             "copy only once"
         );
         assert!(
-            matches!(&actions[..], [ClientShellAction::Endpoint { request, .. }]
+            matches!(&actions[..], [ShellAction::Endpoint { request, .. }]
                 if matches!(&request.action, crate::actions::Action::PaneSelectionRead(params)
                     if params.anchor.col == 6 && params.cursor.col == 10))
         );
         let copied = word_row_reply(&mut state, &word_read_id(&actions), "bravo");
-        assert!(
-            matches!(&copied[..], [ClientShellAction::ClipboardWrite(bytes)] if bytes == b"bravo")
-        );
+        assert!(matches!(&copied[..], [ShellAction::ClipboardWrite(bytes)] if bytes == b"bravo"));
         assert!(
             state
                 .tick_selection(state.selection.highlight_clear_deadline.unwrap())
@@ -227,33 +225,33 @@ fn client_double_click_selects_word_and_copies_only_after_release() {
     }
 }
 
-fn word_drag_state() -> ClientShellState {
+fn word_drag_state() -> ShellState {
     let config = Config::default();
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    let mut state = ShellState::new(ShellConfig::from_config(&config));
     state.set_snapshot(Box::new(snapshot()));
-    let mut pane_surface = surface();
+    let mut surface = surface();
     let buffer = Buffer::with_lines([
         "alpha bravo charlie",
         "delta echo foxtrot ",
         "golf hotel india   ",
     ]);
-    pane_surface.frame = FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, None, &[]);
-    pane_surface.panes[0].rect.width = 19;
-    pane_surface.panes[0].rect.height = 3;
-    pane_surface.panes[0].inner_rect = pane_surface.panes[0].rect;
-    state.set_pane_surface(pane_surface);
+    surface.frame = FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, None, &[]);
+    surface.panes[0].rect.width = 19;
+    surface.panes[0].rect.height = 3;
+    surface.panes[0].inner_rect = surface.panes[0].rect;
+    state.set_surface(surface);
     state.compose(106, 20).expect("composed frame");
     state
 }
 
 fn word_drag_mouse(
-    state: &mut ClientShellState,
+    state: &mut ShellState,
     kind: MouseEventKind,
     row: u16,
     col: u16,
-) -> ClientShellInput {
+) -> InputOutcome {
     let pane = state.hits.panes[0].clone();
-    state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+    state.handle_input(vec![InputEvent::Mouse(crossterm::event::MouseEvent {
         kind,
         column: pane.inner_rect.x + col,
         row: pane.inner_rect.y + row,
@@ -261,11 +259,11 @@ fn word_drag_mouse(
     })])
 }
 
-fn word_read_id(actions: &[ClientShellAction]) -> String {
+fn word_read_id(actions: &[ShellAction]) -> String {
     actions
         .iter()
         .find_map(|action| match action {
-            ClientShellAction::Endpoint { request, .. }
+            ShellAction::Endpoint { request, .. }
                 if matches!(request.action, crate::actions::Action::PaneSelectionRead(_)) =>
             {
                 Some(request.id.clone())
@@ -275,7 +273,7 @@ fn word_read_id(actions: &[ClientShellAction]) -> String {
         .expect("selection read")
 }
 
-fn word_row_reply(state: &mut ClientShellState, id: &str, text: &str) -> Vec<ClientShellAction> {
+fn word_row_reply(state: &mut ShellState, id: &str, text: &str) -> Vec<ShellAction> {
     state
         .handle_endpoint_result(
             "boot-1",
@@ -288,7 +286,7 @@ fn word_row_reply(state: &mut ClientShellState, id: &str, text: &str) -> Vec<Cli
         .1
 }
 
-fn start_word_drag(state: &mut ClientShellState) -> String {
+fn start_word_drag(state: &mut ShellState) -> String {
     word_drag_mouse(state, MouseEventKind::Down(MouseButton::Left), 0, 8);
     word_drag_mouse(state, MouseEventKind::Up(MouseButton::Left), 0, 8);
     assert!(
@@ -296,7 +294,7 @@ fn start_word_drag(state: &mut ClientShellState) -> String {
         "plain clicks must not select"
     );
     let second = word_drag_mouse(state, MouseEventKind::Down(MouseButton::Left), 0, 8);
-    assert!(second.actions.iter().any(|action| matches!(action, ClientShellAction::Endpoint { request, .. }
+    assert!(second.actions.iter().any(|action| matches!(action, ShellAction::Endpoint { request, .. }
         if matches!(&request.action, crate::actions::Action::PaneSelectionRead(params)
             if params.anchor.col == 0 && params.cursor.col == state.hits.panes[0].inner_rect.width - 1))));
     word_read_id(&second.actions)
@@ -326,7 +324,7 @@ fn double_click_drag_selects_whole_words_in_both_directions() {
     }
     let released = word_drag_mouse(&mut state, MouseEventKind::Up(MouseButton::Left), 0, 16);
     assert!(matches!(released.actions.as_slice(),
-        [ClientShellAction::Endpoint { request, .. }]
+        [ShellAction::Endpoint { request, .. }]
         if matches!(&request.action, crate::actions::Action::PaneSelectionRead(params)
             if params.anchor.col == 6 && params.cursor.col == 18)));
     assert!(state.selection.range.is_none());
@@ -364,26 +362,22 @@ fn double_click_drag_waits_for_latest_row_before_copying() {
             )
         };
         assert!(
-            matches!(&final_read[..], [ClientShellAction::Endpoint { request, .. }]
+            matches!(&final_read[..], [ShellAction::Endpoint { request, .. }]
             if matches!(&request.action, crate::actions::Action::PaneSelectionRead(params)
                 if params.anchor.row == 2 && params.cursor.row == 2))
         );
         let copy = word_row_reply(&mut state, &word_read_id(&final_read), "golf hotel india");
-        assert!(
-            matches!(&copy[..], [ClientShellAction::Endpoint { request, .. }]
+        assert!(matches!(&copy[..], [ShellAction::Endpoint { request, .. }]
             if matches!(&request.action, crate::actions::Action::PaneSelectionRead(params)
                 if params.anchor == crate::actions::PaneTextPoint { row: 0, col: 6 }
-                    && params.cursor == crate::actions::PaneTextPoint { row: 2, col: 9 }))
-        );
+                    && params.cursor == crate::actions::PaneTextPoint { row: 2, col: 9 })));
         let copied = word_row_reply(
             &mut state,
             &word_read_id(&copy),
             "bravo charlie\ndelta echo foxtrot\ngolf hotel",
         );
-        assert!(
-            matches!(&copied[..], [ClientShellAction::ClipboardWrite(bytes)]
-            if bytes == b"bravo charlie\ndelta echo foxtrot\ngolf hotel")
-        );
+        assert!(matches!(&copied[..], [ShellAction::ClipboardWrite(bytes)]
+            if bytes == b"bravo charlie\ndelta echo foxtrot\ngolf hotel"));
     }
 }
 
@@ -430,11 +424,11 @@ fn double_click_drag_invalidates_cached_boundaries_outside_selected_cells() {
     let mut state = word_drag_state();
     let initial = start_word_drag(&mut state);
     word_row_reply(&mut state, &initial, "alpha bravo charlie");
-    let mut changed = state.pane_surface.as_ref().unwrap().clone();
+    let mut changed = state.surface.as_ref().unwrap().clone();
     changed.surface_revision += 1;
     changed.panes[0].content_revision += 2;
     changed.frame.cells[14].symbol = " ".into();
-    state.set_pane_surface(changed);
+    state.set_surface(changed);
     assert!(
         state.selection.range.is_none(),
         "unchanged selected cells do not validate cached boundaries outside the selection"
@@ -458,14 +452,14 @@ fn same_boot_word_selection_tracks_content_changes() {
         let mut state = word_drag_state();
         let initial = start_word_drag(&mut state);
         word_row_reply(&mut state, &initial, "alpha bravo charlie");
-        let mut next_surface = state.pane_surface.as_ref().unwrap().clone();
+        let mut next_surface = state.surface.as_ref().unwrap().clone();
         if content_changed {
             next_surface.panes[0].content_revision += 2;
             next_surface.frame.cells[14].symbol = " ".into();
         }
         let snapshot = state.endpoint.snapshot.as_ref().unwrap().clone();
         state.set_snapshot(snapshot);
-        state.set_pane_surface(next_surface);
+        state.set_surface(next_surface);
 
         assert_eq!(state.selection.range.is_some(), !content_changed);
         assert_eq!(state.selection.word_gesture.is_some(), !content_changed);
@@ -492,10 +486,10 @@ fn double_click_release_ignores_reply_after_focus_or_content_changes() {
             unfocused.panes.push(other);
             state.set_snapshot(Box::new(unfocused));
         } else {
-            let mut changed = state.pane_surface.as_ref().unwrap().clone();
+            let mut changed = state.surface.as_ref().unwrap().clone();
             changed.surface_revision += 1;
             changed.panes[0].content_revision += 2;
-            state.set_pane_surface(changed);
+            state.set_surface(changed);
         }
         assert!(
             word_row_reply(&mut state, &initial, "alpha bravo charlie").is_empty(),
@@ -518,11 +512,11 @@ fn double_click_drag_resize_cancels_pending_word_lookup() {
             initial
         };
         word_drag_mouse(&mut state, MouseEventKind::Up(MouseButton::Left), 1, 8);
-        let mut resized = state.pane_surface.as_ref().unwrap().clone();
+        let mut resized = state.surface.as_ref().unwrap().clone();
         resized.surface_revision += 1;
         resized.panes[0].rect.width += 5;
         resized.panes[0].inner_rect.width += 5;
-        state.set_pane_surface(resized);
+        state.set_surface(resized);
         assert!(word_row_reply(&mut state, &pending, "alpha bravo charlie extra").is_empty());
         assert!(
             state.selection.range.is_none(),
@@ -555,7 +549,7 @@ fn double_click_drag_autoscroll_keeps_absolute_word_anchor() {
     );
     let released = word_drag_mouse(&mut state, MouseEventKind::Up(MouseButton::Left), 0, 14);
     assert!(matches!(released.actions.as_slice(),
-        [ClientShellAction::Endpoint { request, .. }]
+        [ShellAction::Endpoint { request, .. }]
         if matches!(&request.action, crate::actions::Action::PaneSelectionRead(params)
             if params.anchor.row == 4 && params.cursor.row == 5)));
     assert!(state.selection.range.is_none());
@@ -566,22 +560,22 @@ fn double_click_drag_autoscroll_keeps_absolute_word_anchor() {
 fn pane_content_updates_preserve_live_ranges_until_geometry_or_screen_changes() {
     let mut state = state_with_snapshot(snapshot());
     let surface_at = |surface_revision, content_revision, alternate_screen_active| {
-        let mut pane_surface = surface();
-        pane_surface.surface_revision = surface_revision;
-        pane_surface.panes[0].content_revision = content_revision;
-        pane_surface.panes[0].scroll = Some(crate::protocol::PaneSurfaceScrollMetrics {
+        let mut surface = surface();
+        surface.surface_revision = surface_revision;
+        surface.panes[0].content_revision = content_revision;
+        surface.panes[0].scroll = Some(crate::protocol::SurfaceScrollMetrics {
             offset_from_bottom: 0,
             max_offset_from_bottom: 11,
             viewport_rows: 2,
         });
-        pane_surface.panes[0].alternate_screen_active = alternate_screen_active;
-        pane_surface
+        surface.panes[0].alternate_screen_active = alternate_screen_active;
+        surface
     };
-    state.set_pane_surface(surface_at(1, 0, true));
+    state.set_surface(surface_at(1, 0, true));
     state.compose(106, 20).expect("composed frame");
     let pane = state.hits.panes[0].clone();
     let mouse = |kind, column, row| {
-        RawInputEvent::Mouse(crossterm::event::MouseEvent {
+        InputEvent::Mouse(crossterm::event::MouseEvent {
             kind,
             column,
             row,
@@ -589,17 +583,17 @@ fn pane_content_updates_preserve_live_ranges_until_geometry_or_screen_changes() 
         })
     };
 
-    state.handle_raw_events(vec![mouse(
+    state.handle_input(vec![mouse(
         MouseEventKind::Down(MouseButton::Left),
         pane.inner_rect.x,
         pane.inner_rect.y + 1,
     )]);
     let mut updated_surface = surface_at(2, 2, true);
     updated_surface.frame.cells[0].symbol = "W".into();
-    state.set_pane_surface(updated_surface);
+    state.set_surface(updated_surface);
     state.compose(106, 20).expect("updated frame");
 
-    let drag = state.handle_raw_events(vec![mouse(
+    let drag = state.handle_input(vec![mouse(
         MouseEventKind::Drag(MouseButton::Left),
         pane.inner_rect.x + 1,
         pane.inner_rect.y + 1,
@@ -612,7 +606,7 @@ fn pane_content_updates_preserve_live_ranges_until_geometry_or_screen_changes() 
 
     let mut replaced_surface = surface_at(3, 4, true);
     replaced_surface.frame.cells[4].symbol = "X".into();
-    state.set_pane_surface(replaced_surface);
+    state.set_surface(replaced_surface);
     assert_eq!(
         state.selection.range.as_ref().unwrap().ordered_cells(),
         ((12, 0), (12, 1))
@@ -626,7 +620,7 @@ fn pane_content_updates_preserve_live_ranges_until_geometry_or_screen_changes() 
         .as_mut()
         .unwrap()
         .offset_from_bottom = 2;
-    state.set_pane_surface(scrolled);
+    state.set_surface(scrolled);
     assert!(state.selection.range.as_ref().unwrap().is_in_progress());
     assert_eq!(
         state.selection.range.as_ref().unwrap().ordered_cells(),
@@ -644,7 +638,7 @@ fn pane_content_updates_preserve_live_ranges_until_geometry_or_screen_changes() 
             surface_at(surface_revision, content_revision, alternate_screen_active);
         changed_surface.panes[0].inner_rect.width = width;
         changed_surface.panes[0].alternate_screen_active = alternate_screen_active;
-        state.set_pane_surface(changed_surface);
+        state.set_surface(changed_surface);
         assert!(state.selection.range.is_none());
     }
 }
@@ -652,13 +646,13 @@ fn pane_content_updates_preserve_live_ranges_until_geometry_or_screen_changes() 
 #[test]
 fn pane_mouse_input_keeps_stable_target_and_endpoint_encoding() {
     let mut state = state_with_snapshot(snapshot());
-    let mut pane_surface = surface();
-    pane_surface.panes[0].mouse_reporting = true;
-    state.set_pane_surface(pane_surface);
+    let mut surface = surface();
+    surface.panes[0].mouse_reporting = true;
+    state.set_surface(surface);
     state.compose(106, 20).expect("composed frame");
     let pane = state.hits.panes[0].clone();
 
-    let click = state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+    let click = state.handle_input(vec![InputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: pane.inner_rect.x + 2,
         row: pane.inner_rect.y + 1,
@@ -670,16 +664,16 @@ fn pane_mouse_input_keeps_stable_target_and_endpoint_encoding() {
     assert_eq!(pane_id, "pane_1");
     assert!(matches!(
         &events[..],
-        [ClientPaneInputEvent::Mouse {
+        [PaneInput::Mouse {
             kind: crate::protocol::ClientMouseKind::Down(
                 crate::protocol::ClientMouseButton::Left
             ),
-            position: ClientMousePosition { column: 2, row: 1, pixels: None },
+            position: MousePosition { column: 2, row: 1, pixels: None },
             modifiers,
             ..
         }] if *modifiers == KeyModifiers::ALT
     ));
-    let moved = state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+    let moved = state.handle_input(vec![InputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Moved,
         column: 0,
         row: state.hits.new_tab.y,
@@ -688,20 +682,19 @@ fn pane_mouse_input_keeps_stable_target_and_endpoint_encoding() {
     assert!(moved.requests.is_empty());
     assert!(state.pane_mouse_gesture.is_some());
     state.hits.panes.clear();
-    let release =
-        state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
-            kind: MouseEventKind::Up(MouseButton::Left),
-            column: 0,
-            row: 0,
-            modifiers: KeyModifiers::ALT,
-        })]);
+    let release = state.handle_input(vec![InputEvent::Mouse(crossterm::event::MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column: 0,
+        row: 0,
+        modifiers: KeyModifiers::ALT,
+    })]);
     assert!(matches!(
         &release.requests[..],
         [CoreCommand::PaneInput { pane_id, events }]
             if pane_id == "pane_1"
                 && matches!(
                     &events[..],
-                    [ClientPaneInputEvent::Mouse {
+                    [PaneInput::Mouse {
                         kind: crate::protocol::ClientMouseKind::Up(
                             crate::protocol::ClientMouseButton::Left
                         ),
@@ -715,12 +708,12 @@ fn pane_mouse_input_keeps_stable_target_and_endpoint_encoding() {
 #[test]
 fn pane_pixel_mouse_preserves_pane_relative_pixel_coordinates() {
     let mut state = state_with_snapshot(snapshot());
-    let mut pane_surface = surface();
-    pane_surface.panes[0].mouse_reporting = true;
-    pane_surface.panes[0].sgr_pixel_mouse = true;
-    pane_surface.panes[0].pixel_width = 39;
-    pane_surface.panes[0].pixel_height = 38;
-    state.set_pane_surface(pane_surface);
+    let mut surface = surface();
+    surface.panes[0].mouse_reporting = true;
+    surface.panes[0].sgr_pixel_mouse = true;
+    surface.panes[0].pixel_width = 39;
+    surface.panes[0].pixel_height = 38;
+    state.set_surface(surface);
     state.compose(106, 20).expect("composed frame");
     let pane = state.hits.panes[0].clone();
     let geometry =
@@ -739,17 +732,17 @@ fn pane_pixel_mouse_preserves_pane_relative_pixel_coordinates() {
             if pane_id == "pane_1"
                 && matches!(
                     &events[..],
-                    [ClientPaneInputEvent::Mouse {
+                    [PaneInput::Mouse {
                         kind: crate::protocol::ClientMouseKind::Down(
                             crate::protocol::ClientMouseButton::Left
                         ),
-                        position: ClientMousePosition { pixels: Some(crate::input::mouse::Pixels {x: 20, y: 20, ..}), .. },
+                        position: MousePosition { pixels: Some(crate::input::mouse::Pixels {x: 20, y: 20, ..}), .. },
                         ..
                     }]
                 )
     ));
 
-    let lost = state.handle_raw_events(vec![RawInputEvent::OuterFocusLost]);
+    let lost = state.handle_input(vec![InputEvent::OuterFocusLost]);
     assert!(matches!(
         &lost.requests[..],
         [
@@ -757,11 +750,11 @@ fn pane_pixel_mouse_preserves_pane_relative_pixel_coordinates() {
             CoreCommand::Focus { focused: false }
         ] if pane_id == "pane_1" && matches!(
             &events[..],
-            [ClientPaneInputEvent::Mouse {
+            [PaneInput::Mouse {
                 kind: crate::protocol::ClientMouseKind::Up(
                     crate::protocol::ClientMouseButton::Left
                 ),
-                position: ClientMousePosition { pixels: Some(crate::input::mouse::Pixels {x: 20, y: 20, ..}), .. },
+                position: MousePosition { pixels: Some(crate::input::mouse::Pixels {x: 20, y: 20, ..}), .. },
                 ..
             }]
         )
@@ -774,9 +767,9 @@ fn right_click_forwards_the_complete_gesture_without_a_pane_menu() {
 
     for (reporting, modifiers) in [(true, KeyModifiers::ALT), (false, KeyModifiers::empty())] {
         let mut state = state_with_snapshot(snapshot());
-        let mut pane_surface = surface();
-        pane_surface.panes[0].mouse_reporting = reporting;
-        state.set_pane_surface(pane_surface);
+        let mut surface = surface();
+        surface.panes[0].mouse_reporting = reporting;
+        state.set_surface(surface);
         state.compose(106, 20).expect("composed frame");
         let pane = state.hits.panes[0].inner_rect;
 
@@ -797,7 +790,7 @@ fn right_click_forwards_the_complete_gesture_without_a_pane_menu() {
                 (0, 0),
             ),
         ] {
-            let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+            let outcome = state.handle_input(vec![InputEvent::Mouse(MouseEvent {
                 kind,
                 column,
                 row,
@@ -806,7 +799,7 @@ fn right_click_forwards_the_complete_gesture_without_a_pane_menu() {
             assert!(matches!(
                 &outcome.requests[..],
                 [CoreCommand::PaneInput { pane_id, events }] if pane_id == "pane_1"
-                    && matches!(&events[..], [ClientPaneInputEvent::Mouse { kind, modifiers: actual, .. }]
+                    && matches!(&events[..], [PaneInput::Mouse { kind, modifiers: actual, .. }]
                         if *kind == expected && *actual == modifiers)
             ));
             assert!(state.overlay.is_none());
@@ -828,21 +821,21 @@ fn tab_click_waits_for_release_and_drag_reorders_by_stable_id() {
         tab.focused = false;
         projected.tabs.push(tab);
     }
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(projected));
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     state.compose(106, 20).expect("three tabs");
     let first = state.hits.tabs[0].0;
     let third = state.hits.tabs[2].0;
 
-    let down = state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+    let down = state.handle_input(vec![InputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: first.x + 1,
         row: first.y,
         modifiers: KeyModifiers::empty(),
     })]);
     assert!(down.actions.is_empty());
-    let drag = state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+    let drag = state.handle_input(vec![InputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Drag(MouseButton::Left),
         column: third.right().saturating_sub(1),
         row: third.y,
@@ -851,7 +844,7 @@ fn tab_click_waits_for_release_and_drag_reorders_by_stable_id() {
     assert!(drag.repaint);
     assert!(matches!(
         state.chrome_drag,
-        Some(ClientChromeDrag::Tab {
+        Some(ChromeDrag::Tab {
             ref tab_id,
             insert_index: Some(3),
             ..
@@ -860,14 +853,13 @@ fn tab_click_waits_for_release_and_drag_reorders_by_stable_id() {
     let frame = state.compose(106, 20).expect("tab drop indicator");
     assert!(frame_rows(&frame)[usize::from(first.y)].contains('│'));
 
-    let release =
-        state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
-            kind: MouseEventKind::Up(MouseButton::Left),
-            column: third.right().saturating_sub(1),
-            row: third.y,
-            modifiers: KeyModifiers::empty(),
-        })]);
-    let [ClientShellAction::Endpoint { request, .. }] = &release.actions[..] else {
+    let release = state.handle_input(vec![InputEvent::Mouse(crossterm::event::MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column: third.right().saturating_sub(1),
+        row: third.y,
+        modifiers: KeyModifiers::empty(),
+    })]);
+    let [ShellAction::Endpoint { request, .. }] = &release.actions[..] else {
         panic!("tab drag should use endpoint API");
     };
     assert!(matches!(
@@ -878,13 +870,13 @@ fn tab_click_waits_for_release_and_drag_reorders_by_stable_id() {
 
     state.compose(106, 20).expect("tabs after drag");
     let second = state.hits.tabs[1].0;
-    state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+    state.handle_input(vec![InputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: second.x + 1,
         row: second.y,
         modifiers: KeyModifiers::empty(),
     })]);
-    let click = state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+    let click = state.handle_input(vec![InputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Up(MouseButton::Left),
         column: second.x + 1,
         row: second.y,
@@ -892,7 +884,7 @@ fn tab_click_waits_for_release_and_drag_reorders_by_stable_id() {
     })]);
     assert!(matches!(
         &click.actions[0],
-        ClientShellAction::Endpoint { request, .. }
+        ShellAction::Endpoint { request, .. }
             if matches!(&request.action, crate::actions::Action::TabFocus(target) if target.tab_id == "tab_2")
     ));
 }
@@ -907,25 +899,25 @@ fn tab_drag_clears_its_drop_target_after_leaving_the_tab_row() {
         tab.focused = false;
         projected.tabs.push(tab);
     }
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(projected));
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     state.compose(106, 20).expect("three tabs");
     let first = state.hits.tabs[0].0;
     let third = state.hits.tabs[2].0;
-    state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+    state.handle_input(vec![InputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: first.x + 1,
         row: first.y,
         modifiers: KeyModifiers::empty(),
     })]);
-    state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+    state.handle_input(vec![InputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Drag(MouseButton::Left),
         column: third.x,
         row: third.y,
         modifiers: KeyModifiers::empty(),
     })]);
-    state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+    state.handle_input(vec![InputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Drag(MouseButton::Left),
         column: third.x,
         row: third.y + 1,
@@ -933,38 +925,36 @@ fn tab_drag_clears_its_drop_target_after_leaving_the_tab_row() {
     })]);
     assert!(matches!(
         state.chrome_drag,
-        Some(ClientChromeDrag::Tab {
+        Some(ChromeDrag::Tab {
             insert_index: None,
             ..
         })
     ));
-    let release =
-        state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
-            kind: MouseEventKind::Up(MouseButton::Left),
-            column: third.x,
-            row: third.y + 1,
-            modifiers: KeyModifiers::empty(),
-        })]);
+    let release = state.handle_input(vec![InputEvent::Mouse(crossterm::event::MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column: third.x,
+        row: third.y + 1,
+        modifiers: KeyModifiers::empty(),
+    })]);
     assert!(release.actions.is_empty());
 }
 
 #[test]
 fn tab_wheel_switches_tabs_without_changing_overflow_scroll() {
     let mut state = state_with_snapshot(snapshot());
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     state.compose(106, 20).expect("tab bar");
     let tab = state.hits.tabs[0].0;
 
-    let outcome =
-        state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
-            kind: MouseEventKind::ScrollDown,
-            column: tab.x,
-            row: tab.y,
-            modifiers: KeyModifiers::empty(),
-        })]);
+    let outcome = state.handle_input(vec![InputEvent::Mouse(crossterm::event::MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: tab.x,
+        row: tab.y,
+        modifiers: KeyModifiers::empty(),
+    })]);
     assert!(matches!(
         &outcome.actions[..],
-        [ClientShellAction::Endpoint { request, .. }]
+        [ShellAction::Endpoint { request, .. }]
             if matches!(
                 &request.action,
                 crate::actions::Action::TabFocus(target) if target.tab_id == "tab_1"
@@ -978,10 +968,10 @@ fn tab_wheel_switches_tabs_without_changing_overflow_scroll() {
 #[test]
 fn context_menu_keyboard_and_outside_click_are_client_owned() {
     let mut state = state_with_snapshot(snapshot());
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     state.compose(106, 20).expect("composed frame");
     let tab = state.hits.tabs[0].0;
-    state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+    state.handle_input(vec![InputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Right),
         column: tab.x + 1,
         row: tab.y,
@@ -992,22 +982,21 @@ fn context_menu_keyboard_and_outside_click_are_client_owned() {
     assert!(moved.repaint);
     assert!(matches!(
         state.overlay,
-        Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
+        Some(Overlay::ContextMenu(ContextMenuOverlay {
             highlighted: 1,
             ..
         }))
     ));
-    let text = state.handle_raw_events(vec![RawInputEvent::Text("not pane input".into())]);
+    let text = state.handle_input(vec![InputEvent::Text("not pane input".into())]);
     assert!(text.requests.is_empty());
-    let paste = state.handle_raw_events(vec![RawInputEvent::Paste("not pane input".into())]);
+    let paste = state.handle_input(vec![InputEvent::Paste("not pane input".into())]);
     assert!(paste.requests.is_empty());
-    let outside =
-        state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: 105,
-            row: 19,
-            modifiers: KeyModifiers::empty(),
-        })]);
+    let outside = state.handle_input(vec![InputEvent::Mouse(crossterm::event::MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 105,
+        row: 19,
+        modifiers: KeyModifiers::empty(),
+    })]);
     assert!(outside.repaint);
     assert!(state.overlay.is_none());
 }

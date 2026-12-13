@@ -19,33 +19,33 @@ fn restore_mode_bar(
     }
 }
 
-impl ClientShellState {
+impl ShellState {
     pub(super) fn tab_bar_mode_hint<'a>(
         &self,
-        layout: ClientShellLayout,
-        copy_mode: Option<&'a ClientCopyModeState>,
+        layout: ShellLayout,
+        copy_mode: Option<&'a CopyModeState>,
     ) -> Option<(render::ModeHint<'a>, Rect)> {
         if !layout.mobile_header.is_empty() {
             return None;
         }
         let hint = match self.mode {
-            ClientShellMode::Prefix => render::ModeHint::Prefix,
-            ClientShellMode::Copy => render::ModeHint::Copy(copy_mode?),
+            ShellMode::Prefix => render::ModeHint::Prefix,
+            ShellMode::Copy => render::ModeHint::Copy(copy_mode?),
             _ => return None,
         };
         let area = render::tab_bar_hint_area(layout.tab_bar, self.hits.new_tab);
         hint.fits_inline(area).then_some((hint, area))
     }
 
-    pub(super) fn footer_mode_bar_area(&self, layout: ClientShellLayout) -> Rect {
-        if self.mode == ClientShellMode::Copy
+    pub(super) fn footer_mode_bar_area(&self, layout: ShellLayout) -> Rect {
+        if self.mode == ShellMode::Copy
             && self
                 .copy_mode
                 .as_ref()
                 .is_some_and(|copy| copy.search_prompt.is_some())
         {
             // An editable search that doesn't fit after + must not replace the tabs.
-            layout.pane_surface
+            layout.surface
         } else {
             layout.mode_bar_area()
         }
@@ -54,9 +54,9 @@ impl ClientShellState {
     fn render_mode_chrome(
         &self,
         buffer: &mut Buffer,
-        layout: ClientShellLayout,
+        layout: ShellLayout,
         mode_bar_area: Rect,
-        copy_mode: Option<&ClientCopyModeState>,
+        copy_mode: Option<&CopyModeState>,
     ) -> Option<Rect> {
         if let Some((hint, area)) = self.tab_bar_mode_hint(layout, copy_mode) {
             render::render_tab_bar_hint(buffer, area, hint, &self.config);
@@ -103,15 +103,15 @@ impl ClientShellState {
         };
         render::put_text(
             &mut buffer,
-            layout.pane_surface.x,
-            layout.pane_surface.y,
-            layout.pane_surface.width,
+            layout.surface.x,
+            layout.surface.y,
+            layout.surface.width,
             message,
             Style::default().fg(self.config.palette.overlay0),
         );
         let full_area = buffer.area;
         self.render_mode_chrome(&mut buffer, layout, full_area, None);
-        if self.mode == ClientShellMode::Navigate && self.overlay.is_none() {
+        if self.mode == ShellMode::Navigate && self.overlay.is_none() {
             let valid_target = self
                 .navigate_workspace_id
                 .as_ref()
@@ -143,7 +143,7 @@ impl ClientShellState {
         if !mobile_layout {
             self.mobile_switcher_suspended = false;
         }
-        if self.mode == ClientShellMode::Navigate {
+        if self.mode == ShellMode::Navigate {
             if !mobile_layout {
                 self.mode = self.copy_or_terminal_mode();
                 self.navigate_workspace_id = None;
@@ -152,23 +152,23 @@ impl ClientShellState {
             }
         }
         self.last_composed_size = Some((cols, rows));
-        let valid_navigation_target = self.mode == ClientShellMode::Navigate
+        let valid_navigation_target = self.mode == ShellMode::Navigate
             && self
                 .navigate_workspace_id
                 .as_ref()
                 .is_some_and(|target| self.navigation_target_valid(target));
-        if self.endpoint.snapshot.is_none() || self.pane_surface.is_none() {
+        if self.endpoint.snapshot.is_none() || self.surface.is_none() {
             return Some(self.compose_unavailable(cols, rows).into());
         }
         let snapshot = self.endpoint.snapshot.as_deref()?;
-        let surface = self.pane_surface.as_ref()?;
+        let surface = self.surface.as_ref()?;
         if snapshot.boot_id != surface.boot_id || snapshot.revision != surface.projection_revision {
             return None;
         }
         let chrome_width = layout.tab_bar.width.max(layout.mobile_header.width);
         self.tab_bar.observe_width(chrome_width);
         let tab_drag_insert_index = match &self.chrome_drag {
-            Some(ClientChromeDrag::Tab { insert_index, .. }) => *insert_index,
+            Some(ChromeDrag::Tab { insert_index, .. }) => *insert_index,
             _ => None,
         };
         let mut buffer = Buffer::empty(Rect::new(0, 0, cols, rows));
@@ -182,8 +182,8 @@ impl ClientShellState {
         );
         let project = |rect: crate::protocol::SurfaceRect| {
             Rect::new(
-                layout.pane_surface.x.saturating_add(rect.x),
-                layout.pane_surface.y.saturating_add(rect.y),
+                layout.surface.x.saturating_add(rect.x),
+                layout.surface.y.saturating_add(rect.y),
                 rect.width,
                 rect.height,
             )
@@ -209,7 +209,7 @@ impl ClientShellState {
                 pixel_height: pane.pixel_height,
             })
             .collect();
-        let mobile_navigate_panel = self.mode == ClientShellMode::Navigate;
+        let mobile_navigate_panel = self.mode == ShellMode::Navigate;
         let mode_bar = if mobile_navigate_panel || self.overlay.is_some() {
             None
         } else {
@@ -232,7 +232,7 @@ impl ClientShellState {
             let start = usize::from(bar.y) * usize::from(frame.width) + usize::from(bar.x);
             frame.cells[start..start + usize::from(bar.width)].to_vec()
         });
-        blit_pane_surface(&mut frame, &surface.frame, layout.pane_surface);
+        blit_surface(&mut frame, &surface.frame, layout.surface);
         restore_mode_bar(&mut frame, mode_bar, mode_bar_cells.as_deref());
         let mut occlusion = crate::kitty_graphics::surface::Occlusion::default();
         let has_selection = self
@@ -307,7 +307,7 @@ impl ClientShellState {
             frame.replace_from_ratatui_buffer_preserving_effects(&composed, cursor);
         }
         self.render_link_hover(&mut frame, &mut occlusion);
-        if self.mode == ClientShellMode::Copy {
+        if self.mode == ShellMode::Copy {
             frame.cursor = None;
             if let Some(copy_mode) = self.copy_mode.as_ref() {
                 if let Some(hit) = self.hits.panes.iter().find(|hit| {
@@ -351,7 +351,7 @@ impl ClientShellState {
                 let diagnostic_area = if layout.mobile_header.is_empty() {
                     Rect::new(0, 0, cols, rows)
                 } else {
-                    layout.pane_surface
+                    layout.surface
                 };
                 crate::ui::render_config_diagnostic_buffer(
                     &mut composed,
@@ -366,7 +366,7 @@ impl ClientShellState {
             occlusion.cover(self.hits.notification_toast);
             frame.replace_from_ratatui_buffer_preserving_effects(&composed, cursor);
         }
-        if self.mode == ClientShellMode::Navigate && self.overlay.is_none() {
+        if self.mode == ShellMode::Navigate && self.overlay.is_none() {
             let mut composed = frame.to_ratatui_buffer()?;
             occlusion.cover(composed.area);
             super::mobile::render_mobile_switcher(
@@ -391,13 +391,13 @@ impl ClientShellState {
         }
         if let Some(overlay) = self.overlay.as_ref() {
             let mut composed = frame.to_ratatui_buffer()?;
-            let cursor = if let ClientShellOverlay::ContextMenu(menu) = overlay {
+            let cursor = if let Overlay::ContextMenu(menu) = overlay {
                 let rendered =
                     render::render_context_menu(&mut composed, menu, &self.config.palette)?;
                 occlusion.cover(rendered.area);
                 self.hits.context_menu_rows = rendered.menu_rows;
                 None
-            } else if let ClientShellOverlay::GlobalMenu(menu) = overlay {
+            } else if let Overlay::GlobalMenu(menu) = overlay {
                 let rendered = render::render_global_menu(
                     &mut composed,
                     self.hits.global_launcher,
@@ -432,7 +432,7 @@ impl ClientShellState {
             };
             frame.replace_from_ratatui_buffer_preserving_effects(&composed, cursor);
         }
-        if let Some(ClientShellOverlay::Help(help)) = self.overlay.as_mut() {
+        if let Some(Overlay::Help(help)) = self.overlay.as_mut() {
             help.scroll = help.scroll.min(self.hits.help_max_scroll);
         }
         let graphics = self.compose_graphics(layout, &occlusion);
@@ -440,7 +440,7 @@ impl ClientShellState {
     }
 }
 
-fn client_copy_surface_coherent(copy_mode: Option<&ClientCopyModeState>, hit: &PaneHit) -> bool {
+fn client_copy_surface_coherent(copy_mode: Option<&CopyModeState>, hit: &PaneHit) -> bool {
     copy_mode
         .filter(|copy_mode| copy_mode.pane_id == hit.pane_id)
         .is_none_or(|copy_mode| {
@@ -454,7 +454,7 @@ fn client_copy_surface_coherent(copy_mode: Option<&ClientCopyModeState>, hit: &P
 
 fn render_client_copy_search_highlights(
     buffer: &mut Buffer,
-    copy_mode: Option<&ClientCopyModeState>,
+    copy_mode: Option<&CopyModeState>,
     hit: &PaneHit,
     palette: &Palette,
     current_only: bool,

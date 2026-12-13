@@ -3,7 +3,7 @@
 use super::*;
 
 impl Occlusion {
-    fn covers(&self, placement: &SurfaceGraphicsPlacement, origin: (u16, u16)) -> bool {
+    fn covers(&self, placement: &GraphicsPlacement, origin: (u16, u16)) -> bool {
         self.visible_pieces(placement, origin, 1) != Some(vec![GridPiece::whole(placement)])
     }
 }
@@ -20,16 +20,16 @@ impl ClientState {
     }
 }
 
-fn asset(pane_id: &str, fingerprint: u64, data: Vec<u8>) -> SurfaceGraphicsAsset {
-    SurfaceGraphicsAsset {
-        key: SurfaceGraphicsAssetKey {
-            source: SurfaceGraphicsSource {
+fn asset(pane_id: &str, fingerprint: u64, data: Vec<u8>) -> GraphicsAsset {
+    GraphicsAsset {
+        key: GraphicsAssetKey {
+            source: GraphicsSource {
                 pane_id: pane_id.to_owned(),
                 image_id: 7,
             },
             image_width: 1,
             image_height: 1,
-            format: SurfaceGraphicsFormat::Rgba,
+            format: GraphicsFormat::Rgba,
             data_len: data.len() as u64,
             data_fingerprint: fingerprint,
         },
@@ -37,9 +37,9 @@ fn asset(pane_id: &str, fingerprint: u64, data: Vec<u8>) -> SurfaceGraphicsAsset
     }
 }
 
-fn scene(asset: SurfaceGraphicsAsset, x: u16, y: u16) -> SurfaceGraphicsScene {
-    SurfaceGraphicsScene {
-        placements: vec![SurfaceGraphicsPlacement {
+fn scene(asset: GraphicsAsset, x: u16, y: u16) -> GraphicsScene {
+    GraphicsScene {
+        placements: vec![GraphicsPlacement {
             asset: asset.key.clone(),
             logical_placement_id: 3,
             x,
@@ -99,7 +99,7 @@ fn stable_ids_replace_native_pixels_and_delete_on_removal() {
     let mut other = first.key.clone();
     other.source.pane_id = "other-pane".into();
     assert_ne!(state.image_id(&other), id);
-    state.set_scene(SurfaceGraphicsScene::default());
+    state.set_scene(GraphicsScene::default());
     let bytes = state.encode((0, 0), cell, &Occlusion::default());
     assert!(String::from_utf8(bytes)
         .unwrap()
@@ -262,7 +262,7 @@ fn occlusion_keeps_shared_asset_placements_and_restores_without_upload() {
     }
 }
 
-fn grid_image(cols: u32, rows: u32) -> SurfaceGraphicsScene {
+fn grid_image(cols: u32, rows: u32) -> GraphicsScene {
     let mut image = asset("pane", 1, vec![0; (cols * 10 * rows * 10 * 4) as usize]);
     image.key.image_width = cols * 10;
     image.key.image_height = rows * 10;
@@ -302,10 +302,7 @@ fn placed_pieces(bytes: &[u8]) -> Vec<String> {
     pieces
 }
 
-fn encode_with_cover(
-    graphics: SurfaceGraphicsScene,
-    covers: &[Rect],
-) -> (ClientState, Vec<String>) {
+fn encode_with_cover(graphics: GraphicsScene, covers: &[Rect]) -> (ClientState, Vec<String>) {
     let mut state = ClientState::default();
     state.set_scope("crop");
     let _ = state.take_pending_cleanup();
@@ -486,7 +483,7 @@ fn graphics_occlusion_render_scale_profile() {
         height_px: 16,
     };
     for count in [1, 15] {
-        let mut graphics = SurfaceGraphicsScene::default();
+        let mut graphics = GraphicsScene::default();
         for index in 0..count {
             let image = asset(&format!("pane-{index}"), index as u64, vec![1, 2, 3, 4]);
             let pane = scene(image, index * 4, 0);
@@ -657,9 +654,9 @@ fn retained_inline_asset_survives_hidden_scene_and_replays_without_upload() {
         &Occlusion::default(),
     );
 
-    state.set_scene(SurfaceGraphicsScene {
+    state.set_scene(GraphicsScene {
         retained_assets: vec![image.key.clone()],
-        ..SurfaceGraphicsScene::default()
+        ..GraphicsScene::default()
     });
     let hidden = String::from_utf8(state.encode(
         (0, 0),
@@ -686,7 +683,7 @@ fn retained_inline_asset_survives_hidden_scene_and_replays_without_upload() {
     assert!(restored.contains("a=p"), "{restored}");
     assert!(!restored.contains("a=t,t=d"), "{restored}");
 
-    state.set_scene(SurfaceGraphicsScene::default());
+    state.set_scene(GraphicsScene::default());
     let removed = String::from_utf8(state.encode(
         (0, 0),
         HostCellSize {

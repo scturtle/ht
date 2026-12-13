@@ -11,7 +11,7 @@ mod geometry {
         cell_size_fallback, current_terminal_geometry_with, pack_cell_size, resize_poll_loop_with,
         HostGeometry, HostPixels,
     };
-    use crate::client::events::ClientLoopEvent;
+    use crate::client::events::LoopEvent;
 
     #[test]
     fn resize_poll_loop_reports_signals_and_geometry_changes() {
@@ -39,7 +39,7 @@ mod geometry {
             );
 
             match resize_rx.try_recv() {
-                Ok(ClientLoopEvent::Resize(cols, rows, width, height, exact)) => {
+                Ok(LoopEvent::Resize(cols, rows, width, height, exact)) => {
                     assert!(expected_report);
                     assert_eq!((cols, rows, width, height, exact), new_size);
                 }
@@ -97,10 +97,7 @@ mod geometry {
             events.push(event);
         }
         assert!(
-            matches!(
-                events.as_slice(),
-                [ClientLoopEvent::Resize(80, 24, 8, 16, true)]
-            ),
+            matches!(events.as_slice(), [LoopEvent::Resize(80, 24, 8, 16, true)]),
             "expected exactly one recovered resize report"
         );
     }
@@ -139,7 +136,7 @@ mod geometry {
         assert!(
             matches!(
                 events.as_slice(),
-                [ClientLoopEvent::TerminalUnavailable(err)]
+                [LoopEvent::TerminalUnavailable(err)]
                     if err.kind() == io::ErrorKind::NotConnected
             ),
             "expected exactly one terminal-unavailable event"

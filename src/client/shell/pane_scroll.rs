@@ -1,6 +1,6 @@
 use super::*;
 use crate::actions::{Action, ActionResult, PaneScrollParams};
-use crate::protocol::PaneSurfacePane;
+use crate::protocol::SurfacePane;
 
 #[derive(Default)]
 struct PaneScrollState {
@@ -22,7 +22,7 @@ impl PaneScrollTracker {
         self.by_pane.clear();
     }
 
-    pub(super) fn retain_snapshot(&mut self, snapshot: &ClientShellSnapshot) {
+    pub(super) fn retain_snapshot(&mut self, snapshot: &Snapshot) {
         self.by_pane.retain(|id, _| snapshot.pane(id).is_some());
     }
 
@@ -32,7 +32,7 @@ impl PaneScrollTracker {
             .is_some_and(|pane| pane.target.is_some())
     }
 
-    pub(super) fn observe_surface(&mut self, pane: &PaneSurfacePane) {
+    pub(super) fn observe_surface(&mut self, pane: &SurfacePane) {
         let Some(scroll) = pane.scroll else { return };
         let Some(state) = self.by_pane.get_mut(&pane.pane_id) else {
             return;
@@ -48,12 +48,12 @@ impl PaneScrollTracker {
     }
 }
 
-impl ClientShellState {
+impl ShellState {
     pub(super) fn push_pane_scroll_offset(
         &mut self,
         pane_id: String,
         offset_from_bottom: usize,
-        outcome: &mut ClientShellInput,
+        outcome: &mut InputOutcome,
     ) {
         let tracker = &mut self.pane_scroll;
         let pane = tracker.by_pane.entry(pane_id.clone()).or_default();
@@ -88,7 +88,7 @@ impl ClientShellState {
         pane_id: String,
         serial: u64,
         result: Result<ActionResult, CoreActionError>,
-        outcome: &mut ClientShellInput,
+        outcome: &mut InputOutcome,
     ) -> bool {
         let Some(state) = self.pane_scroll.by_pane.get_mut(&pane_id) else {
             return false;

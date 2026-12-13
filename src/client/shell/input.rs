@@ -1,6 +1,6 @@
 use super::*;
-use crate::protocol::ClientPaneInputEvent;
-use crate::raw_input::RawInputEvent;
+use crate::protocol::PaneInput;
+use crate::raw_input::InputEvent;
 use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
 
 /// True for Ctrl+[, the terminal-level equivalent of Esc.
@@ -16,7 +16,7 @@ fn is_ctrl_bracket_key(key: &crate::input::TerminalKey) -> bool {
     key.code == KeyCode::Char('[') && key.modifiers == KeyModifiers::CONTROL
 }
 
-impl ClientShellState {
+impl ShellState {
     pub(crate) fn set_host_reports_key_releases(&mut self, reports: bool) {
         self.host_reports_key_releases = reports;
     }
@@ -27,42 +27,41 @@ impl ClientShellState {
     /// Only text bound for the focused pane is a commit. In prefix, navigate
     /// and other Herdr-owned input, plain text is still a key that may run a
     /// binding (#5255).
-    fn classify_key(&self, mut key: crate::input::TerminalKey) -> RawInputEvent {
+    fn classify_key(&self, mut key: crate::input::TerminalKey) -> InputEvent {
         if key.plain_text
             && key.kind == KeyEventKind::Press
-            && self.mode == ClientShellMode::Terminal
+            && self.mode == ShellMode::Terminal
             && self.overlay.is_none()
         {
             if let Some(text) = key
                 .generated_text
                 .take_if(|text| self.host_reports_key_releases || !text.is_ascii())
             {
-                return RawInputEvent::Text(text);
+                return InputEvent::Text(text);
             }
         }
-        RawInputEvent::Key(key)
+        InputEvent::Key(key)
     }
 
     #[cfg(test)]
-    pub(crate) fn handle_input_bytes(&mut self, data: &[u8]) -> ClientShellInput {
-        self.handle_raw_events(crate::raw_input::parse_framed_input(data))
+    pub(crate) fn handle_input_bytes(&mut self, data: &[u8]) -> InputOutcome {
+        self.handle_input(crate::raw_input::parse_framed_input(data))
     }
 
     pub(crate) fn handle_pixel_mouse(
         &mut self,
         report: crate::raw_input::SgrMouseReport,
         geometry: crate::client::host_terminal::HostGeometry,
-    ) -> ClientShellInput {
+    ) -> InputOutcome {
         let Some((column, row)) = geometry.cell(report.x, report.y) else {
-            return ClientShellInput::default();
+            return InputOutcome::default();
         };
         self.host_mouse_pixels = Some(crate::client::host_terminal::HostPixels {
             x: report.x,
             y: report.y,
             geometry,
         });
-        let outcome =
-            self.handle_raw_events(vec![RawInputEvent::Mouse(report.at_cell(column, row))]);
+        let outcome = self.handle_input(vec![InputEvent::Mouse(report.at_cell(column, row))]);
         self.host_mouse_pixels = None;
         outcome
     }
@@ -70,60 +69,55 @@ impl ClientShellState {
     fn route_text(
         &mut self,
         text: String,
-        event: fn(String) -> ClientPaneInputEvent,
-        outcome: &mut ClientShellInput,
+        event: fn(String) -> PaneInput,
+        outcome: &mut InputOutcome,
     ) {
-        if !(self.mode == ClientShellMode::Navigate && self.workspace_preview_action_blocked())
+        if !(self.mode == ShellMode::Navigate && self.workspace_preview_action_blocked())
             && self.insert_copy_search_text(&text)
         {
             outcome.repaint = true;
             return;
         }
-        let keep_range = self.copy_or_terminal_mode() == ClientShellMode::Copy;
+        let keep_range = self.copy_or_terminal_mode() == ShellMode::Copy;
         outcome.repaint |= self.selection.interrupt_for_input(keep_range);
         if self.insert_overlay_text(&text) {
             outcome.repaint = true;
-        } else if self.overlay.is_none() && self.mode == ClientShellMode::Terminal {
+        } else if self.overlay.is_none() && self.mode == ShellMode::Terminal {
             self.push_focused_pane_event(event(text), outcome);
         }
     }
 
-    pub(crate) fn handle_raw_events(&mut self, events: Vec<RawInputEvent>) -> ClientShellInput {
-        let mut outcome = ClientShellInput::default();
+    pub(crate) fn handle_input(&mut self, events: Vec<InputEvent>) -> InputOutcome {
+        let mut outcome = InputOutcome::default();
         for event in events {
             let event = match event {
-                RawInputEvent::Key(key) => self.classify_key(key),
+                InputEvent::Key(key) => self.classify_key(key),
                 other => other,
             };
             match event {
-                RawInputEvent::Key(key) => self.handle_key(key, &mut outcome),
-                RawInputEvent::Text(text) => {
-                    self.route_text(text, ClientPaneInputEvent::TextCommit, &mut outcome)
+                InputEvent::Key(key) => self.handle_key(key, &mut outcome),
+                InputEvent::Text(text) => {
+                    self.route_text(text, PaneInput::TextCommit, &mut outcome)
                 }
-                RawInputEvent::Paste(text) => {
-                    self.route_text(text, ClientPaneInputEvent::Paste, &mut outcome)
-                }
-                RawInputEvent::Mouse(mouse) => self.handle_mouse(mouse, &mut outcome),
-                RawInputEvent::OuterFocusGained => {
+                InputEvent::Paste(text) => self.route_text(text, PaneInput::Paste, &mut outcome),
+                InputEvent::Mouse(mouse) => self.handle_mouse(mouse, &mut outcome),
+                InputEvent::OuterFocusGained => {
                     self.outer_focused = Some(true);
                     outcome.repaint |= self.config.redraw_on_focus_gained;
-                    if let Some(surface) = self.pane_surface.clone() {
+                    if let Some(surface) = self.surface.clone() {
                         outcome.repaint |= self.acknowledge_active_surface_agents(&surface);
                     }
                     outcome.requests.push(CoreCommand::Focus { focused: true });
                 }
-                RawInputEvent::OuterFocusLost => {
+                InputEvent::OuterFocusLost => {
                     outcome.repaint |= self.clear_link_hover();
                     self.outer_focused = Some(false);
                     self.release_input_leases(&mut outcome);
                     outcome.requests.push(CoreCommand::Focus { focused: false });
                 }
-                RawInputEvent::HostDefaultColor { kind, color } => {
+                InputEvent::HostDefaultColor { kind, color } => {
                     outcome.requests.push(CoreCommand::HostTheme {
-                        update: crate::protocol::ClientHostThemeUpdate::DefaultColor {
-                            kind,
-                            color,
-                        },
+                        update: crate::protocol::HostThemeUpdate::DefaultColor { kind, color },
                     });
                     if kind == crate::terminal::DefaultColorKind::Background
                         && self.host_background != Some(color)
@@ -132,8 +126,8 @@ impl ClientShellState {
                         outcome.repaint = true;
                     }
                 }
-                RawInputEvent::HostPaletteColors { colors } => {
-                    use crate::protocol::ClientHostThemeUpdate::PaletteColors;
+                InputEvent::HostPaletteColors { colors } => {
+                    use crate::protocol::HostThemeUpdate::PaletteColors;
                     if let Some(CoreCommand::HostTheme {
                         update: PaletteColors(pending),
                     }) = outcome.requests.last_mut()
@@ -147,7 +141,7 @@ impl ClientShellState {
                         update: PaletteColors(colors),
                     });
                 }
-                RawInputEvent::HostCellSizeReport { .. } | RawInputEvent::Unsupported => {}
+                InputEvent::HostCellSizeReport { .. } | InputEvent::Unsupported => {}
             }
         }
         outcome.repaint |= self.resume_mobile_switcher_if_ready();
@@ -157,7 +151,7 @@ impl ClientShellState {
     pub(super) fn handle_key(
         &mut self,
         key: crate::input::TerminalKey,
-        outcome: &mut ClientShellInput,
+        outcome: &mut InputOutcome,
     ) {
         outcome.repaint |= self.clear_link_hover();
         if self.copy_pipeline.in_flight {
@@ -220,7 +214,7 @@ impl ClientShellState {
         }
     }
 
-    fn release_input_leases(&mut self, outcome: &mut ClientShellInput) {
+    fn release_input_leases(&mut self, outcome: &mut InputOutcome) {
         for lease in self.input_leases.drain_forwarded() {
             // A press that arrived as plain text (IME commits, and printable keys
             // the host sends as text) reached the pane as text, not as a key
@@ -255,7 +249,7 @@ impl ClientShellState {
     fn route_key_press(
         &mut self,
         key: &crate::input::TerminalKey,
-        outcome: &mut ClientShellInput,
+        outcome: &mut InputOutcome,
     ) -> Option<String> {
         if self.overlay.is_some() {
             self.route_overlay_key(key, outcome);
@@ -264,12 +258,12 @@ impl ClientShellState {
         if matches!(key.code, KeyCode::Modifier(_)) {
             return None;
         }
-        let keep_range = self.mode == ClientShellMode::Copy
-            || self.copy_or_terminal_mode() == ClientShellMode::Copy;
+        let keep_range =
+            self.mode == ShellMode::Copy || self.copy_or_terminal_mode() == ShellMode::Copy;
         outcome.repaint |= self.selection.interrupt_for_input(keep_range);
 
         match self.mode {
-            ClientShellMode::Terminal => {
+            ShellMode::Terminal => {
                 if let Some(binding) =
                     keybindings::resolve_direct_binding(&self.config.keybinds.keybinds, key)
                         .filter(|binding| self.binding_available(binding))
@@ -278,13 +272,13 @@ impl ClientShellState {
                     return None;
                 }
                 if self.config.keybinds.matches_prefix(key) {
-                    self.mode = ClientShellMode::Prefix;
+                    self.mode = ShellMode::Prefix;
                     outcome.repaint = true;
                     return None;
                 }
                 self.focused_pane_id()
             }
-            ClientShellMode::Prefix => {
+            ShellMode::Prefix => {
                 self.mode = self.copy_or_terminal_mode();
                 outcome.repaint = true;
                 if self.config.keybinds.matches_prefix(key) {
@@ -300,18 +294,18 @@ impl ClientShellState {
                 }
                 None
             }
-            ClientShellMode::Navigate => {
+            ShellMode::Navigate => {
                 self.route_navigate_key(key, outcome);
                 None
             }
-            ClientShellMode::Copy => {
+            ShellMode::Copy => {
                 if self
                     .copy_mode
                     .as_ref()
                     .is_none_or(|copy_mode| copy_mode.search_prompt.is_none())
                     && self.config.keybinds.matches_prefix(key)
                 {
-                    self.mode = ClientShellMode::Prefix;
+                    self.mode = ShellMode::Prefix;
                     outcome.repaint = true;
                 } else {
                     self.route_copy_mode_key(key, outcome);
@@ -321,21 +315,17 @@ impl ClientShellState {
         }
     }
 
-    pub(super) fn copy_or_terminal_mode(&self) -> ClientShellMode {
+    pub(super) fn copy_or_terminal_mode(&self) -> ShellMode {
         if self.copy_mode.as_ref().is_some_and(|copy_mode| {
             self.focused_pane_id().as_deref() == Some(copy_mode.pane_id.as_str())
         }) {
-            ClientShellMode::Copy
+            ShellMode::Copy
         } else {
-            ClientShellMode::Terminal
+            ShellMode::Terminal
         }
     }
 
-    fn route_navigate_key(
-        &mut self,
-        key: &crate::input::TerminalKey,
-        outcome: &mut ClientShellInput,
-    ) {
+    fn route_navigate_key(&mut self, key: &crate::input::TerminalKey, outcome: &mut InputOutcome) {
         use keybindings::KeybindDispatch;
 
         self.pending_workspace_highlight = None;
@@ -388,7 +378,7 @@ impl ClientShellState {
                 .as_deref()
                 .and_then(|snapshot| Some(snapshot.workspaces.get(index)?.workspace_id.clone()))
             {
-                self.mode = ClientShellMode::Terminal;
+                self.mode = ShellMode::Terminal;
                 self.navigate_workspace_id = None;
                 self.push_endpoint_method(
                     crate::actions::Action::WorkspaceFocus(crate::actions::WorkspaceTarget {
@@ -419,7 +409,7 @@ impl ClientShellState {
         }
     }
 
-    fn cancel_navigate(&mut self, outcome: &mut ClientShellInput) {
+    fn cancel_navigate(&mut self, outcome: &mut InputOutcome) {
         self.mode = self.copy_or_terminal_mode();
         self.navigate_workspace_id = None;
         outcome.repaint = true;
@@ -428,14 +418,14 @@ impl ClientShellState {
     fn record_navigate_binding(
         &mut self,
         binding: keybindings::KeybindAction,
-        outcome: &mut ClientShellInput,
+        outcome: &mut InputOutcome,
     ) {
         if !self.indexed_navigation_target_exists(&binding) {
             return;
         }
-        self.mode = ClientShellMode::Terminal;
+        self.mode = ShellMode::Terminal;
         self.record_binding(binding, outcome);
-        if self.mode == ClientShellMode::Navigate {
+        if self.mode == ShellMode::Navigate {
             self.mode = self.copy_or_terminal_mode();
         }
         self.navigate_workspace_id = None;
@@ -463,7 +453,7 @@ impl ClientShellState {
         }
     }
 
-    fn cycle_pane(&mut self, reverse: bool, outcome: &mut ClientShellInput) {
+    fn cycle_pane(&mut self, reverse: bool, outcome: &mut InputOutcome) {
         let Some(snapshot) = self.endpoint.snapshot.as_deref() else {
             return;
         };
@@ -496,10 +486,10 @@ impl ClientShellState {
         );
     }
 
-    fn input_context(&self) -> ClientInputContext {
-        ClientInputContext {
+    fn input_context(&self) -> InputContext {
+        InputContext {
             mode: self.mode,
-            overlay: self.overlay.as_ref().map(ClientShellOverlay::kind),
+            overlay: self.overlay.as_ref().map(Overlay::kind),
             retained_selection: self
                 .selection
                 .range
@@ -522,7 +512,7 @@ impl ClientShellState {
     fn take_release_lease(
         &mut self,
         key: &crate::input::TerminalKey,
-    ) -> Option<crate::input::InputLease<ClientInputContext, String>> {
+    ) -> Option<crate::input::InputLease<InputContext, String>> {
         if let Some(lease) = self.input_leases.remove(key.identity()) {
             return Some(lease);
         }
@@ -551,17 +541,13 @@ impl ClientShellState {
             .or_else(|| self.input_leases.remove_sole_text_press())
     }
 
-    fn push_pane_key(
-        pane_id: String,
-        key: crate::input::TerminalKey,
-        outcome: &mut ClientShellInput,
-    ) {
-        if let Some(event) = ClientPaneInputEvent::from_terminal_key(key) {
+    fn push_pane_key(pane_id: String, key: crate::input::TerminalKey, outcome: &mut InputOutcome) {
+        if let Some(event) = PaneInput::from_terminal_key(key) {
             super::push_pane_event(pane_id, event, outcome);
         }
     }
 
-    fn push_focused_pane_event(&self, event: ClientPaneInputEvent, outcome: &mut ClientShellInput) {
+    fn push_focused_pane_event(&self, event: PaneInput, outcome: &mut InputOutcome) {
         if let Some(pane_id) = self.focused_pane_id() {
             super::push_pane_event(pane_id, event, outcome);
         }

@@ -22,7 +22,7 @@ pub(in crate::client) mod view;
 mod wake;
 mod writer;
 
-use super::events::{ClientLoopEvent, CoreCommand, CoreEvent};
+use super::events::{CoreCommand, CoreEvent, LoopEvent};
 #[cfg(test)]
 pub(in crate::client) use endpoint::test_support;
 pub(super) use endpoint::EndpointHandle;
@@ -149,7 +149,7 @@ impl Options {
 
 pub(super) fn prepare(
     options: Options,
-    size: crate::protocol::ClientSurfaceSize,
+    size: crate::protocol::SurfaceSize,
     cells: (u32, u32),
     config: &crate::config::Config,
 ) -> io::Result<Box<Session>> {
@@ -201,9 +201,9 @@ fn drain_input(receiver: &mpsc::Receiver<WorkerCommand>, queued: &AtomicUsize) -
 }
 
 /// Deliver adapter output through the existing client event loop.
-fn emit(events: &tokio::sync::mpsc::Sender<ClientLoopEvent>, message: CoreEvent) -> io::Result<()> {
+fn emit(events: &tokio::sync::mpsc::Sender<LoopEvent>, message: CoreEvent) -> io::Result<()> {
     events
-        .blocking_send(ClientLoopEvent::Core(Box::new(message)))
+        .blocking_send(LoopEvent::Core(Box::new(message)))
         .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "client stopped"))
 }
 
@@ -213,7 +213,7 @@ fn run_connection(
     receiver: &mpsc::Receiver<WorkerCommand>,
     queued: &AtomicUsize,
     stopped: &AtomicBool,
-    events: &tokio::sync::mpsc::Sender<ClientLoopEvent>,
+    events: &tokio::sync::mpsc::Sender<LoopEvent>,
 ) -> io::Result<()> {
     let wake = session.core.worker_wake();
     wake.bind_current();
@@ -335,7 +335,7 @@ fn recover_connection(
 
 pub(super) fn start(
     mut session: Box<Session>,
-    events: &tokio::sync::mpsc::Sender<ClientLoopEvent>,
+    events: &tokio::sync::mpsc::Sender<LoopEvent>,
 ) -> io::Result<EndpointHandle> {
     let (endpoint, receiver) = EndpointHandle::channel(session.core.worker_wake());
     let wake = endpoint.wake.clone();

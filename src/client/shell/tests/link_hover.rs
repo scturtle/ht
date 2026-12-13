@@ -1,6 +1,6 @@
 use super::*;
 
-fn linked_surface() -> PaneSurfaceFrame {
+fn linked_surface() -> Surface {
     let mut next = surface();
     next.frame.hyperlinks.push("https://example.com/".into());
     for cell in &mut next.frame.cells[1..7] {
@@ -9,14 +9,14 @@ fn linked_surface() -> PaneSurfaceFrame {
     next
 }
 
-fn hover_state() -> ClientShellState {
+fn hover_state() -> ShellState {
     let mut state = state_with_snapshot(snapshot());
-    state.set_pane_surface(linked_surface());
+    state.set_surface(linked_surface());
     state.compose(106, 20).unwrap();
     state
 }
 
-fn hover_mouse(state: &ClientShellState, col: u16, row: u16) -> MouseEvent {
+fn hover_mouse(state: &ShellState, col: u16, row: u16) -> MouseEvent {
     let pane = &state.hits.panes[0];
     MouseEvent {
         kind: MouseEventKind::Moved,
@@ -30,7 +30,7 @@ fn hover_mouse(state: &ClientShellState, col: u16, row: u16) -> MouseEvent {
 fn ctrl_hover_underlines_wrapped_segments_and_caches_the_link() {
     let mut state = hover_state();
     let mouse = hover_mouse(&state, 1, 0);
-    let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(mouse)]);
+    let outcome = state.handle_input(vec![InputEvent::Mouse(mouse)]);
     assert!(outcome.repaint && outcome.actions.is_empty());
     let frame = state.compose(106, 20).unwrap();
     let pane = &state.hits.panes[0];
@@ -48,7 +48,7 @@ fn ctrl_hover_underlines_wrapped_segments_and_caches_the_link() {
     assert!(underlined(2, 1));
     assert!(!underlined(3, 1));
     let moved = hover_mouse(&state, 2, 1);
-    let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(moved)]);
+    let outcome = state.handle_input(vec![InputEvent::Mouse(moved)]);
     assert!(outcome.actions.is_empty());
     assert!(!outcome.repaint);
     assert!(state.selection.range.is_none());
@@ -59,11 +59,11 @@ fn ctrl_hover_clears_on_release_content_change_and_focus_loss() {
     for clear in 0..4 {
         let mut state = hover_state();
         let mouse = hover_mouse(&state, 1, 0);
-        let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(mouse)]);
+        let outcome = state.handle_input(vec![InputEvent::Mouse(mouse)]);
         assert!(outcome.repaint && outcome.actions.is_empty());
         match clear {
             0 => {
-                state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+                state.handle_input(vec![InputEvent::Mouse(MouseEvent {
                     modifiers: KeyModifiers::empty(),
                     ..mouse
                 })]);
@@ -72,13 +72,13 @@ fn ctrl_hover_clears_on_release_content_change_and_focus_loss() {
                 let mut next = surface();
                 next.surface_revision += 1;
                 next.panes[0].content_revision += 2;
-                state.set_pane_surface(next);
+                state.set_surface(next);
             }
             2 => {
-                state.handle_raw_events(vec![RawInputEvent::OuterFocusLost]);
+                state.handle_input(vec![InputEvent::OuterFocusLost]);
             }
             _ => {
-                state.handle_raw_events(vec![RawInputEvent::Key(
+                state.handle_input(vec![InputEvent::Key(
                     crate::input::TerminalKey::new(
                         KeyCode::Modifier(crossterm::event::ModifierKeyCode::LeftControl),
                         KeyModifiers::empty(),
@@ -95,13 +95,13 @@ fn ctrl_hover_clears_on_release_content_change_and_focus_loss() {
 fn ctrl_hover_content_change_removes_all_old_underlines() {
     let mut state = hover_state();
     let mouse = hover_mouse(&state, 1, 0);
-    let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(mouse)]);
+    let outcome = state.handle_input(vec![InputEvent::Mouse(mouse)]);
     assert!(outcome.repaint && outcome.actions.is_empty());
     state.compose(106, 20).unwrap();
     let mut next = surface();
     next.surface_revision += 1;
     next.panes[0].content_revision += 2;
-    state.set_pane_surface(next);
+    state.set_surface(next);
     assert!(state.link_hover.is_none());
     let frame = state.compose(106, 20).unwrap();
     let pane = &state.hits.panes[0];
@@ -126,16 +126,16 @@ fn ctrl_hover_survives_a_content_change_in_another_pane() {
     other.rect.y = 2;
     other.inner_rect.y = 2;
     next.panes.push(other);
-    state.set_pane_surface(next.clone());
+    state.set_surface(next.clone());
     state.compose(106, 20).unwrap();
     let mouse = hover_mouse(&state, 1, 0);
-    let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(mouse)]);
+    let outcome = state.handle_input(vec![InputEvent::Mouse(mouse)]);
     assert!(outcome.repaint && outcome.actions.is_empty());
     state.compose(106, 20).unwrap();
     next.surface_revision += 1;
     next.panes[1].content_revision += 2;
     next.frame.cells[8].symbol = "X".into();
-    state.set_pane_surface(next);
+    state.set_surface(next);
     let frame = state.compose(106, 20).unwrap();
     let hovered = &state.hits.panes[0].inner_rect;
     let index = usize::from(hovered.y) * usize::from(frame.width) + usize::from(hovered.x) + 1;
@@ -147,19 +147,15 @@ fn ctrl_hover_survives_a_content_change_in_another_pane() {
 fn ctrl_hover_clears_on_unlinked_cells_without_making_requests() {
     let mut state = hover_state();
     let link = hover_mouse(&state, 1, 0);
-    assert!(
-        state
-            .handle_raw_events(vec![RawInputEvent::Mouse(link)])
-            .repaint
-    );
+    assert!(state.handle_input(vec![InputEvent::Mouse(link)]).repaint);
     let plain_text = hover_mouse(&state, 0, 0);
     assert!(
         state
-            .handle_raw_events(vec![RawInputEvent::Mouse(plain_text)])
+            .handle_input(vec![InputEvent::Mouse(plain_text)])
             .repaint
     );
     assert!(state.link_hover.is_none());
-    let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(plain_text)]);
+    let outcome = state.handle_input(vec![InputEvent::Mouse(plain_text)]);
     assert!(outcome.actions.is_empty() && !outcome.repaint);
     assert!(state.visible_notice.is_none());
 }
@@ -168,23 +164,19 @@ fn ctrl_hover_clears_on_unlinked_cells_without_making_requests() {
 fn ctrl_click_cannot_open_a_link_from_a_replaced_projection() {
     let mut state = hover_state();
     let mouse = hover_mouse(&state, 1, 0);
-    assert!(
-        state
-            .handle_raw_events(vec![RawInputEvent::Mouse(mouse)])
-            .repaint
-    );
+    assert!(state.handle_input(vec![InputEvent::Mouse(mouse)]).repaint);
 
     let mut next = snapshot();
     next.revision += 1;
     state.set_snapshot(Box::new(next));
-    let click = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+    let click = state.handle_input(vec![InputEvent::Mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         ..mouse
     })]);
     assert!(click
         .actions
         .iter()
-        .all(|action| !matches!(action, ClientShellAction::OpenSafeWebUrl(_))));
+        .all(|action| !matches!(action, ShellAction::OpenSafeWebUrl(_))));
     assert!(!state.url_click_consumes_until_up);
 }
 
@@ -197,20 +189,20 @@ fn ctrl_hover_explicit_wide_label_includes_the_spacer_cell() {
     next.frame.cells[1].symbol = "界".into();
     next.frame.cells[1].hyperlink = Some(0);
     next.frame.cells[2].symbol = "".into();
-    state.set_pane_surface(next);
+    state.set_surface(next);
     let mouse = hover_mouse(&state, 2, 0);
-    let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(mouse)]);
+    let outcome = state.handle_input(vec![InputEvent::Mouse(mouse)]);
     assert!(outcome.actions.is_empty());
     assert!(outcome.repaint);
     let regions = &state.link_hover.as_ref().unwrap().regions;
     assert_eq!(regions.len(), 1);
     assert_eq!((regions[0].start_col, regions[0].end_col), (1, 2));
-    let click = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+    let click = state.handle_input(vec![InputEvent::Mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         ..mouse
     })]);
     assert!(
-        matches!(&click.actions[..], [ClientShellAction::OpenSafeWebUrl(url)] if url == "https://example.com/")
+        matches!(&click.actions[..], [ShellAction::OpenSafeWebUrl(url)] if url == "https://example.com/")
     );
 }
 
@@ -240,7 +232,7 @@ fn ctrl_hover_render_scale_profile() {
         let rect = next.panes.last().unwrap().inner_rect;
         next.frame.hyperlinks.push("https://example.com/".into());
         next.frame.cells[usize::from(rect.y) * 120 + usize::from(rect.x) + 1].hyperlink = Some(0);
-        state.set_pane_surface(next);
+        state.set_surface(next);
         state.compose(146, 32).unwrap();
         for active in [false, true] {
             if active {
@@ -251,7 +243,7 @@ fn ctrl_hover_render_scale_profile() {
                     row: pane.inner_rect.y,
                     modifiers: KeyModifiers::CONTROL,
                 };
-                let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(mouse)]);
+                let outcome = state.handle_input(vec![InputEvent::Mouse(mouse)]);
                 assert!(outcome.repaint && outcome.actions.is_empty());
             }
             let mut samples = Vec::new();
@@ -277,17 +269,17 @@ fn ctrl_hover_render_scale_profile() {
 fn ctrl_hover_groups_contiguous_same_destination_cells_without_server_query() {
     let mut state = hover_state();
     let mouse = hover_mouse(&state, 1, 0);
-    let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(mouse)]);
+    let outcome = state.handle_input(vec![InputEvent::Mouse(mouse)]);
     assert!(outcome.actions.is_empty());
     assert!(outcome.repaint);
     assert_eq!(state.link_hover.as_ref().unwrap().regions.len(), 2);
 
-    let mut next = state.pane_surface.as_ref().unwrap().clone();
+    let mut next = state.surface.as_ref().unwrap().clone();
     next.surface_revision += 1;
     next.panes[0].content_revision += 2;
     next.frame.cells[3].hyperlink = None;
-    state.set_pane_surface(next);
-    state.handle_raw_events(vec![RawInputEvent::Mouse(mouse)]);
+    state.set_surface(next);
+    state.handle_input(vec![InputEvent::Mouse(mouse)]);
     let regions = &state.link_hover.as_ref().unwrap().regions;
     assert_eq!(regions.len(), 1, "an unlinked gap must stop grouping");
     assert_eq!(

@@ -20,11 +20,11 @@ fn adjacent<'a>(
     target.cloned()
 }
 
-impl ClientShellState {
+impl ShellState {
     pub(super) fn record_binding(
         &mut self,
         action: keybindings::KeybindAction,
-        outcome: &mut ClientShellInput,
+        outcome: &mut InputOutcome,
     ) {
         use keybindings::KeybindAction::*;
         match action {
@@ -40,7 +40,7 @@ impl ClientShellState {
             }
             OpenNavigator => self.open_navigator_overlay(),
             Help => {
-                self.overlay = Some(ClientShellOverlay::Help(ClientHelpOverlay {
+                self.overlay = Some(Overlay::Help(HelpOverlay {
                     query: TextEditor::default(),
                     search_focused: false,
                     scroll: 0,
@@ -49,7 +49,7 @@ impl ClientShellState {
             ReloadConfig => {
                 self.reload_client_config();
                 outcome.refresh_host_colors = true;
-                self.invalidate_pane_surface();
+                self.invalidate_surface();
                 outcome.resize = true;
             }
             NewWorkspace => self.push_endpoint_method(
@@ -85,7 +85,7 @@ impl ClientShellState {
                 self.pending_workspace_highlight = None;
                 self.mobile_switcher_scroll = 0;
                 self.reveal_mobile_workspace = false;
-                self.mode = ClientShellMode::Navigate;
+                self.mode = ShellMode::Navigate;
                 self.navigate_workspace_id = self.focused_navigation_target();
             }
             CopyMode => {
@@ -96,7 +96,7 @@ impl ClientShellState {
                 if let Some(method) = self.endpoint_method_for_action(action) {
                     self.push_endpoint_method(method, outcome);
                 } else {
-                    outcome.actions.push(ClientShellAction::Keybind(action));
+                    outcome.actions.push(ShellAction::Keybind(action));
                 }
                 return;
             }
@@ -104,13 +104,13 @@ impl ClientShellState {
         outcome.repaint = true;
     }
 
-    pub(super) fn request_selection_copy(&mut self, outcome: &mut ClientShellInput, live: bool) {
+    pub(super) fn request_selection_copy(&mut self, outcome: &mut InputOutcome, live: bool) {
         let Some(selection) = self.selection.range.as_ref() else {
             return;
         };
         let pane_id = selection.pane_id.clone();
         let content_revision = self
-            .pane_surface
+            .surface
             .as_ref()
             .and_then(|surface| surface.panes.iter().find(|pane| pane.pane_id == pane_id))
             .map(|pane| pane.content_revision)
@@ -136,7 +136,7 @@ impl ClientShellState {
         );
     }
 
-    pub(super) fn focus_pane(&mut self, pane_id: String, outcome: &mut ClientShellInput) {
+    pub(super) fn focus_pane(&mut self, pane_id: String, outcome: &mut InputOutcome) {
         self.push_endpoint_method(
             crate::actions::Action::PaneFocus(crate::actions::PaneTarget { pane_id }),
             outcome,
@@ -146,7 +146,7 @@ impl ClientShellState {
     pub(super) fn push_endpoint_method(
         &mut self,
         method: crate::actions::Action,
-        outcome: &mut ClientShellInput,
+        outcome: &mut InputOutcome,
     ) {
         self.push_endpoint_method_with_kind(method, PendingEndpointKind::Generic, outcome);
     }
@@ -155,7 +155,7 @@ impl ClientShellState {
         &mut self,
         method: crate::actions::Action,
         kind: PendingEndpointKind,
-        outcome: &mut ClientShellInput,
+        outcome: &mut InputOutcome,
     ) -> bool {
         let changes_focus = match &method {
             crate::actions::Action::WorkspaceFocus(_)
@@ -185,7 +185,7 @@ impl ClientShellState {
                 kind,
             },
         );
-        outcome.actions.push(ClientShellAction::Endpoint {
+        outcome.actions.push(ShellAction::Endpoint {
             boot_id: snapshot.boot_id.clone(),
             request: Box::new(crate::actions::ActionRequest {
                 id: request_id,
@@ -239,7 +239,7 @@ impl ClientShellState {
         boot_id: &str,
         request_id: &str,
         result: Result<crate::actions::ActionResult, CoreActionError>,
-    ) -> (bool, Vec<ClientShellAction>) {
+    ) -> (bool, Vec<ShellAction>) {
         let Some(pending) = self.pending_requests.remove(request_id) else {
             return (false, Vec::new());
         };
@@ -305,7 +305,7 @@ impl ClientShellState {
         match pending.kind {
             PendingEndpointKind::Generic => {}
             PendingEndpointKind::PaneScroll { pane_id, serial } => {
-                let mut outcome = ClientShellInput::default();
+                let mut outcome = InputOutcome::default();
                 let repaint = self.complete_pane_scroll(pane_id, serial, result, &mut outcome);
                 return (repaint, outcome.actions);
             }
@@ -314,10 +314,7 @@ impl ClientShellState {
                     Ok(crate::actions::ActionResult::PaneSelection { text, .. })
                         if !text.is_empty() =>
                     {
-                        (
-                            false,
-                            vec![ClientShellAction::ClipboardWrite(text.into_bytes())],
-                        )
+                        (false, vec![ShellAction::ClipboardWrite(text.into_bytes())])
                     }
                     Ok(crate::actions::ActionResult::PaneSelection { .. }) => (false, Vec::new()),
                     Ok(_) => (
@@ -344,7 +341,7 @@ impl ClientShellState {
                 origin,
                 session_generation,
             } => {
-                let mut outcome = ClientShellInput::default();
+                let mut outcome = InputOutcome::default();
                 let (repaint, continue_queue) = match result {
                     Ok(crate::actions::ActionResult::PaneCopyMotion {
                         pane_id: returned_pane_id,
@@ -384,7 +381,7 @@ impl ClientShellState {
                 generation,
                 session_generation,
             } => {
-                let mut outcome = ClientShellInput::default();
+                let mut outcome = InputOutcome::default();
                 let (repaint, continue_queue) = match result {
                     Ok(crate::actions::ActionResult::PaneCopySearch {
                         pane_id: returned_pane_id,
@@ -401,7 +398,7 @@ impl ClientShellState {
                             direction,
                             repeat,
                             generation,
-                            ClientCopySearchResult {
+                            CopySearchResult {
                                 content_revision,
                                 matches,
                                 total,

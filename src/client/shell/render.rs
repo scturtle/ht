@@ -60,7 +60,7 @@ fn put_mode_segments<'a>(
 
 pub(super) enum ModeHint<'a> {
     Prefix,
-    Copy(&'a ClientCopyModeState),
+    Copy(&'a CopyModeState),
 }
 
 impl ModeHint<'_> {
@@ -154,7 +154,7 @@ impl ModeHint<'_> {
 fn render_copy_search(
     buffer: &mut Buffer,
     area: Rect,
-    prompt: &ClientCopySearchPrompt,
+    prompt: &CopySearchPrompt,
     styles: ModeStyles,
 ) {
     let marker = match prompt.direction {
@@ -211,7 +211,7 @@ pub(super) fn render_tab_bar_hint(
     buffer: &mut Buffer,
     area: Rect,
     hint: ModeHint<'_>,
-    config: &ClientShellConfig,
+    config: &ShellConfig,
 ) {
     if !area.is_empty() {
         hint.render(
@@ -226,12 +226,12 @@ pub(super) fn render_tab_bar_hint(
 pub(super) fn render_mode_bar(
     buffer: &mut Buffer,
     pane_area: Rect,
-    mode: ClientShellMode,
-    copy_mode: Option<&ClientCopyModeState>,
+    mode: ShellMode,
+    copy_mode: Option<&CopyModeState>,
     keybinds: &LiveKeybindConfig,
     palette: &Palette,
 ) -> Option<Rect> {
-    if mode == ClientShellMode::Terminal || pane_area.is_empty() {
+    if mode == ShellMode::Terminal || pane_area.is_empty() {
         return None;
     }
 
@@ -250,8 +250,8 @@ pub(super) fn render_mode_bar(
     }
 
     match mode {
-        ClientShellMode::Prefix => ModeHint::Prefix.render(buffer, bar, keybinds, styles),
-        ClientShellMode::Navigate => put_mode_segments(
+        ShellMode::Prefix => ModeHint::Prefix.render(buffer, bar, keybinds, styles),
+        ShellMode::Navigate => put_mode_segments(
             buffer,
             bar,
             [
@@ -265,17 +265,17 @@ pub(super) fn render_mode_bar(
                 (" keybinds", base),
             ],
         ),
-        ClientShellMode::Copy => ModeHint::Copy(copy_mode?).render(buffer, bar, keybinds, styles),
-        ClientShellMode::Terminal => unreachable!(),
+        ShellMode::Copy => ModeHint::Copy(copy_mode?).render(buffer, bar, keybinds, styles),
+        ShellMode::Terminal => unreachable!(),
     }
     Some(bar)
 }
 
 pub(super) fn render_shell(
     buffer: &mut Buffer,
-    layout: ClientShellLayout,
-    snapshot: &ClientShellSnapshot,
-    config: &ClientShellConfig,
+    layout: ShellLayout,
+    snapshot: &Snapshot,
+    config: &ShellConfig,
     tab_bar: &mut TabBarState,
     tab_drag_insert_index: Option<usize>,
 ) -> ShellHitMap {

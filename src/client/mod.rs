@@ -19,8 +19,8 @@ mod shell_runtime;
 mod state;
 mod timer;
 
-use events::{ClientLoopEvent, CoreCommand, CoreEvent};
-use loop_config::ClientLoopConfig;
+use events::{CoreCommand, CoreEvent, LoopEvent};
+use loop_config::LoopConfig;
 use shell_runtime::*;
 use state::ClientState;
 
@@ -66,7 +66,7 @@ pub fn run_core_client() -> io::Result<()> {
 
     let loaded_config = crate::config::Config::load();
     host_terminal::clear_host_mouse_reporting(&mut io::stdout())?;
-    let shell_config = shell::ClientShellConfig::from_config(&loaded_config.config)
+    let shell_config = shell::ShellConfig::from_config(&loaded_config.config)
         .with_startup_config_diagnostic(crate::config::config_diagnostic_summary(
             &loaded_config.diagnostics,
         ));
@@ -81,7 +81,7 @@ pub fn run_core_client() -> io::Result<()> {
         eprintln!("ht: failed to set up terminal: {err}");
         err
     })?;
-    let loop_config = ClientLoopConfig {
+    let loop_config = LoopConfig {
         mouse_capture_active: true,
         host_probe: terminal_guard.host_probe,
         initial_host_input: terminal_guard.take_buffered_host_input(),
@@ -164,7 +164,7 @@ async fn run_client_loop(
     initial_cell_height_px: u32,
     initial_pixel_geometry_exact: bool,
     mut termination: crate::platform::TerminationSignals,
-    mut config: ClientLoopConfig,
+    mut config: LoopConfig,
     _terminal_guard: &TerminalGuard,
     stdin_reader: &mut Option<input::StdinReader>,
 ) -> Result<(), ClientError> {
@@ -182,7 +182,7 @@ async fn run_client_loop(
         host_sgr_pixel_mouse: config.host_probe.sgr_pixel_mouse,
         repaint_pending: false,
         detached_process_children: Vec::new(),
-        shell: shell::ClientShellState::new(config.shell_config),
+        shell: shell::ShellState::new(config.shell_config),
     };
     {
         let shell = &mut state.shell;
@@ -196,7 +196,7 @@ async fn run_client_loop(
     let host_sgr_pixels_active = Arc::new(AtomicBool::new(false));
 
     // Shared queue for stdin, resize, and Core adapter events.
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel::<ClientLoopEvent>(256);
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel::<LoopEvent>(256);
     let stdin_tx = event_tx.clone();
 
     let mut endpoint_commands = endpoint_commands::EndpointCommands::default();
@@ -254,7 +254,7 @@ async fn run_client_loop(
     connection.send(CoreCommand::Focus { focused: true });
 
     // Main event loop.
-    let mut client_timer = timer::ClientLoopTimer::new();
+    let mut client_timer = timer::LoopTimer::new();
     loop {
         {
             let cleanup = state.shell.take_pending_graphics_cleanup();
@@ -273,14 +273,14 @@ async fn run_client_loop(
             tokio::select! {
                 biased;
                 _ = termination.recv() => break,
-                _ = tokio::time::sleep_until(timer_deadline.into()) => ClientLoopEvent::Timer,
-                ev = event_rx.recv() => ev.unwrap_or(ClientLoopEvent::Timer),
+                _ = tokio::time::sleep_until(timer_deadline.into()) => LoopEvent::Timer,
+                ev = event_rx.recv() => ev.unwrap_or(LoopEvent::Timer),
             }
         };
         let now = std::time::Instant::now();
 
         match event {
-            ClientLoopEvent::StdinInput(data) => {
+            LoopEvent::StdinInput(data) => {
                 let events = crate::raw_input::parse_framed_input(&data);
                 if will_query_host_cell_size {
                     if let Some((width_px, height_px)) = reported_cell_size_from_events(&events) {
@@ -294,7 +294,7 @@ async fn run_client_loop(
                     );
                     refresh_host_keyboard_protocol(_terminal_guard, false);
                 }
-                let outcome = state.shell.handle_raw_events(events);
+                let outcome = state.shell.handle_input(events);
                 if finish_client_shell_input(
                     &mut state,
                     outcome,
@@ -304,7 +304,7 @@ async fn run_client_loop(
                     return Ok(());
                 }
             }
-            ClientLoopEvent::PixelMouse(report, geometry) => {
+            LoopEvent::PixelMouse(report, geometry) => {
                 let outcome = state.shell.handle_pixel_mouse(report, geometry);
                 if finish_client_shell_input(
                     &mut state,
@@ -315,11 +315,11 @@ async fn run_client_loop(
                     return Ok(());
                 }
             }
-            ClientLoopEvent::TerminalUnavailable(err) => {
+            LoopEvent::TerminalUnavailable(err) => {
                 info!(err = %err, "client terminal unavailable; detaching");
                 return Ok(());
             }
-            ClientLoopEvent::Resize(
+            LoopEvent::Resize(
                 new_cols,
                 new_rows,
                 cell_width_px,
@@ -350,7 +350,7 @@ async fn run_client_loop(
                 {
                     let shell = &mut state.shell;
                     shell.set_graphics_cell_size(cell_width_px, cell_height_px);
-                    shell.invalidate_pane_surface();
+                    shell.invalidate_surface();
                 }
                 let msg = client_shell_resize_message(
                     &state.shell,
@@ -361,7 +361,7 @@ async fn run_client_loop(
                 );
                 connection.send(msg);
             }
-            ClientLoopEvent::Core(event) => {
+            LoopEvent::Core(event) => {
                 if !connection.is_connected() {
                     continue;
                 }
@@ -372,10 +372,10 @@ async fn run_client_loop(
                         }
                         install_client_shell_snapshot(&mut state, snapshot);
                     }
-                    CoreEvent::PaneSurface(surface) => {
+                    CoreEvent::Surface(surface) => {
                         let composed = {
                             let shell = &mut state.shell;
-                            shell.set_pane_surface(surface);
+                            shell.set_surface(surface);
                             shell.compose(state.reported_size.0, state.reported_size.1)
                         };
                         if let Some(frame) = composed {
@@ -407,7 +407,7 @@ async fn run_client_loop(
                             &completed.request_id,
                             completed.result,
                         );
-                        let dispatch_repaint = dispatch_client_shell_actions(
+                        let dispatch_repaint = dispatch_actions(
                             actions,
                             &mut endpoint_commands,
                             &mut connection,
@@ -461,13 +461,13 @@ async fn run_client_loop(
                     }
                 }
             }
-            ClientLoopEvent::CoreStopped(result) => {
+            LoopEvent::CoreStopped(result) => {
                 return result.map_err(|error| {
                     warn!(%error, "Core endpoint transport failed");
                     ClientError::ConnectionLost(error)
                 });
             }
-            ClientLoopEvent::Timer => {
+            LoopEvent::Timer => {
                 client_timer.fired();
                 crate::render_prof::flush_if_due();
                 state

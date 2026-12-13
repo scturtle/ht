@@ -2,29 +2,29 @@ use super::super::keybindings::KeybindAction;
 use super::*;
 use crate::input::TerminalKey;
 
-fn shell(field: usize) -> ClientShellState {
+fn shell(field: usize) -> ShellState {
     let mut state = state_with_snapshot(snapshot());
     let mut frame = surface();
-    frame.panes[0].scroll = Some(crate::protocol::PaneSurfaceScrollMetrics {
+    frame.panes[0].scroll = Some(crate::protocol::SurfaceScrollMetrics {
         offset_from_bottom: 0,
         max_offset_from_bottom: 0,
         viewport_rows: 2,
     });
-    state.set_pane_surface(frame);
+    state.set_surface(frame);
     state.compose(106, 30).expect("initial shell");
     match field {
         0 => state.open_rename_workspace_overlay(),
         1 => state.open_rename_tab_overlay(),
         2 => state.open_rename_pane_overlay(),
         3 => {
-            state.overlay = Some(ClientShellOverlay::Help(ClientHelpOverlay {
+            state.overlay = Some(Overlay::Help(HelpOverlay {
                 query: TextEditor::default(),
                 search_focused: true,
                 scroll: 0,
             }))
         }
         4 => {
-            state.record_binding(KeybindAction::CopyMode, &mut ClientShellInput::default());
+            state.record_binding(KeybindAction::CopyMode, &mut InputOutcome::default());
             state.handle_input_bytes(b"/");
         }
         _ => unreachable!(),
@@ -32,10 +32,10 @@ fn shell(field: usize) -> ClientShellState {
     state
 }
 
-fn editor(state: &mut ClientShellState) -> &mut TextEditor {
+fn editor(state: &mut ShellState) -> &mut TextEditor {
     match state.overlay.as_mut() {
-        Some(ClientShellOverlay::Rename(v)) => &mut v.input,
-        Some(ClientShellOverlay::Help(v)) => &mut v.query,
+        Some(Overlay::Rename(v)) => &mut v.input,
+        Some(Overlay::Help(v)) => &mut v.query,
         _ => {
             &mut state
                 .copy_mode
@@ -49,8 +49,8 @@ fn editor(state: &mut ClientShellState) -> &mut TextEditor {
     }
 }
 
-fn press(state: &mut ClientShellState, code: KeyCode, modifiers: KeyModifiers) -> ClientShellInput {
-    state.handle_raw_events(vec![RawInputEvent::Key(TerminalKey::new(code, modifiers))])
+fn press(state: &mut ShellState, code: KeyCode, modifiers: KeyModifiers) -> InputOutcome {
+    state.handle_input(vec![InputEvent::Key(TerminalKey::new(code, modifiers))])
 }
 
 #[test]
@@ -73,12 +73,12 @@ fn text_delivery_paths_insert_at_the_cursor() {
         *editor(&mut state) = TextEditor::from("ab");
         press(&mut state, KeyCode::Left, KeyModifiers::NONE);
         let result = match delivery {
-            0 => state.handle_raw_events(vec![RawInputEvent::Key(
+            0 => state.handle_input(vec![InputEvent::Key(
                 TerminalKey::new(KeyCode::Char('x'), KeyModifiers::NONE)
                     .with_generated_text(Some("X".into())),
             )]),
-            1 => state.handle_raw_events(vec![RawInputEvent::Text("X".into())]),
-            _ => state.handle_raw_events(vec![RawInputEvent::Paste("X".into())]),
+            1 => state.handle_input(vec![InputEvent::Text("X".into())]),
+            _ => state.handle_input(vec![InputEvent::Paste("X".into())]),
         };
         assert!(result.repaint, "delivery {delivery}");
         assert!(result.requests.is_empty() && result.actions.is_empty());
@@ -106,22 +106,22 @@ fn rename_clear_exceptions_remain_local() {
 fn cursor_movement_preserves_help_filter_scroll() {
     let mut state = shell(3);
     *editor(&mut state) = TextEditor::from("ab");
-    let Some(ClientShellOverlay::Help(help)) = state.overlay.as_mut() else {
+    let Some(Overlay::Help(help)) = state.overlay.as_mut() else {
         panic!("help");
     };
     help.scroll = 3;
     press(&mut state, KeyCode::Home, KeyModifiers::NONE);
     press(&mut state, KeyCode::Char('u'), KeyModifiers::CONTROL);
-    assert!(matches!(state.overlay, Some(ClientShellOverlay::Help(ref help)) if help.scroll == 3));
+    assert!(matches!(state.overlay, Some(Overlay::Help(ref help)) if help.scroll == 3));
     press(&mut state, KeyCode::Char('k'), KeyModifiers::CONTROL);
-    assert!(matches!(state.overlay, Some(ClientShellOverlay::Help(ref help)) if help.scroll == 0));
+    assert!(matches!(state.overlay, Some(Overlay::Help(ref help)) if help.scroll == 0));
 }
 
 #[test]
 fn focused_help_filter_keeps_ctrl_n_p_navigation_and_literal_commands() {
     let mut state = shell(3);
-    let scroll = |state: &ClientShellState| match state.overlay.as_ref() {
-        Some(ClientShellOverlay::Help(help)) => help.scroll,
+    let scroll = |state: &ShellState| match state.overlay.as_ref() {
+        Some(Overlay::Help(help)) => help.scroll,
         _ => panic!("help"),
     };
     state.compose(106, 30).expect("help filter frame");
@@ -153,7 +153,7 @@ fn all_naming_targets_preserve_submission_and_empty_semantics() {
                 assert!(result.actions.is_empty());
                 continue;
             }
-            let [ClientShellAction::Endpoint { request, .. }] = &result.actions[..] else {
+            let [ShellAction::Endpoint { request, .. }] = &result.actions[..] else {
                 panic!("naming target {field}");
             };
             let expected = if empty { "" } else { "X  ab" };
@@ -172,24 +172,24 @@ fn copy_search_owns_prefix_but_parked_prompt_does_not_steal_input() {
     let mut state = shell(4);
     *editor(&mut state) = TextEditor::from("ab");
     press(&mut state, KeyCode::Char('a'), KeyModifiers::CONTROL);
-    assert_eq!(state.mode, ClientShellMode::Copy);
-    state.handle_raw_events(vec![RawInputEvent::Text("X".into())]);
+    assert_eq!(state.mode, ShellMode::Copy);
+    state.handle_input(vec![InputEvent::Text("X".into())]);
     assert_eq!(editor(&mut state).as_str(), "Xab");
     state.open_rename_pane_overlay();
-    state.handle_raw_events(vec![RawInputEvent::Paste("name".into())]);
+    state.handle_input(vec![InputEvent::Paste("name".into())]);
     assert_eq!(editor(&mut state).as_str(), "name");
     state.overlay = None;
     assert_eq!(editor(&mut state).as_str(), "Xab");
-    state.mode = ClientShellMode::Terminal;
-    let input = state.handle_raw_events(vec![RawInputEvent::Text("terminal".into())]);
+    state.mode = ShellMode::Terminal;
+    let input = state.handle_input(vec![InputEvent::Text("terminal".into())]);
     assert!(
-        matches!(&input.requests[..], [CoreCommand::PaneInput { events, .. }] if matches!(&events[..], [ClientPaneInputEvent::TextCommit(text)] if text == "terminal"))
+        matches!(&input.requests[..], [CoreCommand::PaneInput { events, .. }] if matches!(&events[..], [PaneInput::TextCommit(text)] if text == "terminal"))
     );
     assert_eq!(editor(&mut state).as_str(), "Xab");
-    state.mode = ClientShellMode::Copy;
+    state.mode = ShellMode::Copy;
     press(&mut state, KeyCode::Esc, KeyModifiers::NONE);
     press(&mut state, KeyCode::Char('a'), KeyModifiers::CONTROL);
-    assert_eq!(state.mode, ClientShellMode::Prefix);
+    assert_eq!(state.mode, ShellMode::Prefix);
 }
 
 #[test]

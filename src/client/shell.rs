@@ -31,7 +31,7 @@ mod state;
 mod text_editor;
 mod word_selection;
 use text_editor::TextEditor;
-use word_selection::ClientWordSelection;
+use word_selection::WordSelection;
 
 pub(crate) use state::*;
 
@@ -46,14 +46,13 @@ use unicode_width::UnicodeWidthStr;
 use super::events::{CoreActionError, CoreCommand};
 use crate::config::{Config, LiveKeybindConfig, TabBarPositionConfig};
 use crate::protocol::{
-    ClientMousePosition, ClientPaneInputEvent, ClientShellSnapshot, ClientShellTab,
-    ClientSurfaceSize, FrameData, PaneSurfaceFrame,
+    FrameData, MousePosition, PaneInput, Snapshot, SnapshotTab, Surface, SurfaceSize,
 };
 #[cfg(test)]
-use crate::raw_input::RawInputEvent;
+use crate::raw_input::InputEvent;
 use crate::ui::{panel_contrast_fg, Palette};
 
-fn push_pane_event(pane_id: String, event: ClientPaneInputEvent, outcome: &mut ClientShellInput) {
+fn push_pane_event(pane_id: String, event: PaneInput, outcome: &mut InputOutcome) {
     if let Some(CoreCommand::PaneInput {
         pane_id: pending_pane,
         events,
@@ -137,7 +136,7 @@ fn status_color(status: crate::actions::AgentStatus, palette: &Palette) -> ratat
     }
 }
 
-fn blit_pane_surface(target: &mut FrameData, source: &FrameData, area: Rect) {
+fn blit_surface(target: &mut FrameData, source: &FrameData, area: Rect) {
     let copy_width = source.width.min(area.width);
     let copy_height = source.height.min(area.height);
     let hyperlink_base = target.hyperlinks.len() as u32;

@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::actions::AgentStatus;
-use crate::protocol::{ClientShellAgent, ClientShellSnapshot, PaneSurfaceFrame};
+use crate::protocol::{Snapshot, SnapshotAgent, Surface};
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct EndpointAgentPresentation {
@@ -12,7 +12,7 @@ pub(super) struct EndpointAgentPresentation {
 }
 
 impl EndpointAgentPresentation {
-    pub(super) fn project_snapshot(&mut self, snapshot: &mut ClientShellSnapshot) {
+    pub(super) fn project_snapshot(&mut self, snapshot: &mut Snapshot) {
         if self.boot_id.as_deref() != Some(snapshot.boot_id.as_str()) {
             self.boot_id = Some(snapshot.boot_id.clone());
             self.acknowledged.clear();
@@ -68,8 +68,8 @@ impl EndpointAgentPresentation {
 
     pub(super) fn acknowledge_surface(
         &mut self,
-        snapshot: &mut ClientShellSnapshot,
-        surface: &PaneSurfaceFrame,
+        snapshot: &mut Snapshot,
+        surface: &Surface,
         outer_focused: Option<bool>,
     ) -> bool {
         if outer_focused == Some(false)
@@ -104,7 +104,7 @@ impl EndpointAgentPresentation {
         changed
     }
 
-    pub(super) fn seen(&self, agent: &ClientShellAgent) -> bool {
+    pub(super) fn seen(&self, agent: &SnapshotAgent) -> bool {
         self.completed.get(&agent.pane_id).is_none_or(|completion| {
             self.acknowledged
                 .get(&agent.pane_id)
@@ -112,7 +112,7 @@ impl EndpointAgentPresentation {
         })
     }
 
-    fn projected_status(&self, agent: &ClientShellAgent) -> AgentStatus {
+    fn projected_status(&self, agent: &SnapshotAgent) -> AgentStatus {
         match agent.agent_status {
             AgentStatus::Idle | AgentStatus::Done => {
                 if self.seen(agent) {
@@ -126,7 +126,7 @@ impl EndpointAgentPresentation {
     }
 }
 
-fn project_aggregate_status(snapshot: &mut ClientShellSnapshot) {
+fn project_aggregate_status(snapshot: &mut Snapshot) {
     for workspace in &mut snapshot.workspaces {
         if let Some(status) = snapshot
             .agents
@@ -143,10 +143,10 @@ fn project_aggregate_status(snapshot: &mut ClientShellSnapshot) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::{FrameData, PaneSurfacePane, SurfaceRect};
+    use crate::protocol::{FrameData, SurfacePane, SurfaceRect};
 
-    fn agent(status: AgentStatus, sequence: u64) -> ClientShellAgent {
-        ClientShellAgent {
+    fn agent(status: AgentStatus, sequence: u64) -> SnapshotAgent {
+        SnapshotAgent {
             pane_id: "agent-pane".into(),
             workspace_id: "workspace".into(),
             display_agent: None,
@@ -157,7 +157,7 @@ mod tests {
         }
     }
 
-    fn snapshot(status: AgentStatus, sequence: u64, revision: u64) -> ClientShellSnapshot {
+    fn snapshot(status: AgentStatus, sequence: u64, revision: u64) -> Snapshot {
         let mut snapshot = crate::client::shell::tests::snapshot();
         snapshot.boot_id = "endpoint-boot".into();
         snapshot.revision = revision;
@@ -165,14 +165,14 @@ mod tests {
         snapshot
     }
 
-    fn surface(revision: u64) -> PaneSurfaceFrame {
+    fn surface(revision: u64) -> Surface {
         let rect = SurfaceRect {
             x: 0,
             y: 0,
             width: 1,
             height: 1,
         };
-        PaneSurfaceFrame {
+        Surface {
             boot_id: "endpoint-boot".into(),
             projection_revision: revision,
             surface_revision: 1,
@@ -184,7 +184,7 @@ mod tests {
                 hyperlinks: Vec::new(),
                 graphics: Vec::new(),
             },
-            panes: vec![PaneSurfacePane {
+            panes: vec![SurfacePane {
                 pane_id: "agent-pane".into(),
                 content_revision: 1,
                 rect,

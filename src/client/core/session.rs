@@ -71,7 +71,7 @@ pub(in crate::client) struct Session {
     channels: HashMap<u32, PaneId>,
     pub(super) document_version: u64,
     exit_when_empty: bool,
-    pub size: ClientSurfaceSize,
+    pub size: SurfaceSize,
     pub cells: (u32, u32),
     renderer: Renderer,
     pub dirty: bool,
@@ -114,7 +114,7 @@ pub(super) fn replay_lines(text: &str) -> Vec<u8> {
 impl Session {
     pub fn connect(
         options: super::Options,
-        size: ClientSurfaceSize,
+        size: SurfaceSize,
         cells: (u32, u32),
         config: &crate::config::Config,
     ) -> io::Result<Self> {
@@ -407,7 +407,7 @@ impl Session {
         )
     }
 
-    pub fn resize(&mut self, size: ClientSurfaceSize, width: u32, height: u32) -> io::Result<()> {
+    pub fn resize(&mut self, size: SurfaceSize, width: u32, height: u32) -> io::Result<()> {
         self.size = size;
         self.cells = (width, height);
         self.renderer.set_cell_size(self.cells);
@@ -470,9 +470,9 @@ impl Session {
         Ok(())
     }
 
-    pub fn theme(&mut self, update: ClientHostThemeUpdate) -> io::Result<()> {
+    pub fn theme(&mut self, update: HostThemeUpdate) -> io::Result<()> {
         match update {
-            ClientHostThemeUpdate::DefaultColor { kind, color } => {
+            HostThemeUpdate::DefaultColor { kind, color } => {
                 let (key, target) = match kind {
                     ClientHostDefaultColorKind::Foreground => ("fg", &mut self.theme.foreground),
                     ClientHostDefaultColorKind::Background => ("bg", &mut self.theme.background),
@@ -481,7 +481,7 @@ impl Session {
                 self.display[key] =
                     json!(format!("#{:02x}{:02x}{:02x}", color.r, color.g, color.b));
             }
-            ClientHostThemeUpdate::PaletteColors(colors) => {
+            HostThemeUpdate::PaletteColors(colors) => {
                 for (index, color) in colors {
                     self.theme = self.theme.with_palette_color(index, color);
                 }
@@ -545,7 +545,7 @@ impl Session {
         }
         if self.dirty {
             let surface = self.renderer.compose(&self.model, &self.views, self.size)?;
-            out.push(CoreEvent::PaneSurface(surface));
+            out.push(CoreEvent::Surface(surface));
             let view = self
                 .model
                 .focused()
@@ -560,7 +560,7 @@ impl Session {
             self.dirty = self.renderer.graphics_pending();
         } else if snapshot_changed {
             if let Some(surface) = self.renderer.retain_projection(&self.model) {
-                out.push(CoreEvent::PaneSurface(surface));
+                out.push(CoreEvent::Surface(surface));
             }
         }
         Ok(out)

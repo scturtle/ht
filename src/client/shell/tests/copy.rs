@@ -3,8 +3,8 @@ use crate::client::shell::local_scroll::LocalScrollTarget;
 
 #[test]
 fn pasted_help_and_copy_queries_normalize_single_line_text() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
-    state.overlay = Some(ClientShellOverlay::Help(ClientHelpOverlay {
+    let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
+    state.overlay = Some(Overlay::Help(HelpOverlay {
         query: TextEditor::default(),
         search_focused: true,
         scroll: 0,
@@ -13,13 +13,13 @@ fn pasted_help_and_copy_queries_normalize_single_line_text() {
     assert!(state.insert_overlay_text("work\nspace"));
     assert!(matches!(
         state.overlay,
-        Some(ClientShellOverlay::Help(ClientHelpOverlay { ref query, .. }))
+        Some(Overlay::Help(HelpOverlay { ref query, .. }))
             if query.as_str() == "work space"
     ));
 
     state.overlay = None;
-    state.mode = ClientShellMode::Copy;
-    state.copy_mode = Some(ClientCopyModeState {
+    state.mode = ShellMode::Copy;
+    state.copy_mode = Some(CopyModeState {
         pane_id: "pane_1".into(),
         content_revision: 0,
         geometry: (80, 24),
@@ -28,7 +28,7 @@ fn pasted_help_and_copy_queries_normalize_single_line_text() {
         offset_from_bottom: 0,
         max_offset_from_bottom: 0,
         selection: None,
-        search_prompt: Some(ClientCopySearchPrompt {
+        search_prompt: Some(CopySearchPrompt {
             direction: crate::actions::PaneCopySearchDirection::Forward,
             query: TextEditor::default(),
         }),
@@ -58,11 +58,11 @@ fn client_selection_uses_host_background_and_repaints_when_it_changes() {
     use crate::terminal::{DefaultColorKind, RgbColor};
     use ratatui::style::Color;
 
-    let mut config = ClientShellConfig::from_config(&Config::default());
+    let mut config = ShellConfig::from_config(&Config::default());
     config.palette = Palette::terminal();
-    let mut state = ClientShellState::new(config);
+    let mut state = ShellState::new(config);
     state.set_snapshot(Box::new(snapshot()));
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     state.compose(106, 20).expect("composed frame");
     let pane = state.hits.panes[0].clone();
     for (kind, column) in [
@@ -72,7 +72,7 @@ fn client_selection_uses_host_background_and_repaints_when_it_changes() {
             pane.inner_rect.x + 2,
         ),
     ] {
-        state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+        state.handle_input(vec![InputEvent::Mouse(crossterm::event::MouseEvent {
             kind,
             column,
             row: pane.inner_rect.y,
@@ -90,7 +90,7 @@ fn client_selection_uses_host_background_and_repaints_when_it_changes() {
         ((26, 27, 38), (90, 91, 99), (255, 255, 255)),
     ] {
         let (r, g, b) = background;
-        let outcome = state.handle_raw_events(vec![RawInputEvent::HostDefaultColor {
+        let outcome = state.handle_input(vec![InputEvent::HostDefaultColor {
             kind: DefaultColorKind::Background,
             color: RgbColor { r, g, b },
         }]);
@@ -118,11 +118,11 @@ fn client_selection_uses_host_background_and_repaints_when_it_changes() {
 #[test]
 fn client_mouse_selection_highlights_and_copies_through_endpoint_extraction() {
     let mut state = state_with_snapshot(snapshot());
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     state.compose(106, 20).expect("composed frame");
     let pane = state.hits.panes[0].clone();
 
-    let down = state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+    let down = state.handle_input(vec![InputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: pane.inner_rect.x,
         row: pane.inner_rect.y,
@@ -130,7 +130,7 @@ fn client_mouse_selection_highlights_and_copies_through_endpoint_extraction() {
     })]);
     assert!(matches!(
         &down.actions[..],
-        [ClientShellAction::Endpoint { request, .. }]
+        [ShellAction::Endpoint { request, .. }]
             if matches!(
                 &request.action,
                 crate::actions::Action::PaneFocus(target) if target.pane_id == "pane_1"
@@ -142,7 +142,7 @@ fn client_mouse_selection_highlights_and_copies_through_endpoint_extraction() {
         .as_ref()
         .is_some_and(|selection| !selection.is_visible()));
 
-    let drag = state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+    let drag = state.handle_input(vec![InputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Drag(MouseButton::Left),
         column: pane.inner_rect.x + 2,
         row: pane.inner_rect.y,
@@ -162,15 +162,14 @@ fn client_mouse_selection_highlights_and_copies_through_endpoint_extraction() {
         crate::protocol::color_to_u32(ratatui::style::Color::Reset)
     );
 
-    let release =
-        state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
-            kind: MouseEventKind::Up(MouseButton::Left),
-            column: pane.inner_rect.x + 2,
-            row: pane.inner_rect.y,
-            modifiers: KeyModifiers::empty(),
-        })]);
+    let release = state.handle_input(vec![InputEvent::Mouse(crossterm::event::MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column: pane.inner_rect.x + 2,
+        row: pane.inner_rect.y,
+        modifiers: KeyModifiers::empty(),
+    })]);
     assert!(state.selection.range.is_none());
-    let [ClientShellAction::Endpoint { request, .. }] = &release.actions[..] else {
+    let [ShellAction::Endpoint { request, .. }] = &release.actions[..] else {
         panic!("selection release should request endpoint extraction");
     };
     let request_id = request.id.clone();
@@ -194,7 +193,7 @@ fn client_mouse_selection_highlights_and_copies_through_endpoint_extraction() {
     assert!(!repaint);
     assert!(matches!(
         &actions[..],
-        [ClientShellAction::ClipboardWrite(bytes)] if bytes == b"LIV"
+        [ShellAction::ClipboardWrite(bytes)] if bytes == b"LIV"
     ));
     assert!(
         state.visible_notice.is_none(),
@@ -204,7 +203,7 @@ fn client_mouse_selection_highlights_and_copies_through_endpoint_extraction() {
 
 #[test]
 fn clipboard_feedback_is_client_local_and_respects_config() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
     let before = std::time::Instant::now();
     assert!(state.show_copy_notice());
     let notice = state.visible_notice.as_ref().unwrap();
@@ -225,22 +224,22 @@ fn selection_edge_drag_requests_scroll_and_timer_continues_it() {
     let mut state = state_with_snapshot(snapshot());
     // The top tab bar gives the pointer a screen row above the pane.
     state.config.tab_bar_position = TabBarPositionConfig::Top;
-    let mut pane_surface = surface();
-    pane_surface.panes[0].scroll = Some(crate::protocol::PaneSurfaceScrollMetrics {
+    let mut surface = surface();
+    surface.panes[0].scroll = Some(crate::protocol::SurfaceScrollMetrics {
         offset_from_bottom: 0,
         max_offset_from_bottom: 20,
         viewport_rows: 2,
     });
-    state.set_pane_surface(pane_surface);
+    state.set_surface(surface);
     state.compose(106, 20).expect("composed frame");
     let pane = state.hits.panes[0].clone();
-    state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+    state.handle_input(vec![InputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: pane.inner_rect.x,
         row: pane.inner_rect.y + 1,
         modifiers: KeyModifiers::empty(),
     })]);
-    let drag = state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+    let drag = state.handle_input(vec![InputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Drag(MouseButton::Left),
         column: pane.inner_rect.x,
         row: pane.inner_rect.y.saturating_sub(1),
@@ -248,7 +247,7 @@ fn selection_edge_drag_requests_scroll_and_timer_continues_it() {
     })]);
     assert!(matches!(
         &drag.actions[..],
-        [ClientShellAction::Endpoint { request, .. }]
+        [ShellAction::Endpoint { request, .. }]
             if matches!(
                 &request.action,
                 crate::actions::Action::PaneScroll(params)
@@ -256,7 +255,7 @@ fn selection_edge_drag_requests_scroll_and_timer_continues_it() {
             )
     ));
     let drag_request_id = match &drag.actions[0] {
-        ClientShellAction::Endpoint { request, .. } => request.id.clone(),
+        ShellAction::Endpoint { request, .. } => request.id.clone(),
         _ => unreachable!(),
     };
     let now = std::time::Instant::now();
@@ -267,7 +266,7 @@ fn selection_edge_drag_requests_scroll_and_timer_continues_it() {
         state.handle_endpoint_result("boot-1", &drag_request_id, Ok(pane_scroll_result(3)));
     assert!(matches!(
         &next_scroll[..],
-        [ClientShellAction::Endpoint { request, .. }]
+        [ShellAction::Endpoint { request, .. }]
             if matches!(
                 &request.action,
                 crate::actions::Action::PaneScroll(params)
@@ -279,36 +278,36 @@ fn selection_edge_drag_requests_scroll_and_timer_continues_it() {
 #[test]
 fn keyboard_copy_mode_owns_cursor_selection_copy_and_scroll_to_bottom() {
     let mut state = state_with_snapshot(snapshot());
-    let mut pane_surface = surface();
-    pane_surface.panes[0].scroll = Some(crate::protocol::PaneSurfaceScrollMetrics {
+    let mut surface = surface();
+    surface.panes[0].scroll = Some(crate::protocol::SurfaceScrollMetrics {
         offset_from_bottom: 0,
         max_offset_from_bottom: 20,
         viewport_rows: 2,
     });
-    state.set_pane_surface(pane_surface);
+    state.set_surface(surface);
     state.compose(106, 20).expect("composed frame");
 
-    let mut enter = ClientShellInput::default();
+    let mut enter = InputOutcome::default();
     state.record_binding(keybindings::KeybindAction::CopyMode, &mut enter);
-    assert_eq!(state.mode, ClientShellMode::Copy);
+    assert_eq!(state.mode, ShellMode::Copy);
     assert_eq!(
         state.copy_mode.as_ref().map(|mode| mode.cursor.row),
         Some(21)
     );
     assert!(enter.actions.is_empty());
 
-    state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+    state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
         KeyCode::Char('a'),
         KeyModifiers::CONTROL,
     ))]);
-    assert_eq!(state.mode, ClientShellMode::Prefix);
-    state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+    assert_eq!(state.mode, ShellMode::Prefix);
+    state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
         KeyCode::Esc,
         KeyModifiers::empty(),
     ))]);
-    assert_eq!(state.mode, ClientShellMode::Copy);
+    assert_eq!(state.mode, ShellMode::Copy);
 
-    let page = state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+    let page = state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
         KeyCode::PageUp,
         KeyModifiers::empty(),
     ))]);
@@ -318,7 +317,7 @@ fn keyboard_copy_mode_owns_cursor_selection_copy_and_scroll_to_bottom() {
     );
     assert!(matches!(
         &page.actions[..],
-        [ClientShellAction::Endpoint { request, .. }]
+        [ShellAction::Endpoint { request, .. }]
             if matches!(
                 &request.action,
                 crate::actions::Action::PaneScroll(params)
@@ -326,11 +325,11 @@ fn keyboard_copy_mode_owns_cursor_selection_copy_and_scroll_to_bottom() {
             )
     ));
     let page_request_id = match &page.actions[0] {
-        ClientShellAction::Endpoint { request, .. } => request.id.clone(),
+        ShellAction::Endpoint { request, .. } => request.id.clone(),
         _ => unreachable!(),
     };
 
-    let top = state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+    let top = state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
         KeyCode::Char('g'),
         KeyModifiers::empty(),
     ))]);
@@ -341,7 +340,7 @@ fn keyboard_copy_mode_owns_cursor_selection_copy_and_scroll_to_bottom() {
     );
     let (_, top_actions) =
         state.handle_endpoint_result("boot-1", &page_request_id, Ok(pane_scroll_result(1)));
-    let [ClientShellAction::Endpoint { request, .. }] = &top_actions[..] else {
+    let [ShellAction::Endpoint { request, .. }] = &top_actions[..] else {
         panic!("latest queued scroll should follow the completed request");
     };
     assert!(matches!(
@@ -352,7 +351,7 @@ fn keyboard_copy_mode_owns_cursor_selection_copy_and_scroll_to_bottom() {
     let top_request_id = request.id.clone();
     state.handle_endpoint_result("boot-1", &top_request_id, Ok(pane_scroll_result(20)));
 
-    state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+    state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
         KeyCode::Char('v'),
         KeyModifiers::empty(),
     ))]);
@@ -364,23 +363,23 @@ fn keyboard_copy_mode_owns_cursor_selection_copy_and_scroll_to_bottom() {
         .as_ref()
         .is_some_and(crate::selection::Selection::is_visible));
 
-    let copy = state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+    let copy = state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
         KeyCode::Char('y'),
         KeyModifiers::empty(),
     ))]);
-    assert_eq!(state.mode, ClientShellMode::Terminal);
+    assert_eq!(state.mode, ShellMode::Terminal);
     assert!(state.copy_mode.is_none());
     assert!(state.selection.range.is_none());
     assert_eq!(copy.actions.len(), 2);
     assert!(copy.actions.iter().any(|action| matches!(
         action,
-        ClientShellAction::Endpoint { request, .. }
+        ShellAction::Endpoint { request, .. }
             if matches!(&request.action, crate::actions::Action::PaneSelectionRead(params)
                 if params.content_revision.is_none())
     )));
     assert!(copy.actions.iter().any(|action| matches!(
         action,
-        ClientShellAction::Endpoint { request, .. }
+        ShellAction::Endpoint { request, .. }
             if matches!(
                 &request.action,
                 crate::actions::Action::PaneScroll(params)
@@ -389,17 +388,13 @@ fn keyboard_copy_mode_owns_cursor_selection_copy_and_scroll_to_bottom() {
     )));
 }
 
-fn copy_viewport_state(
-    position: TabBarPositionConfig,
-    offset: u64,
-    cursor_y: u16,
-) -> ClientShellState {
+fn copy_viewport_state(position: TabBarPositionConfig, offset: u64, cursor_y: u16) -> ShellState {
     let mut state = state_with_snapshot(snapshot());
     state.config.tab_bar_position = position;
     let mut frame = surface();
     frame.panes[0].rect.height = 10;
     frame.panes[0].inner_rect.height = 10;
-    frame.panes[0].scroll = Some(crate::protocol::PaneSurfaceScrollMetrics {
+    frame.panes[0].scroll = Some(crate::protocol::SurfaceScrollMetrics {
         offset_from_bottom: offset,
         max_offset_from_bottom: 20,
         viewport_rows: 10,
@@ -415,21 +410,21 @@ fn copy_viewport_state(
         Some(cursor),
         &[],
     );
-    state.set_pane_surface(frame);
+    state.set_surface(frame);
     state.compose(106, 11).expect("composed viewport");
     state.handle_input_bytes(b"\x01[");
-    assert_eq!(state.mode, ClientShellMode::Copy);
+    assert_eq!(state.mode, ShellMode::Copy);
     state
 }
 
-fn assert_copy_cursor(state: &ClientShellState, row: u32, col: u16, offset: u64) {
+fn assert_copy_cursor(state: &ShellState, row: u32, col: u16, offset: u64) {
     let copy_mode = state.copy_mode.as_ref().expect("copy mode");
     assert_eq!(copy_mode.cursor, crate::actions::PaneTextPoint { row, col });
     assert_eq!(copy_mode.offset_from_bottom as u64, offset);
 }
 
-fn finish_copy_right(state: &mut ClientShellState, actions: &[ClientShellAction], col: u16) {
-    let [ClientShellAction::Endpoint { request, .. }] = actions else {
+fn finish_copy_right(state: &mut ShellState, actions: &[ShellAction], col: u16) {
+    let [ShellAction::Endpoint { request, .. }] = actions else {
         panic!("expected a copy motion");
     };
     let mode = state.copy_mode.as_ref().expect("copy mode");
@@ -452,10 +447,10 @@ fn finish_copy_right(state: &mut ClientShellState, actions: &[ClientShellAction]
     assert!(actions.is_empty());
 }
 
-fn press_copy_scroll(state: &mut ClientShellState, key: &[u8], offset: u64) {
+fn press_copy_scroll(state: &mut ShellState, key: &[u8], offset: u64) {
     let outcome = state.handle_input_bytes(key);
     assert!(outcome.repaint);
-    let [ClientShellAction::Endpoint { request, .. }] = &outcome.actions[..] else {
+    let [ShellAction::Endpoint { request, .. }] = &outcome.actions[..] else {
         panic!("expected a pane scroll for {key:?}");
     };
     assert!(
@@ -468,7 +463,7 @@ fn press_copy_scroll(state: &mut ClientShellState, key: &[u8], offset: u64) {
 #[test]
 fn host_focus_cleanup_preserves_copy_viewport_while_output_continues() {
     use crate::client::core::{input::encode, view::View};
-    use crate::protocol::{ClientKeyCode, ClientKeyKind, ClientPaneInputEvent};
+    use crate::protocol::{ClientKeyCode, ClientKeyKind, PaneInput};
 
     let mut state = state_with_snapshot(snapshot());
     state.set_host_reports_key_releases(true);
@@ -485,7 +480,7 @@ fn host_focus_cleanup_preserves_copy_viewport_while_output_continues() {
     let mut frame = surface();
     frame.panes[0].rect.height = 10;
     frame.panes[0].inner_rect.height = 10;
-    frame.panes[0].scroll = Some(crate::protocol::PaneSurfaceScrollMetrics {
+    frame.panes[0].scroll = Some(crate::protocol::SurfaceScrollMetrics {
         offset_from_bottom: before.offset_from_bottom as u64,
         max_offset_from_bottom: before.max_offset_from_bottom as u64,
         viewport_rows: 10,
@@ -495,10 +490,10 @@ fn host_focus_cleanup_preserves_copy_viewport_while_output_continues() {
         None,
         &[],
     );
-    state.set_pane_surface(frame.clone());
+    state.set_surface(frame.clone());
     state.compose(106, 11).expect("composed viewport");
     state.handle_input_bytes(b"\x01[");
-    assert_eq!(state.mode, ClientShellMode::Copy);
+    assert_eq!(state.mode, ShellMode::Copy);
     let cursor = state.copy_mode.as_ref().unwrap().cursor;
 
     let blur = state.handle_input_bytes(b"\x1b[O");
@@ -508,7 +503,7 @@ fn host_focus_cleanup_preserves_copy_viewport_while_output_continues() {
             assert_eq!(pane_id, "pane_1");
             assert!(matches!(
                 events.as_slice(),
-                [ClientPaneInputEvent::Key(crate::input::TerminalKey {
+                [PaneInput::Key(crate::input::TerminalKey {
                     code: ClientKeyCode::Enter,
                     kind: ClientKeyKind::Release,
                     ..
@@ -532,14 +527,14 @@ fn host_focus_cleanup_preserves_copy_viewport_while_output_continues() {
     );
     frame.surface_revision += 1;
     frame.panes[0].content_revision = view.revision;
-    frame.panes[0].scroll = Some(crate::protocol::PaneSurfaceScrollMetrics {
+    frame.panes[0].scroll = Some(crate::protocol::SurfaceScrollMetrics {
         offset_from_bottom: after.offset_from_bottom as u64,
         max_offset_from_bottom: after.max_offset_from_bottom as u64,
         viewport_rows: 10,
     });
-    state.set_pane_surface(frame);
+    state.set_surface(frame);
     state.handle_input_bytes(b"\x1b[I");
-    assert_eq!(state.mode, ClientShellMode::Copy);
+    assert_eq!(state.mode, ShellMode::Copy);
     let copy = state.copy_mode.as_ref().unwrap();
     assert_eq!(copy.cursor, cursor);
     assert_eq!(copy.offset_from_bottom, after.offset_from_bottom);
@@ -562,7 +557,7 @@ fn copy_exit_overrides_queued_page_scroll_to_return_to_live_output() {
     ] {
         let mut state = copy_viewport_state(TabBarPositionConfig::Bottom, entry_offset, 4);
         let pages = state.handle_input_bytes(b"\x1b[5~\x1b[5~");
-        let [ClientShellAction::Endpoint { request, .. }] = &pages.actions[..] else {
+        let [ShellAction::Endpoint { request, .. }] = &pages.actions[..] else {
             panic!("only the first page scroll should be in flight");
         };
         let first_offset = entry_offset + 8;
@@ -572,7 +567,7 @@ fn copy_exit_overrides_queued_page_scroll_to_return_to_live_output() {
         ));
 
         let exit = state.handle_input_bytes(key);
-        assert_eq!(state.mode, ClientShellMode::Terminal);
+        assert_eq!(state.mode, ShellMode::Terminal);
         assert!(state.copy_mode.is_none());
         assert!(
             exit.actions.is_empty(),
@@ -587,7 +582,7 @@ fn copy_exit_overrides_queued_page_scroll_to_return_to_live_output() {
         assert!(
             matches!(
                 &actions[..],
-                [ClientShellAction::Endpoint { request, .. }] if matches!(
+                [ShellAction::Endpoint { request, .. }] if matches!(
                     &request.action,
                     crate::actions::Action::PaneScroll(params)
                         if params.pane_id == "pane_1" && params.offset_from_bottom == 0
@@ -722,13 +717,13 @@ fn keyboard_selections_survive_output_and_copy_live_ranges() {
     // Character and linewise selections have distinct anchor/range projections.
     for selection_key in [b"v", b"V"] {
         let mut state = state_with_snapshot(snapshot());
-        let mut pane_surface = surface();
-        pane_surface.panes[0].scroll = Some(crate::protocol::PaneSurfaceScrollMetrics {
+        let mut surface = surface();
+        surface.panes[0].scroll = Some(crate::protocol::SurfaceScrollMetrics {
             offset_from_bottom: 0,
             max_offset_from_bottom: 0,
             viewport_rows: 2,
         });
-        state.set_pane_surface(pane_surface.clone());
+        state.set_surface(surface.clone());
         state.compose(106, 20).expect("composed frame");
         state.handle_input_bytes(b"\x01[");
         state.handle_input_bytes(selection_key);
@@ -740,11 +735,11 @@ fn keyboard_selections_survive_output_and_copy_live_ranges() {
             .expect("selected range")
             .ordered_cells();
 
-        pane_surface.surface_revision += 1;
-        pane_surface.panes[0].content_revision += 2;
-        pane_surface.frame.cells[0].symbol = "X".into();
-        state.set_pane_surface(pane_surface);
-        assert_eq!(state.mode, ClientShellMode::Copy);
+        surface.surface_revision += 1;
+        surface.panes[0].content_revision += 2;
+        surface.frame.cells[0].symbol = "X".into();
+        state.set_surface(surface);
+        assert_eq!(state.mode, ShellMode::Copy);
         assert!(state.copy_mode.as_ref().unwrap().selection.is_some());
         assert_eq!(
             state
@@ -759,13 +754,13 @@ fn keyboard_selections_survive_output_and_copy_live_ranges() {
         let copied = state.handle_input_bytes(b"y");
         assert!(copied.actions.iter().any(|action| matches!(
             action,
-            ClientShellAction::Endpoint { request, .. }
+            ShellAction::Endpoint { request, .. }
                 if matches!(&request.action, crate::actions::Action::PaneSelectionRead(params)
                     if params.content_revision.is_none()
                         && (params.anchor.row, params.anchor.col) == range.0
                         && (params.cursor.row, params.cursor.col) == range.1)
         )));
-        assert_eq!(state.mode, ClientShellMode::Terminal);
+        assert_eq!(state.mode, ShellMode::Terminal);
         assert!(state.selection.range.is_none());
         assert!(state.copy_mode.is_none());
     }
@@ -774,17 +769,17 @@ fn keyboard_selections_survive_output_and_copy_live_ranges() {
 #[test]
 fn empty_keyboard_anchor_keeps_search_fallback_revision_guard() {
     let mut state = state_with_snapshot(snapshot());
-    let mut pane_surface = surface();
-    pane_surface.panes[0].scroll = Some(crate::protocol::PaneSurfaceScrollMetrics {
+    let mut surface = surface();
+    surface.panes[0].scroll = Some(crate::protocol::SurfaceScrollMetrics {
         offset_from_bottom: 0,
         max_offset_from_bottom: 0,
         viewport_rows: 2,
     });
-    state.set_pane_surface(pane_surface);
+    state.set_surface(surface);
     state.compose(106, 20).expect("composed frame");
     state.handle_input_bytes(b"\x01[");
     let search = state.handle_input_bytes(b"/LIVE\r");
-    let [ClientShellAction::Endpoint { request, .. }] = &search.actions[..] else {
+    let [ShellAction::Endpoint { request, .. }] = &search.actions[..] else {
         panic!("search request");
     };
     let found = crate::actions::PaneTextRange {
@@ -801,7 +796,7 @@ fn empty_keyboard_anchor_keeps_search_fallback_revision_guard() {
     let copy = state.handle_input_bytes(b"y");
     assert!(copy.actions.iter().any(|action| matches!(
         action,
-        ClientShellAction::Endpoint { request, .. }
+        ShellAction::Endpoint { request, .. }
             if matches!(&request.action, crate::actions::Action::PaneSelectionRead(params)
                 if params.anchor == found.start
                     && params.cursor == found.end
@@ -813,25 +808,25 @@ fn empty_keyboard_anchor_keeps_search_fallback_revision_guard() {
 fn keyboard_selection_does_not_return_after_resize_or_screen_switch() {
     for screen_switch in [false, true] {
         let mut state = state_with_snapshot(snapshot());
-        let mut pane_surface = surface();
-        pane_surface.panes[0].scroll = Some(crate::protocol::PaneSurfaceScrollMetrics {
+        let mut surface = surface();
+        surface.panes[0].scroll = Some(crate::protocol::SurfaceScrollMetrics {
             offset_from_bottom: 0,
             max_offset_from_bottom: 0,
             viewport_rows: 2,
         });
-        state.set_pane_surface(pane_surface.clone());
+        state.set_surface(surface.clone());
         state.compose(106, 20).expect("composed frame");
         state.handle_input_bytes(b"\x01[");
         state.handle_input_bytes(b"vk");
         assert!(state.selection.range.is_some());
-        pane_surface.surface_revision += 1;
-        pane_surface.panes[0].content_revision += 2;
+        surface.surface_revision += 1;
+        surface.panes[0].content_revision += 2;
         if screen_switch {
-            pane_surface.panes[0].alternate_screen_active = true;
+            surface.panes[0].alternate_screen_active = true;
         } else {
-            pane_surface.panes[0].inner_rect.width -= 1;
+            surface.panes[0].inner_rect.width -= 1;
         }
-        state.set_pane_surface(pane_surface);
+        state.set_surface(surface);
         assert!(state.selection.range.is_none());
         assert!(state.copy_mode.as_ref().unwrap().selection.is_none());
         state.compose(106, 20).expect("changed frame");
@@ -848,23 +843,23 @@ fn keyboard_selection_does_not_return_after_resize_or_screen_switch() {
 #[test]
 fn keyboard_copy_mode_content_motion_is_endpoint_backed_and_stale_safe() {
     let mut state = state_with_snapshot(snapshot());
-    let mut pane_surface = surface();
-    pane_surface.panes[0].scroll = Some(crate::protocol::PaneSurfaceScrollMetrics {
+    let mut surface = surface();
+    surface.panes[0].scroll = Some(crate::protocol::SurfaceScrollMetrics {
         offset_from_bottom: 0,
         max_offset_from_bottom: 0,
         viewport_rows: 2,
     });
-    state.set_pane_surface(pane_surface);
+    state.set_surface(surface);
     state.compose(106, 20).expect("composed frame");
-    let mut enter = ClientShellInput::default();
+    let mut enter = InputOutcome::default();
     state.record_binding(keybindings::KeybindAction::CopyMode, &mut enter);
     let origin = state.copy_mode.as_ref().expect("copy mode").cursor;
 
-    let motion = state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+    let motion = state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
         KeyCode::Char('w'),
         KeyModifiers::empty(),
     ))]);
-    let [ClientShellAction::Endpoint { request, .. }] = &motion.actions[..] else {
+    let [ShellAction::Endpoint { request, .. }] = &motion.actions[..] else {
         panic!("word motion should use endpoint semantics");
     };
     let request_id = request.id.clone();
@@ -897,19 +892,19 @@ fn keyboard_copy_mode_content_motion_is_endpoint_backed_and_stale_safe() {
 #[test]
 fn copy_search_owns_prompt_repeat_highlights_selection_and_restore() {
     let mut state = state_with_snapshot(snapshot());
-    let mut pane_surface = surface();
-    pane_surface.panes[0].scroll = Some(crate::protocol::PaneSurfaceScrollMetrics {
+    let mut surface = surface();
+    surface.panes[0].scroll = Some(crate::protocol::SurfaceScrollMetrics {
         offset_from_bottom: 0,
         max_offset_from_bottom: 20,
         viewport_rows: 2,
     });
-    state.set_pane_surface(pane_surface);
+    state.set_surface(surface);
     state.compose(106, 20).expect("composed frame");
-    let mut enter = ClientShellInput::default();
+    let mut enter = InputOutcome::default();
     state.record_binding(keybindings::KeybindAction::CopyMode, &mut enter);
     let origin = state.copy_mode.as_ref().expect("copy mode").cursor;
 
-    state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+    state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
         KeyCode::Char('?'),
         KeyModifiers::SHIFT,
     ))]);
@@ -918,7 +913,7 @@ fn copy_search_owns_prompt_repeat_highlights_selection_and_restore() {
             prompt.direction == crate::actions::PaneCopySearchDirection::Backward
         })
     }));
-    state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+    state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
         KeyCode::Esc,
         KeyModifiers::empty(),
     ))]);
@@ -927,18 +922,18 @@ fn copy_search_owns_prompt_repeat_highlights_selection_and_restore() {
         .as_ref()
         .is_some_and(|mode| mode.search_prompt.is_none()));
 
-    state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+    state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
         KeyCode::Char('/'),
         KeyModifiers::empty(),
     ))]);
-    state.handle_raw_events(vec![RawInputEvent::Text("junk".into())]);
-    state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+    state.handle_input(vec![InputEvent::Text("junk".into())]);
+    state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
         KeyCode::Char('u'),
         KeyModifiers::CONTROL,
     ))]);
-    state.handle_raw_events(vec![RawInputEvent::Text("nee".into())]);
-    state.handle_raw_events(vec![RawInputEvent::Paste("dleX".into())]);
-    state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+    state.handle_input(vec![InputEvent::Text("nee".into())]);
+    state.handle_input(vec![InputEvent::Paste("dleX".into())]);
+    state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
         KeyCode::Backspace,
         KeyModifiers::empty(),
     ))]);
@@ -951,11 +946,11 @@ fn copy_search_owns_prompt_repeat_highlights_selection_and_restore() {
         Some("needle")
     );
 
-    let search = state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+    let search = state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
         KeyCode::Enter,
         KeyModifiers::empty(),
     ))]);
-    let [ClientShellAction::Endpoint { request, .. }] = &search.actions[..] else {
+    let [ShellAction::Endpoint { request, .. }] = &search.actions[..] else {
         panic!("search should use endpoint terminal semantics");
     };
     let request_id = request.id.clone();
@@ -990,7 +985,7 @@ fn copy_search_owns_prompt_repeat_highlights_selection_and_restore() {
     );
     assert!(actions.iter().any(|action| matches!(
         action,
-        ClientShellAction::Endpoint { request, .. }
+        ShellAction::Endpoint { request, .. }
             if matches!(
                 &request.action,
                 crate::actions::Action::PaneScroll(params)
@@ -1000,7 +995,7 @@ fn copy_search_owns_prompt_repeat_highlights_selection_and_restore() {
     let initial_scroll_id = actions
         .iter()
         .find_map(|action| match action {
-            ClientShellAction::Endpoint { request, .. }
+            ShellAction::Endpoint { request, .. }
                 if matches!(request.action, crate::actions::Action::PaneScroll(_)) =>
             {
                 Some(request.id.clone())
@@ -1009,13 +1004,13 @@ fn copy_search_owns_prompt_repeat_highlights_selection_and_restore() {
         })
         .expect("initial search scroll");
     state.handle_endpoint_result("boot-1", &initial_scroll_id, Ok(pane_scroll_result(15)));
-    let mut scrolled_surface = state.pane_surface.clone().expect("pane surface");
+    let mut scrolled_surface = state.surface.clone().expect("pane surface");
     scrolled_surface.panes[0]
         .scroll
         .as_mut()
         .expect("scroll metrics")
         .offset_from_bottom = 15;
-    state.set_pane_surface(scrolled_surface);
+    state.set_surface(scrolled_surface);
     let frame = state.compose(106, 20).expect("search frame");
     let hit = state.hits.panes[0].clone();
     let viewport_top = 5u16;
@@ -1025,15 +1020,15 @@ fn copy_search_owns_prompt_repeat_highlights_selection_and_restore() {
         .expect("highlighted search cell");
     assert_eq!(highlighted.bg, state.config.palette.accent);
 
-    state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+    state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
         KeyCode::Char('v'),
         KeyModifiers::empty(),
     ))]);
-    let repeat = state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+    let repeat = state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
         KeyCode::Char('n'),
         KeyModifiers::empty(),
     ))]);
-    let [ClientShellAction::Endpoint { request, .. }] = &repeat.actions[..] else {
+    let [ShellAction::Endpoint { request, .. }] = &repeat.actions[..] else {
         panic!("repeat should use endpoint search");
     };
     let repeat_id = request.id.clone();
@@ -1049,7 +1044,7 @@ fn copy_search_owns_prompt_repeat_highlights_selection_and_restore() {
         Ok(copy_search_result(matches.clone(), Some(1))),
     );
     if let Some(scroll_id) = repeat_actions.iter().find_map(|action| match action {
-        ClientShellAction::Endpoint { request, .. }
+        ShellAction::Endpoint { request, .. }
             if matches!(request.action, crate::actions::Action::PaneScroll(_)) =>
         {
             Some(request.id.clone())
@@ -1068,10 +1063,11 @@ fn copy_search_owns_prompt_repeat_highlights_selection_and_restore() {
         .as_ref()
         .is_some_and(crate::selection::Selection::is_visible));
 
-    let reverse = state.handle_raw_events(vec![RawInputEvent::Key(
-        crate::input::TerminalKey::new(KeyCode::Char('N'), KeyModifiers::SHIFT),
-    )]);
-    let [ClientShellAction::Endpoint { request, .. }] = &reverse.actions[..] else {
+    let reverse = state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
+        KeyCode::Char('N'),
+        KeyModifiers::SHIFT,
+    ))]);
+    let [ShellAction::Endpoint { request, .. }] = &reverse.actions[..] else {
         panic!("reverse search should use endpoint search");
     };
     assert!(matches!(
@@ -1086,7 +1082,7 @@ fn copy_search_owns_prompt_repeat_highlights_selection_and_restore() {
         Ok(copy_search_result(matches.clone(), Some(0))),
     );
     if let Some(scroll_id) = reverse_actions.iter().find_map(|action| match action {
-        ClientShellAction::Endpoint { request, .. }
+        ShellAction::Endpoint { request, .. }
             if matches!(request.action, crate::actions::Action::PaneScroll(_)) =>
         {
             Some(request.id.clone())
@@ -1096,23 +1092,23 @@ fn copy_search_owns_prompt_repeat_highlights_selection_and_restore() {
         state.handle_endpoint_result("boot-1", &scroll_id, Ok(pane_scroll_result(15)));
     }
 
-    state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+    state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
         KeyCode::Esc,
         KeyModifiers::empty(),
     ))]);
-    assert_eq!(state.mode, ClientShellMode::Copy);
+    assert_eq!(state.mode, ShellMode::Copy);
     assert!(state
         .copy_mode
         .as_ref()
         .is_some_and(|mode| mode.search_query.is_empty() && mode.selection.is_none()));
-    let exit = state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+    let exit = state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
         KeyCode::Esc,
         KeyModifiers::empty(),
     ))]);
-    assert_eq!(state.mode, ClientShellMode::Terminal);
+    assert_eq!(state.mode, ShellMode::Terminal);
     assert!(exit.actions.iter().any(|action| matches!(
         action,
-        ClientShellAction::Endpoint { request, .. }
+        ShellAction::Endpoint { request, .. }
             if matches!(
                 &request.action,
                 crate::actions::Action::PaneScroll(params)
@@ -1124,7 +1120,7 @@ fn copy_search_owns_prompt_repeat_highlights_selection_and_restore() {
 #[test]
 fn navigator_workspace_headings_use_the_active_themes_primary_text() {
     let mut state = state_with_snapshot(snapshot());
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     state.open_navigator_overlay();
     for palette in [
         Palette::test_palette(),
@@ -1141,7 +1137,7 @@ fn navigator_workspace_headings_use_the_active_themes_primary_text() {
             .hits
             .navigator_rows
             .iter()
-            .find(|(_, target)| matches!(target, ClientNavigatorTarget::Workspace { .. }))
+            .find(|(_, target)| matches!(target, NavigatorTarget::Workspace { .. }))
             .expect("workspace heading");
         let position = cell_symbol_position(&frame, *rect, "client-shell");
         let buffer = frame.to_ratatui_buffer().expect("buffer");
@@ -1190,11 +1186,11 @@ fn navigator_renders_every_terminal_in_workspace_sections() {
     snapshot.workspaces.push(workspace);
     snapshot.tabs.push(tab);
     snapshot.panes.push(pane);
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(snapshot));
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     state.open_navigator_overlay();
-    let visible_rows = |state: &mut ClientShellState, height| {
+    let visible_rows = |state: &mut ShellState, height| {
         let frame = state.compose(106, height).expect("navigator frame");
         state
             .hits
@@ -1239,11 +1235,11 @@ fn navigator_renders_every_terminal_in_workspace_sections() {
         assert!(!row.contains('◆'));
     }
 
-    let Some(ClientShellOverlay::Navigator(navigator)) = state.overlay.as_mut() else {
+    let Some(Overlay::Navigator(navigator)) = state.overlay.as_mut() else {
         panic!("expected navigator");
     };
     navigator.scroll = 2;
-    navigator.selected = Some(ClientNavigatorTarget::Pane {
+    navigator.selected = Some(NavigatorTarget::Pane {
         pane_id: "pane_shell".into(),
     });
     let visible = visible_rows(&mut state, 9);
@@ -1263,7 +1259,7 @@ fn navigator_keeps_split_agents_individually_actionable() {
     second.focused = false;
     second.foreground_cwd = Some("/repo/subproject".into());
     projected.panes.push(second);
-    let first_agent = ClientShellAgent {
+    let first_agent = SnapshotAgent {
         pane_id: "pane_1".into(),
         workspace_id: "ws_1".into(),
         display_agent: Some("pi".into()),
@@ -1278,15 +1274,15 @@ fn navigator_keeps_split_agents_individually_actionable() {
     second_agent.title = Some("reviewer".into());
     second_agent.agent_status = AgentStatus::Blocked;
     projected.agents = vec![first_agent, second_agent];
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(projected));
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     state.open_navigator_overlay();
     let rows = super::super::navigator::navigator_rows(&state.endpoint);
     let pane_ids = rows
         .iter()
         .filter_map(|row| match &row.target {
-            ClientNavigatorTarget::Pane { pane_id } => Some(pane_id.as_str()),
+            NavigatorTarget::Pane { pane_id } => Some(pane_id.as_str()),
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -1300,7 +1296,7 @@ fn navigator_keeps_split_agents_individually_actionable() {
         .hits
         .navigator_rows
         .iter()
-        .filter(|(_, target)| matches!(target, ClientNavigatorTarget::Pane { .. }))
+        .filter(|(_, target)| matches!(target, NavigatorTarget::Pane { .. }))
         .collect::<Vec<_>>();
     assert_eq!(pane_rows.len(), 2);
     for ((rect, _), (name, kind, status, fg, bg)) in pane_rows.iter().zip([
@@ -1333,14 +1329,14 @@ fn navigator_keeps_split_agents_individually_actionable() {
     assert!(!buffer[first].modifier.contains(Modifier::BOLD));
     assert!(!buffer[second].modifier.contains(Modifier::BOLD));
     let rect = pane_rows[1].0;
-    let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+    let outcome = state.handle_input(vec![InputEvent::Mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: rect.right() - 1,
         row: rect.y,
         modifiers: KeyModifiers::empty(),
     })]);
     assert!(
-        matches!(outcome.actions.as_slice(), [ClientShellAction::Endpoint { request, .. }]
+        matches!(outcome.actions.as_slice(), [ShellAction::Endpoint { request, .. }]
         if matches!(&request.action, crate::actions::Action::PaneFocus(target) if target.pane_id == "pane_2"))
     );
 }
@@ -1361,13 +1357,13 @@ fn navigator_omits_tab_numbers_from_unnamed_single_pane_rows() {
         projected.tabs.push(tab);
         projected.panes.push(pane);
     }
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(projected));
     state.open_navigator_overlay();
     let rows = super::super::navigator::navigator_rows(&state.endpoint);
     let labels = rows
         .iter()
-        .filter(|row| matches!(row.target, ClientNavigatorTarget::Pane { .. }))
+        .filter(|row| matches!(row.target, NavigatorTarget::Pane { .. }))
         .map(|row| row.label.as_str())
         .collect::<Vec<_>>();
     assert_eq!(labels, ["terminal", "terminal", "logs"]);
@@ -1378,17 +1374,17 @@ fn navigator_keeps_empty_workspaces_actionable() {
     let mut projected = snapshot();
     projected.tabs.clear();
     projected.panes.clear();
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(projected));
     state.open_navigator_overlay();
-    let Some(ClientShellOverlay::Navigator(navigator)) = state.overlay.as_ref() else {
+    let Some(Overlay::Navigator(navigator)) = state.overlay.as_ref() else {
         panic!("navigator");
     };
     let rows = super::super::navigator::navigator_rows(&state.endpoint);
     assert_eq!(rows.len(), 1);
     assert_eq!(
         super::super::navigator::selected_navigator_target(&rows, navigator),
-        Some(ClientNavigatorTarget::Workspace {
+        Some(NavigatorTarget::Workspace {
             workspace_id: "ws_1".into()
         })
     );
@@ -1404,13 +1400,13 @@ fn navigator_vertical_movement_counts_only_panes() {
     projected.workspaces.push(empty);
     let mut state = state_with_snapshot(projected);
     state.open_navigator_overlay();
-    let assert_pane = |state: &ClientShellState, id: &str| {
-        let Some(ClientShellOverlay::Navigator(nav)) = &state.overlay else {
+    let assert_pane = |state: &ShellState, id: &str| {
+        let Some(Overlay::Navigator(nav)) = &state.overlay else {
             panic!("navigator");
         };
         assert_eq!(
             nav.selected,
-            Some(ClientNavigatorTarget::Pane { pane_id: id.into() })
+            Some(NavigatorTarget::Pane { pane_id: id.into() })
         );
     };
     for (delta, id) in [
@@ -1427,7 +1423,7 @@ fn navigator_vertical_movement_counts_only_panes() {
     }
     state.scroll_navigator_to(3, 4);
     assert_pane(&state, "pane_1_0_0");
-    state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+    state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
         KeyCode::End,
         KeyModifiers::empty(),
     ))]);
@@ -1470,23 +1466,23 @@ fn navigator_horizontal_arrows_and_shift_jk_jump_workspace_sections() {
     }
     projected.workspaces.push(last);
     projected.tabs.push(tab);
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(projected));
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     state.open_navigator_overlay();
-    let press = |state: &mut ClientShellState, code, modifiers| {
-        let outcome = state.handle_raw_events(vec![RawInputEvent::Key(
-            crate::input::TerminalKey::new(code, modifiers),
-        )]);
+    let press = |state: &mut ShellState, code, modifiers| {
+        let outcome = state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
+            code, modifiers,
+        ))]);
         assert!(outcome.actions.is_empty() && outcome.requests.is_empty());
     };
-    let selected = |state: &ClientShellState| {
-        let Some(ClientShellOverlay::Navigator(navigator)) = &state.overlay else {
+    let selected = |state: &ShellState| {
+        let Some(Overlay::Navigator(navigator)) = &state.overlay else {
             panic!("navigator");
         };
         navigator.selected.clone()
     };
-    let target = |id: &str| Some(ClientNavigatorTarget::Pane { pane_id: id.into() });
+    let target = |id: &str| Some(NavigatorTarget::Pane { pane_id: id.into() });
     let plain = KeyModifiers::empty();
     for (code, modifiers, expected) in [
         (KeyCode::Left, plain, "pane_1"),
@@ -1509,7 +1505,7 @@ fn navigator_horizontal_arrows_and_shift_jk_jump_workspace_sections() {
 #[test]
 fn navigator_scrollbar_click_and_drag_scroll_without_opening_a_destination() {
     let mut state = state_with_snapshot(snapshot());
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     state.open_navigator_overlay();
     state.compose(106, 24).expect("small navigator");
     assert!(state.hits.navigator_scrollbar.is_empty());
@@ -1541,18 +1537,15 @@ fn navigator_scrollbar_click_and_drag_scroll_without_opening_a_destination() {
         buffer[(track.x, track.bottom() - 1)].fg,
         state.config.palette.overlay0
     );
-    let mouse = |state: &mut ClientShellState, kind, row| {
-        let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+    let mouse = |state: &mut ShellState, kind, row| {
+        let outcome = state.handle_input(vec![InputEvent::Mouse(MouseEvent {
             kind,
             column: track.x,
             row,
             modifiers: KeyModifiers::empty(),
         })]);
         assert!(outcome.actions.is_empty());
-        assert!(matches!(
-            state.overlay,
-            Some(ClientShellOverlay::Navigator(_))
-        ));
+        assert!(matches!(state.overlay, Some(Overlay::Navigator(_))));
     };
     mouse(
         &mut state,
@@ -1568,7 +1561,7 @@ fn navigator_scrollbar_click_and_drag_scroll_without_opening_a_destination() {
             .offset_from_bottom,
         0
     );
-    assert!(state.hits.navigator_rows.iter().any(|(_, target)| matches!(target, ClientNavigatorTarget::Pane { pane_id, .. } if pane_id == "pane_60")));
+    assert!(state.hits.navigator_rows.iter().any(|(_, target)| matches!(target, NavigatorTarget::Pane { pane_id, .. } if pane_id == "pane_60")));
     mouse(&mut state, MouseEventKind::Down(MouseButton::Left), track.y);
     state.compose(106, 24).expect("jump back to top");
     assert_eq!(
@@ -1587,7 +1580,7 @@ fn navigator_scrollbar_click_and_drag_scroll_without_opening_a_destination() {
         thumb.top + grab,
     );
     assert!(
-        matches!(state.chrome_drag, Some(ClientChromeDrag::LocalScrollbar {
+        matches!(state.chrome_drag, Some(ChromeDrag::LocalScrollbar {
             target: LocalScrollTarget::Navigator,
             grab_row_offset,
         }) if grab_row_offset == grab)
@@ -1626,7 +1619,7 @@ fn navigator_scrollbar_click_and_drag_scroll_without_opening_a_destination() {
         track.bottom() + 5,
     );
     assert!(state.chrome_drag.is_none());
-    state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+    state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
         KeyCode::Up,
         KeyModifiers::empty(),
     ))]);
@@ -1645,7 +1638,7 @@ fn navigator_scrollbar_click_and_drag_scroll_without_opening_a_destination() {
     let mut replacement_surface = surface();
     replacement_surface.projection_revision = 2;
     state.set_snapshot(Box::new(replacement));
-    state.set_pane_surface(replacement_surface);
+    state.set_surface(replacement_surface);
     state.compose(106, 24).expect("shorter navigator");
     assert!(state.hits.navigator_scrollbar.is_empty());
     assert_eq!(state.hits.navigator_rows.len(), 2);
@@ -1657,9 +1650,9 @@ fn navigator_scrollbar_click_and_drag_scroll_without_opening_a_destination() {
 fn navigator_narrow_layout_and_long_labels_stay_inside_the_popup() {
     let mut projected = snapshot();
     projected.panes[0].label = Some("界".repeat(100));
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(projected));
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     state.open_navigator_overlay();
     for (width, height) in [(24, 9), (24, 12), (50, 24), (106, 30)] {
         let frame = state.compose(width, height).expect("navigator frame");
@@ -1673,7 +1666,7 @@ fn navigator_narrow_layout_and_long_labels_stay_inside_the_popup() {
     }
 }
 
-fn navigator_scale_snapshot(workspaces: usize, tabs: usize, panes: usize) -> ClientShellSnapshot {
+fn navigator_scale_snapshot(workspaces: usize, tabs: usize, panes: usize) -> Snapshot {
     let mut result = snapshot();
     let workspace_template = result.workspaces[0].clone();
     let tab_template = result.tabs[0].clone();
@@ -1723,11 +1716,11 @@ fn navigator_render_scale_profile() {
         (64, 2, 4),
         (128, 4, 1),
     ] {
-        let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+        let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
         state.set_snapshot(Box::new(navigator_scale_snapshot(workspaces, tabs, panes)));
-        let mut pane_surface = surface();
-        pane_surface.panes[0].pane_id = "pane_0_0_0".into();
-        state.set_pane_surface(pane_surface);
+        let mut surface = surface();
+        surface.panes[0].pane_id = "pane_0_0_0".into();
+        state.set_surface(surface);
         state.open_navigator_overlay();
         for _ in 0..20 {
             std::hint::black_box(state.compose(106, 30).expect("navigator frame"));
@@ -1746,8 +1739,8 @@ fn navigator_render_scale_profile() {
 #[test]
 fn navigator_owns_mouse_selection_and_stable_target_focus() {
     let mut state = state_with_snapshot(snapshot());
-    state.set_pane_surface(surface());
-    let mut open = ClientShellInput::default();
+    state.set_surface(surface());
+    let mut open = InputOutcome::default();
     state.record_binding(keybindings::KeybindAction::OpenNavigator, &mut open);
     let navigator = state.compose(106, 30).expect("navigator overlay");
     let navigator_text = navigator
@@ -1767,7 +1760,7 @@ fn navigator_owns_mouse_selection_and_stable_target_focus() {
     let pane_target = {
         super::super::navigator::navigator_rows(&state.endpoint)
             .iter()
-            .find(|row| matches!(row.target, ClientNavigatorTarget::Pane { .. }))
+            .find(|row| matches!(row.target, NavigatorTarget::Pane { .. }))
             .map(|row| row.target.clone())
             .expect("pane row")
     };
@@ -1778,22 +1771,20 @@ fn navigator_owns_mouse_selection_and_stable_target_focus() {
         .find(|(_, target)| *target == pane_target)
         .map(|(rect, _)| *rect)
         .expect("visible pane row");
-    let select =
-        state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
-            kind: MouseEventKind::Moved,
-            column: pane_rect.x + 6,
-            row: pane_rect.y,
-            modifiers: KeyModifiers::empty(),
-        })]);
+    let select = state.handle_input(vec![InputEvent::Mouse(crossterm::event::MouseEvent {
+        kind: MouseEventKind::Moved,
+        column: pane_rect.x + 6,
+        row: pane_rect.y,
+        modifiers: KeyModifiers::empty(),
+    })]);
     assert!(select.repaint);
-    let accept =
-        state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: pane_rect.x + 6,
-            row: pane_rect.y,
-            modifiers: KeyModifiers::empty(),
-        })]);
-    let [ClientShellAction::Endpoint { request, .. }] = &accept.actions[..] else {
+    let accept = state.handle_input(vec![InputEvent::Mouse(crossterm::event::MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: pane_rect.x + 6,
+        row: pane_rect.y,
+        modifiers: KeyModifiers::empty(),
+    })]);
+    let [ShellAction::Endpoint { request, .. }] = &accept.actions[..] else {
         panic!("navigator pane click should use endpoint API");
     };
     assert!(matches!(
@@ -1806,24 +1797,24 @@ fn navigator_owns_mouse_selection_and_stable_target_focus() {
 #[test]
 fn copy_mode_survives_mouse_motion_and_parks_across_focus_changes() {
     let mut state = state_with_snapshot(snapshot());
-    let mut pane_surface = surface();
-    pane_surface.panes[0].scroll = Some(crate::protocol::PaneSurfaceScrollMetrics {
+    let mut initial_surface = surface();
+    initial_surface.panes[0].scroll = Some(crate::protocol::SurfaceScrollMetrics {
         offset_from_bottom: 0,
         max_offset_from_bottom: 10,
         viewport_rows: 2,
     });
-    state.set_pane_surface(pane_surface);
+    state.set_surface(initial_surface);
     state.compose(106, 20).expect("composed frame");
-    let mut enter = ClientShellInput::default();
+    let mut enter = InputOutcome::default();
     state.record_binding(keybindings::KeybindAction::CopyMode, &mut enter);
 
-    state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+    state.handle_input(vec![InputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Moved,
         column: 0,
         row: 0,
         modifiers: KeyModifiers::empty(),
     })]);
-    assert_eq!(state.mode, ClientShellMode::Copy);
+    assert_eq!(state.mode, ShellMode::Copy);
     assert!(state.copy_mode.is_some());
 
     state.handle_input_bytes(b"v");
@@ -1835,7 +1826,7 @@ fn copy_mode_survives_mouse_motion_and_parks_across_focus_changes() {
     let mut unfocused = snapshot();
     unfocused.focused_pane_id = Some("pane_2".into());
     unfocused.panes[0].focused = false;
-    unfocused.panes.push(ClientShellPane {
+    unfocused.panes.push(SnapshotPane {
         pane_id: "pane_2".into(),
         workspace_id: "ws_1".into(),
         tab_id: "tab_1".into(),
@@ -1845,24 +1836,24 @@ fn copy_mode_survives_mouse_motion_and_parks_across_focus_changes() {
         focused: true,
     });
     state.set_snapshot(Box::new(unfocused.clone()));
-    assert_eq!(state.mode, ClientShellMode::Terminal);
+    assert_eq!(state.mode, ShellMode::Terminal);
     assert!(state
         .copy_mode
         .as_ref()
         .is_some_and(|copy_mode| copy_mode.selection.is_some()));
 
     let (prefix_key, prefix_modifiers) = state.config.keybinds.prefix[0];
-    state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+    state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
         prefix_key,
         prefix_modifiers,
     ))]);
     state.set_snapshot(Box::new(unfocused.clone()));
-    assert_eq!(state.mode, ClientShellMode::Prefix);
-    state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+    assert_eq!(state.mode, ShellMode::Prefix);
+    state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
         KeyCode::Esc,
         KeyModifiers::empty(),
     ))]);
-    assert_eq!(state.mode, ClientShellMode::Terminal);
+    assert_eq!(state.mode, ShellMode::Terminal);
 
     let mut other_selection =
         crate::selection::Selection::absolute_range("pane_2".to_owned(), (0, 0), (0, 1));
@@ -1877,33 +1868,33 @@ fn copy_mode_survives_mouse_motion_and_parks_across_focus_changes() {
 
     let mut other_surface = surface();
     other_surface.panes[0].pane_id = "pane_2".into();
-    state.set_pane_surface(other_surface.clone());
+    state.set_surface(other_surface.clone());
     other_surface.surface_revision += 1;
     other_surface.panes[0].content_revision = 1;
-    state.set_pane_surface(other_surface);
+    state.set_surface(other_surface);
     assert!(state.selection.range.is_some());
     state.set_snapshot(Box::new(snapshot()));
-    assert_eq!(state.mode, ClientShellMode::Copy);
+    assert_eq!(state.mode, ShellMode::Copy);
     assert!(state.copy_mode.is_some());
     assert!(state
         .selection
         .range
         .as_ref()
         .is_some_and(|selection| selection.pane_id == "pane_1"));
-    state.handle_raw_events(vec![RawInputEvent::Text("ignored".into())]);
-    state.handle_raw_events(vec![RawInputEvent::Paste("ignored".into())]);
+    state.handle_input(vec![InputEvent::Text("ignored".into())]);
+    state.handle_input(vec![InputEvent::Paste("ignored".into())]);
     assert!(state
         .selection
         .range
         .as_ref()
         .is_some_and(|selection| selection.pane_id == "pane_1"));
 
-    state.mode = ClientShellMode::Navigate;
-    state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+    state.mode = ShellMode::Navigate;
+    state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
         KeyCode::Esc,
         KeyModifiers::empty(),
     ))]);
-    assert_eq!(state.mode, ClientShellMode::Copy);
+    assert_eq!(state.mode, ShellMode::Copy);
     assert!(state
         .selection
         .range
@@ -1914,15 +1905,15 @@ fn copy_mode_survives_mouse_motion_and_parks_across_focus_changes() {
 #[test]
 fn rapid_copy_motions_are_chained_from_the_previous_result() {
     let mut state = state_with_snapshot(snapshot());
-    let mut pane_surface = surface();
-    pane_surface.panes[0].scroll = Some(crate::protocol::PaneSurfaceScrollMetrics {
+    let mut surface = surface();
+    surface.panes[0].scroll = Some(crate::protocol::SurfaceScrollMetrics {
         offset_from_bottom: 0,
         max_offset_from_bottom: 0,
         viewport_rows: 2,
     });
-    state.set_pane_surface(pane_surface);
+    state.set_surface(surface);
     state.compose(106, 20).expect("composed frame");
-    let mut enter = ClientShellInput::default();
+    let mut enter = InputOutcome::default();
     state.record_binding(keybindings::KeybindAction::CopyMode, &mut enter);
     let origin = state.copy_mode.as_ref().expect("copy mode").cursor;
 
@@ -1931,7 +1922,7 @@ fn rapid_copy_motions_are_chained_from_the_previous_result() {
     assert_eq!(first.actions.len(), 1);
     assert!(second.actions.is_empty());
     let first_id = match &first.actions[0] {
-        ClientShellAction::Endpoint { request, .. } => request.id.clone(),
+        ShellAction::Endpoint { request, .. } => request.id.clone(),
         _ => unreachable!(),
     };
     let intermediate = crate::actions::PaneTextPoint {
@@ -1949,7 +1940,7 @@ fn rapid_copy_motions_are_chained_from_the_previous_result() {
     );
     assert!(matches!(
         &follow_up[..],
-        [ClientShellAction::Endpoint { request, .. }]
+        [ShellAction::Endpoint { request, .. }]
             if matches!(
                 &request.action,
                 crate::actions::Action::PaneCopyMotion(params)
@@ -1961,26 +1952,26 @@ fn rapid_copy_motions_are_chained_from_the_previous_result() {
 #[test]
 fn queued_copy_keys_preserve_prefix_order() {
     let mut state = state_with_snapshot(snapshot());
-    let mut pane_surface = surface();
-    pane_surface.panes[0].scroll = Some(crate::protocol::PaneSurfaceScrollMetrics {
+    let mut surface = surface();
+    surface.panes[0].scroll = Some(crate::protocol::SurfaceScrollMetrics {
         offset_from_bottom: 0,
         max_offset_from_bottom: 10,
         viewport_rows: 2,
     });
-    state.set_pane_surface(pane_surface);
+    state.set_surface(surface);
     state.compose(106, 20).expect("composed frame");
-    let mut enter = ClientShellInput::default();
+    let mut enter = InputOutcome::default();
     state.record_binding(keybindings::KeybindAction::CopyMode, &mut enter);
     let origin = state.copy_mode.as_ref().expect("copy mode").cursor;
     let motion = state.handle_input_bytes(b"w");
     state.handle_input_bytes(b"l");
     let (prefix_key, prefix_modifiers) = state.config.keybinds.prefix[0];
-    state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+    state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
         prefix_key,
         prefix_modifiers,
     ))]);
     let motion_id = match &motion.actions[0] {
-        ClientShellAction::Endpoint { request, .. } => request.id.clone(),
+        ShellAction::Endpoint { request, .. } => request.id.clone(),
         _ => unreachable!(),
     };
     let (_, actions) = state.handle_endpoint_result(
@@ -1992,9 +1983,9 @@ fn queued_copy_keys_preserve_prefix_order() {
             content_revision: 0,
         }),
     );
-    assert_eq!(state.mode, ClientShellMode::Copy);
+    assert_eq!(state.mode, ShellMode::Copy);
     finish_copy_right(&mut state, &actions, origin.col + 1);
-    assert_eq!(state.mode, ClientShellMode::Prefix);
+    assert_eq!(state.mode, ShellMode::Prefix);
     assert_eq!(
         state
             .copy_mode
@@ -2007,22 +1998,22 @@ fn queued_copy_keys_preserve_prefix_order() {
 #[test]
 fn reentering_copy_mode_on_the_same_pane_is_a_no_op() {
     let mut state = state_with_snapshot(snapshot());
-    let mut pane_surface = surface();
-    pane_surface.panes[0].scroll = Some(crate::protocol::PaneSurfaceScrollMetrics {
+    let mut surface = surface();
+    surface.panes[0].scroll = Some(crate::protocol::SurfaceScrollMetrics {
         offset_from_bottom: 0,
         max_offset_from_bottom: 10,
         viewport_rows: 2,
     });
-    state.set_pane_surface(pane_surface);
+    state.set_surface(surface);
     state.compose(106, 20).expect("composed frame");
-    let mut first = ClientShellInput::default();
+    let mut first = InputOutcome::default();
     assert!(state.enter_copy_mode(&mut first));
     state
         .copy_mode
         .as_mut()
         .expect("copy mode")
         .offset_from_bottom = 10;
-    let mut reenter = ClientShellInput::default();
+    let mut reenter = InputOutcome::default();
     assert!(state.enter_copy_mode(&mut reenter));
     assert!(reenter.actions.is_empty());
     assert_eq!(
@@ -2037,15 +2028,15 @@ fn reentering_copy_mode_on_the_same_pane_is_a_no_op() {
 #[test]
 fn copy_waits_for_endpoint_motion_before_copying_selection() {
     let mut state = state_with_snapshot(snapshot());
-    let mut pane_surface = surface();
-    pane_surface.panes[0].scroll = Some(crate::protocol::PaneSurfaceScrollMetrics {
+    let mut surface = surface();
+    surface.panes[0].scroll = Some(crate::protocol::SurfaceScrollMetrics {
         offset_from_bottom: 0,
         max_offset_from_bottom: 0,
         viewport_rows: 2,
     });
-    state.set_pane_surface(pane_surface);
+    state.set_surface(surface);
     state.compose(106, 20).expect("composed frame");
-    let mut enter = ClientShellInput::default();
+    let mut enter = InputOutcome::default();
     state.record_binding(keybindings::KeybindAction::CopyMode, &mut enter);
     state.handle_input_bytes(b"v");
     let origin = state.copy_mode.as_ref().expect("copy mode").cursor;
@@ -2053,7 +2044,7 @@ fn copy_waits_for_endpoint_motion_before_copying_selection() {
     let queued_copy = state.handle_input_bytes(b"y");
     assert!(queued_copy.actions.is_empty());
     let motion_id = match &motion.actions[0] {
-        ClientShellAction::Endpoint { request, .. } => request.id.clone(),
+        ShellAction::Endpoint { request, .. } => request.id.clone(),
         _ => unreachable!(),
     };
     let target = crate::actions::PaneTextPoint {
@@ -2069,10 +2060,10 @@ fn copy_waits_for_endpoint_motion_before_copying_selection() {
             content_revision: 0,
         }),
     );
-    assert_eq!(state.mode, ClientShellMode::Terminal);
+    assert_eq!(state.mode, ShellMode::Terminal);
     assert!(actions.iter().any(|action| matches!(
         action,
-        ClientShellAction::Endpoint { request, .. }
+        ShellAction::Endpoint { request, .. }
             if matches!(
                 &request.action,
                 crate::actions::Action::PaneSelectionRead(params)
@@ -2084,15 +2075,15 @@ fn copy_waits_for_endpoint_motion_before_copying_selection() {
 #[test]
 fn new_content_revision_invalidates_copy_search_coordinates() {
     let mut state = state_with_snapshot(snapshot());
-    let mut pane_surface = surface();
-    pane_surface.panes[0].scroll = Some(crate::protocol::PaneSurfaceScrollMetrics {
+    let mut surface = surface();
+    surface.panes[0].scroll = Some(crate::protocol::SurfaceScrollMetrics {
         offset_from_bottom: 0,
         max_offset_from_bottom: 0,
         viewport_rows: 2,
     });
-    state.set_pane_surface(pane_surface.clone());
+    state.set_surface(surface.clone());
     state.compose(106, 20).expect("composed frame");
-    let mut enter = ClientShellInput::default();
+    let mut enter = InputOutcome::default();
     state.record_binding(keybindings::KeybindAction::CopyMode, &mut enter);
     let copy_mode = state.copy_mode.as_mut().expect("copy mode");
     copy_mode.search_query = "needle".into();
@@ -2106,8 +2097,8 @@ fn new_content_revision_invalidates_copy_search_coordinates() {
     copy_mode.search_current = Some(0);
     copy_mode.search_current_global = Some(0);
 
-    pane_surface.panes[0].content_revision = 2;
-    state.set_pane_surface(pane_surface);
+    surface.panes[0].content_revision = 2;
+    state.set_surface(surface);
     let copy_mode = state.copy_mode.as_ref().expect("copy mode retained");
     assert!(copy_mode.search_matches.is_empty());
     assert_eq!(copy_mode.search_total, 0);
@@ -2117,13 +2108,13 @@ fn new_content_revision_invalidates_copy_search_coordinates() {
 #[test]
 fn word_selection_result_survives_focus_snapshot_lag() {
     let mut state = state_with_snapshot(snapshot());
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     state.compose(106, 20).expect("composed frame");
     let hit = state.hits.panes[0].clone();
-    let mut request = ClientShellInput::default();
+    let mut request = InputOutcome::default();
     state.request_word_selection(&hit, 0, 1, &mut request);
     let request_id = match &request.actions[0] {
-        ClientShellAction::Endpoint { request, .. } => request.id.clone(),
+        ShellAction::Endpoint { request, .. } => request.id.clone(),
         _ => unreachable!(),
     };
     let mut lagging = snapshot();
@@ -2150,20 +2141,20 @@ fn word_selection_result_survives_focus_snapshot_lag() {
 fn copy_mode_repeat_during_projection_gap_stays_active() {
     for selection_before_gap in [None, Some(true), Some(false)] {
         let mut state = state_with_snapshot(snapshot());
-        let mut pane_surface = surface();
-        pane_surface.panes[0].scroll = Some(crate::protocol::PaneSurfaceScrollMetrics {
+        let mut surface = surface();
+        surface.panes[0].scroll = Some(crate::protocol::SurfaceScrollMetrics {
             offset_from_bottom: 0,
             max_offset_from_bottom: 20,
             viewport_rows: 2,
         });
-        state.set_pane_surface(pane_surface);
+        state.set_surface(surface);
         state.compose(106, 20).expect("composed frame");
-        let mut enter = ClientShellInput::default();
+        let mut enter = InputOutcome::default();
         state.record_binding(keybindings::KeybindAction::CopyMode, &mut enter);
         if selection_before_gap == Some(true) {
             state.handle_input_bytes(b"V");
         }
-        state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+        state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
             KeyCode::Char('k'),
             KeyModifiers::empty(),
         ))]);
@@ -2173,7 +2164,7 @@ fn copy_mode_repeat_during_projection_gap_stays_active() {
         next.revision += 1;
         state.set_snapshot(Box::new(next));
         assert!(state.hits.panes.is_empty());
-        assert_eq!(state.mode, ClientShellMode::Copy);
+        assert_eq!(state.mode, ShellMode::Copy);
         if selection_before_gap == Some(false) {
             state.handle_input_bytes(b"V");
             assert_eq!(
@@ -2192,13 +2183,13 @@ fn copy_mode_repeat_during_projection_gap_stays_active() {
         } else {
             crossterm::event::KeyEventKind::Repeat
         };
-        let moved = state.handle_raw_events(vec![RawInputEvent::Key(
+        let moved = state.handle_input(vec![InputEvent::Key(
             crate::input::TerminalKey::new(KeyCode::Char('k'), KeyModifiers::empty())
                 .with_kind(kind),
         )]);
         assert!(moved.actions.iter().any(|action| matches!(
             action,
-            ClientShellAction::Endpoint { request, .. }
+            ShellAction::Endpoint { request, .. }
                 if matches!(&request.action, crate::actions::Action::PaneScroll(params)
                     if params.pane_id == "pane_1" && params.offset_from_bottom == 1)
         )));
@@ -2224,7 +2215,7 @@ fn copy_mode_repeat_during_projection_gap_stays_active() {
             );
         }
 
-        assert_eq!(state.mode, ClientShellMode::Copy);
+        assert_eq!(state.mode, ShellMode::Copy);
         assert!(state.copy_mode.is_some());
         assert_eq!(
             state

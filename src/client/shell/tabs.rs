@@ -1,5 +1,5 @@
 use super::*;
-use crate::protocol::ClientShellPane;
+use crate::protocol::SnapshotPane;
 use std::collections::HashMap;
 
 const TAB_SCROLL_BUTTON_WIDTH: u16 = 3;
@@ -7,9 +7,9 @@ const MIN_TAB_STRIP_WIDTH: u16 =
     MIN_TAB_WIDTH + NEW_TAB_WIDTH + TAB_SCROLL_BUTTON_WIDTH.saturating_mul(2);
 
 struct TabBarEntry<'a> {
-    tab: &'a ClientShellTab,
+    tab: &'a SnapshotTab,
     tab_index: usize,
-    pane: Option<(usize, &'a ClientShellPane)>,
+    pane: Option<(usize, &'a SnapshotPane)>,
 }
 
 impl TabBarEntry<'_> {
@@ -45,7 +45,7 @@ pub(in crate::client::shell) struct TabBarEntries<'a> {
 }
 
 impl<'a> TabBarEntries<'a> {
-    pub(in crate::client::shell) fn new(snapshot: &'a ClientShellSnapshot) -> Self {
+    pub(in crate::client::shell) fn new(snapshot: &'a Snapshot) -> Self {
         let mut panes = HashMap::<&str, Vec<_>>::new();
         let workspace = snapshot.focused_workspace_id.as_deref();
         for pane in &snapshot.panes {
@@ -89,7 +89,7 @@ pub(in crate::client::shell) fn render_tab_bar(
     buffer: &mut Buffer,
     area: Rect,
     bar: &TabBarEntries<'_>,
-    config: &ClientShellConfig,
+    config: &ShellConfig,
     state: &mut TabBarState,
     tab_drag_insert_index: Option<usize>,
     hits: &mut ShellHitMap,

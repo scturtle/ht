@@ -1,6 +1,6 @@
 use super::*;
 
-fn agents() -> ClientShellSnapshot {
+fn agents() -> Snapshot {
     let mut projected = snapshot();
     for (id, status, sequence) in [
         ("pane_1", AgentStatus::Working, 30),
@@ -12,7 +12,7 @@ fn agents() -> ClientShellSnapshot {
             pane.pane_id = id.into();
             projected.panes.push(pane);
         }
-        projected.agents.push(ClientShellAgent {
+        projected.agents.push(SnapshotAgent {
             pane_id: id.into(),
             workspace_id: "ws_1".into(),
             display_agent: Some("pi".into()),
@@ -29,12 +29,12 @@ fn agents() -> ClientShellSnapshot {
 fn only_mobile_prefix_w_opens_the_workspace_switcher() {
     for width in [106, 44] {
         let mut state = state_with_snapshot(agents());
-        state.set_pane_surface(surface());
+        state.set_surface(surface());
         state.compose(width, 40).expect("terminal");
         let open = state.handle_input_bytes(b"\x01w");
         assert!(open.actions.is_empty() && open.requests.is_empty());
         if width == 106 {
-            assert_eq!(state.mode, ClientShellMode::Terminal);
+            assert_eq!(state.mode, ShellMode::Terminal);
             assert!(state.overlay.is_none());
             state.handle_input_bytes(b"\x01g");
             let frame = state.compose(width, 40).expect("workspace navigator");
@@ -44,7 +44,7 @@ fn only_mobile_prefix_w_opens_the_workspace_switcher() {
             assert!(state.hits.mobile_close.is_empty());
             continue;
         }
-        assert_eq!(state.mode, ClientShellMode::Navigate);
+        assert_eq!(state.mode, ShellMode::Navigate);
         let frame = state.compose(width, 40).expect("workspace chooser");
         let rows = frame_rows(&frame);
         assert!(rows[0].contains("switch") && rows[0].contains("close"));
@@ -68,13 +68,13 @@ fn only_mobile_prefix_w_opens_the_workspace_switcher() {
         }
         assert!(state.hits.mobile_targets.iter().all(|(_, target)| matches!(
             target,
-            ClientMobileTarget::Workspace { .. }
-                | ClientMobileTarget::Tab { .. }
-                | ClientMobileTarget::NewWorkspace
-                | ClientMobileTarget::NewTab
+            MobileTarget::Workspace { .. }
+                | MobileTarget::Tab { .. }
+                | MobileTarget::NewWorkspace
+                | MobileTarget::NewTab
         )));
         state.compose(106, 40).expect("resize to desktop");
-        assert_eq!(state.mode, ClientShellMode::Terminal);
+        assert_eq!(state.mode, ShellMode::Terminal);
         assert!(state.hits.mobile_targets.is_empty());
     }
 }
@@ -94,7 +94,7 @@ fn navigator_selection_takes_precedence_over_the_active_tab_background() {
     projected.tabs.push(next_tab);
     projected.panes.push(next_pane);
     let mut state = state_with_snapshot(projected);
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     state.open_navigator_overlay();
     for (delta, on_active_tab) in [(0, true), (1, false), (-1, true)] {
         state.move_navigator_selection(delta);
@@ -121,52 +121,49 @@ fn navigator_selection_takes_precedence_over_the_active_tab_background() {
 
 #[test]
 fn navigator_ignores_retired_search_filter_and_text_input_without_pty_delivery() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(agents()));
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     state.open_navigator_overlay();
     state.compose(106, 30).expect("navigator");
     let targets = state.hits.navigator_rows.clone();
     assert_eq!(targets.len(), 4);
     for event in [
-        RawInputEvent::Key(crate::input::TerminalKey::new(
+        InputEvent::Key(crate::input::TerminalKey::new(
             KeyCode::Char('/'),
             KeyModifiers::empty(),
         )),
-        RawInputEvent::Key(crate::input::TerminalKey::new(
+        InputEvent::Key(crate::input::TerminalKey::new(
             KeyCode::Char('b'),
             KeyModifiers::empty(),
         )),
-        RawInputEvent::Key(crate::input::TerminalKey::new(
+        InputEvent::Key(crate::input::TerminalKey::new(
             KeyCode::Char('w'),
             KeyModifiers::empty(),
         )),
-        RawInputEvent::Key(crate::input::TerminalKey::new(
+        InputEvent::Key(crate::input::TerminalKey::new(
             KeyCode::Char('i'),
             KeyModifiers::empty(),
         )),
-        RawInputEvent::Key(crate::input::TerminalKey::new(
+        InputEvent::Key(crate::input::TerminalKey::new(
             KeyCode::Char('d'),
             KeyModifiers::empty(),
         )),
-        RawInputEvent::Key(crate::input::TerminalKey::new(
+        InputEvent::Key(crate::input::TerminalKey::new(
             KeyCode::Char('a'),
             KeyModifiers::empty(),
         )),
-        RawInputEvent::Key(crate::input::TerminalKey::new(
+        InputEvent::Key(crate::input::TerminalKey::new(
             KeyCode::Backspace,
             KeyModifiers::empty(),
         )),
-        RawInputEvent::Text("needle界".into()),
-        RawInputEvent::Paste("needle界".into()),
+        InputEvent::Text("needle界".into()),
+        InputEvent::Paste("needle界".into()),
     ] {
-        let result = state.handle_raw_events(vec![event]);
+        let result = state.handle_input(vec![event]);
         assert!(result.actions.is_empty() && result.requests.is_empty());
         let frame = state.compose(106, 30).expect("navigator remains open");
-        assert!(matches!(
-            state.overlay,
-            Some(ClientShellOverlay::Navigator(_))
-        ));
+        assert!(matches!(state.overlay, Some(Overlay::Navigator(_))));
         assert!(
             frame.cursor.is_none(),
             "retired search must not acquire a cursor"
@@ -185,21 +182,21 @@ fn online_navigator_enqueues_focus_and_closes() {
     for workspace in [false, true] {
         let mut state = state_with_snapshot(snapshot());
         state.open_navigator_overlay();
-        let Some(ClientShellOverlay::Navigator(navigator)) = state.overlay.as_mut() else {
+        let Some(Overlay::Navigator(navigator)) = state.overlay.as_mut() else {
             panic!("navigator");
         };
         navigator.selected = Some(if workspace {
-            ClientNavigatorTarget::Workspace {
+            NavigatorTarget::Workspace {
                 workspace_id: "ws_1".into(),
             }
         } else {
-            ClientNavigatorTarget::Pane {
+            NavigatorTarget::Pane {
                 pane_id: "pane_1".into(),
             }
         });
-        let mut outcome = ClientShellInput::default();
+        let mut outcome = InputOutcome::default();
         state.accept_navigator_selection(&mut outcome);
-        let [ClientShellAction::Endpoint { request, .. }] = &outcome.actions[..] else {
+        let [ShellAction::Endpoint { request, .. }] = &outcome.actions[..] else {
             panic!("navigator focus request");
         };
         assert_eq!(
@@ -219,10 +216,10 @@ fn online_navigator_enqueues_focus_and_closes() {
 #[test]
 fn mobile_focus_uses_common_admission_for_workspace_and_tab() {
     for workspace in [true, false] {
-        let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+        let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
         state.set_snapshot(Box::new(agents()));
-        state.set_pane_surface(surface());
-        state.mode = ClientShellMode::Navigate;
+        state.set_surface(surface());
+        state.mode = ShellMode::Navigate;
         state.navigate_workspace_id = state.focused_navigation_target();
         state.compose(44, 20).unwrap();
         let rect = state
@@ -232,20 +229,19 @@ fn mobile_focus_uses_common_admission_for_workspace_and_tab() {
             .find_map(|(rect, target)| {
                 matches!(
                     (workspace, target),
-                    (true, ClientMobileTarget::Workspace { .. })
-                        | (false, ClientMobileTarget::Tab { .. })
+                    (true, MobileTarget::Workspace { .. }) | (false, MobileTarget::Tab { .. })
                 )
                 .then_some(*rect)
             })
             .unwrap();
-        let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+        let outcome = state.handle_input(vec![InputEvent::Mouse(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
             column: rect.x,
             row: rect.y,
             modifiers: KeyModifiers::empty(),
         })]);
         assert!(outcome.requests.is_empty());
-        let [ClientShellAction::Endpoint { request, .. }] = &outcome.actions[..] else {
+        let [ShellAction::Endpoint { request, .. }] = &outcome.actions[..] else {
             panic!("mobile focus request");
         };
         assert_eq!(
@@ -257,7 +253,7 @@ fn mobile_focus_uses_common_admission_for_workspace_and_tab() {
             }
         );
         assert!(state.pending_requests.contains_key(&request.id));
-        assert_eq!(state.mode, ClientShellMode::Terminal);
+        assert_eq!(state.mode, ShellMode::Terminal);
         assert!(state.navigate_workspace_id.is_none());
         assert!(state.visible_notice.is_none());
     }

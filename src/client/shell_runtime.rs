@@ -1,28 +1,28 @@
 use super::*;
 
-pub(super) fn dispatch_client_shell_actions(
-    actions: Vec<shell::ClientShellAction>,
+pub(super) fn dispatch_actions(
+    actions: Vec<shell::ShellAction>,
     commands: &mut endpoint_commands::EndpointCommands,
     endpoints: &mut connection::EndpointConnection,
-    shell: &mut shell::ClientShellState,
+    shell: &mut shell::ShellState,
     children: &mut Vec<std::process::Child>,
 ) -> bool {
     let mut repaint = false;
     for action in actions {
         match action {
-            shell::ClientShellAction::Endpoint { boot_id, request } => {
+            shell::ShellAction::Endpoint { boot_id, request } => {
                 if endpoints.is_connected() {
                     commands.enqueue(boot_id, request);
                 } else {
                     repaint |= shell.cancel_endpoint_request(&request.id);
                 }
             }
-            shell::ClientShellAction::ClipboardWrite(bytes) => {
+            shell::ShellAction::ClipboardWrite(bytes) => {
                 if crate::selection::write_osc52_bytes(&bytes) {
                     repaint |= shell.show_copy_notice();
                 }
             }
-            shell::ClientShellAction::OpenSafeWebUrl(url) => {
+            shell::ShellAction::OpenSafeWebUrl(url) => {
                 if crate::client::shell::safe_web_url(&url).is_some() {
                     match crate::platform::open_url(&url) {
                         Ok(Some(child)) => children.push(child),
@@ -31,7 +31,7 @@ pub(super) fn dispatch_client_shell_actions(
                     }
                 }
             }
-            shell::ClientShellAction::Keybind(action) => debug!(
+            shell::ShellAction::Keybind(action) => debug!(
                 ?action,
                 "client shell action awaits its presentation family"
             ),
@@ -44,7 +44,7 @@ pub(super) fn dispatch_client_shell_actions(
 }
 
 pub(super) fn client_shell_resize_message(
-    shell: &shell::ClientShellState,
+    shell: &shell::ShellState,
     cols: u16,
     rows: u16,
     cell_width_px: u32,
@@ -58,7 +58,7 @@ pub(super) fn client_shell_resize_message(
 }
 pub(super) fn install_client_shell_snapshot(
     state: &mut ClientState,
-    snapshot: Box<crate::protocol::ClientShellSnapshot>,
+    snapshot: Box<crate::protocol::Snapshot>,
 ) {
     let shell = &mut state.shell;
     let epoch_changed = shell.set_snapshot(snapshot);
@@ -74,7 +74,7 @@ pub(super) fn install_client_shell_snapshot(
 }
 pub(super) fn finish_client_shell_input(
     state: &mut ClientState,
-    outcome: shell::ClientShellInput,
+    outcome: shell::InputOutcome,
     endpoints: &mut connection::EndpointConnection,
     commands: &mut endpoint_commands::EndpointCommands,
 ) -> Result<bool, ClientError> {
@@ -94,7 +94,7 @@ pub(super) fn finish_client_shell_input(
     if outcome.refresh_host_colors {
         query_host_terminal_theme(&state.host_color_replies_expected);
     }
-    let dispatch_repaint = dispatch_client_shell_actions(
+    let dispatch_repaint = dispatch_actions(
         outcome.actions,
         commands,
         endpoints,
@@ -135,7 +135,7 @@ mod tests {
             (true, true, false),
         ] {
             state.request_repaint(); // Cleared only when a frame is presented successfully.
-            let outcome = shell::ClientShellInput {
+            let outcome = shell::InputOutcome {
                 detach,
                 repaint,
                 ..Default::default()
@@ -155,12 +155,12 @@ mod tests {
         drop(probe);
         let mut connection = connection::EndpointConnection::new(handle);
         let mut state = ClientState::test_new();
-        let outcome = state.shell.handle_raw_events(vec![
-            crate::raw_input::RawInputEvent::HostDefaultColor {
+        let outcome = state.shell.handle_input(vec![
+            crate::raw_input::InputEvent::HostDefaultColor {
                 kind: crate::terminal::DefaultColorKind::Background,
                 color: crate::terminal::RgbColor { r: 1, g: 2, b: 3 },
             },
-            crate::raw_input::RawInputEvent::HostDefaultColor {
+            crate::raw_input::InputEvent::HostDefaultColor {
                 kind: crate::terminal::DefaultColorKind::Foreground,
                 color: crate::terminal::RgbColor { r: 4, g: 5, b: 6 },
             },
@@ -179,7 +179,7 @@ mod tests {
             "a send failure must follow the normal lifecycle transition"
         );
         assert!(!connection.is_connected());
-        let Some(ClientLoopEvent::CoreStopped(Err(error))) = connection.take_send_failure() else {
+        let Some(LoopEvent::CoreStopped(Err(error))) = connection.take_send_failure() else {
             panic!("expected a send failure");
         };
         assert_eq!(error.kind(), io::ErrorKind::ConnectionAborted);
@@ -192,16 +192,17 @@ mod tests {
         let mut endpoints = connection::EndpointConnection::new(handle);
         let mut state = ClientState::test_new();
         assert!(!state.shell.has_snapshot());
-        let outcome = state.shell.handle_raw_events(vec![
-            crate::raw_input::RawInputEvent::HostDefaultColor {
-                kind: crate::terminal::DefaultColorKind::Background,
-                color: crate::terminal::RgbColor {
-                    r: 0x11,
-                    g: 0x22,
-                    b: 0x33,
-                },
-            },
-        ]);
+        let outcome =
+            state
+                .shell
+                .handle_input(vec![crate::raw_input::InputEvent::HostDefaultColor {
+                    kind: crate::terminal::DefaultColorKind::Background,
+                    color: crate::terminal::RgbColor {
+                        r: 0x11,
+                        g: 0x22,
+                        b: 0x33,
+                    },
+                }]);
         let mut endpoint_commands = endpoint_commands::EndpointCommands::default();
         finish_client_shell_input(&mut state, outcome, &mut endpoints, &mut endpoint_commands)
             .unwrap();
@@ -209,7 +210,7 @@ mod tests {
         assert_eq!(
             probe.drain(),
             vec![CoreCommand::HostTheme {
-                update: crate::protocol::ClientHostThemeUpdate::DefaultColor {
+                update: crate::protocol::HostThemeUpdate::DefaultColor {
                     kind: crate::protocol::ClientHostDefaultColorKind::Background,
                     color: crate::protocol::ClientHostColor {
                         r: 0x11,
@@ -220,12 +221,13 @@ mod tests {
             }]
         );
 
-        let outcome = state.shell.handle_raw_events(vec![
-            crate::raw_input::RawInputEvent::HostDefaultColor {
-                kind: crate::terminal::DefaultColorKind::Foreground,
-                color: crate::terminal::RgbColor { r: 4, g: 5, b: 6 },
-            },
-        ]);
+        let outcome =
+            state
+                .shell
+                .handle_input(vec![crate::raw_input::InputEvent::HostDefaultColor {
+                    kind: crate::terminal::DefaultColorKind::Foreground,
+                    color: crate::terminal::RgbColor { r: 4, g: 5, b: 6 },
+                }]);
         finish_client_shell_input(&mut state, outcome, &mut endpoints, &mut endpoint_commands)
             .unwrap();
         assert_eq!(

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use tracing::debug;
 
-use crate::client::events::ClientLoopEvent;
+use crate::client::events::LoopEvent;
 use crate::input::mouse::Pixels;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -224,7 +224,7 @@ pub(in crate::client) fn current_terminal_geometry(
 /// reading a fresh one here would race the host cell size reply and could
 /// swallow the first change.
 pub(in crate::client) fn resize_poll_loop(
-    resize_tx: tokio::sync::mpsc::Sender<ClientLoopEvent>,
+    resize_tx: tokio::sync::mpsc::Sender<LoopEvent>,
     initial_size: TerminalGeometry,
     reported_cell_size: &AtomicU64,
     should_quit: &AtomicBool,
@@ -247,7 +247,7 @@ pub(in crate::client) fn resize_poll_loop(
 /// The resize watcher loop, with its geometry and resize-signal sources
 /// injected so the transient/recovery behavior is testable without a terminal.
 pub(super) fn resize_poll_loop_with(
-    resize_tx: tokio::sync::mpsc::Sender<ClientLoopEvent>,
+    resize_tx: tokio::sync::mpsc::Sender<LoopEvent>,
     initial_size: TerminalGeometry,
     mut read_geometry: impl FnMut((u32, u32)) -> io::Result<TerminalGeometry>,
     mut take_signal: impl FnMut() -> bool,
@@ -267,7 +267,7 @@ pub(super) fn resize_poll_loop_with(
             // instead of treating the terminal as gone.
             Err(err) if crate::platform::is_transient_terminal_grid_error(&err) => continue,
             Err(err) => {
-                let _ = resize_tx.blocking_send(ClientLoopEvent::TerminalUnavailable(err));
+                let _ = resize_tx.blocking_send(LoopEvent::TerminalUnavailable(err));
                 break;
             }
         };
@@ -275,7 +275,7 @@ pub(super) fn resize_poll_loop_with(
             last_size = new_size;
             let (cols, rows, cell_width_px, cell_height_px, exact) = new_size;
             if resize_tx
-                .blocking_send(ClientLoopEvent::Resize(
+                .blocking_send(LoopEvent::Resize(
                     cols,
                     rows,
                     cell_width_px,
@@ -303,10 +303,10 @@ pub(in crate::client) fn store_reported_cell_size(
 }
 
 pub(in crate::client) fn reported_cell_size_from_events(
-    events: &[crate::raw_input::RawInputEvent],
+    events: &[crate::raw_input::InputEvent],
 ) -> Option<(u32, u32)> {
     events.iter().rev().find_map(|event| match event {
-        crate::raw_input::RawInputEvent::HostCellSizeReport {
+        crate::raw_input::InputEvent::HostCellSizeReport {
             width_px,
             height_px,
         } => Some((*width_px, *height_px)),

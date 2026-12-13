@@ -192,7 +192,7 @@ struct RetainedSurface {
     /// Committed graphics scene. A metadata-only projection must keep the images
     /// already drawn instead of republishing an empty scene (which would delete
     /// them from the host terminal).
-    graphics: SurfaceGraphicsScene,
+    graphics: GraphicsScene,
 }
 pub(super) struct Renderer {
     // Use ratatui only to supply a Frame over its semantic buffer. Never flush
@@ -246,10 +246,10 @@ impl Renderer {
 
     /// A metadata-only snapshot still needs a matching projection revision. Reuse
     /// the committed terminal grid: no pane traversal, Ghostty locks or painting.
-    pub fn retain_projection(&mut self, model: &Model) -> Option<PaneSurfaceFrame> {
+    pub fn retain_projection(&mut self, model: &Model) -> Option<Surface> {
         let retained = self.retained.as_ref()?;
         self.revision += 1;
-        Some(PaneSurfaceFrame {
+        Some(Surface {
             boot_id: model.boot.clone(),
             projection_revision: model.revision,
             surface_revision: self.revision,
@@ -267,8 +267,8 @@ impl Renderer {
         &mut self,
         model: &Model,
         views: &HashMap<PaneId, View>,
-        size: ClientSurfaceSize,
-    ) -> io::Result<PaneSurfaceFrame> {
+        size: SurfaceSize,
+    ) -> io::Result<Surface> {
         #[cfg(test)]
         let mut stage = std::time::Instant::now();
         let area = Rect::new(0, 0, size.cols.max(1), size.rows.max(1));
@@ -354,7 +354,7 @@ impl Renderer {
             } else {
                 view.terminal
                     .scroll_metrics()
-                    .map(|s| PaneSurfaceScrollMetrics {
+                    .map(|s| SurfaceScrollMetrics {
                         offset_from_bottom: s.offset_from_bottom as u64,
                         max_offset_from_bottom: s.max_offset_from_bottom as u64,
                         viewport_rows: s.viewport_rows as u64,
@@ -363,7 +363,7 @@ impl Renderer {
             Some(RetainedPane {
                 id,
                 channel: view.channel,
-                pane: PaneSurfacePane {
+                pane: SurfacePane {
                     pane_id: record.address.clone(),
                     content_revision: frozen.map_or(view.revision, |f| f.revision),
                     rect: area.into(),
@@ -392,7 +392,7 @@ impl Renderer {
             self.profile_ns[4] += stage.elapsed().as_nanos();
         }
         self.revision += 1;
-        Ok(PaneSurfaceFrame {
+        Ok(Surface {
             boot_id: model.boot.clone(),
             projection_revision: model.revision,
             surface_revision: self.revision,
@@ -410,10 +410,10 @@ impl Renderer {
         views: &HashMap<PaneId, View>,
         visible: Option<PaneId>,
         area: Rect,
-    ) -> SurfaceGraphicsScene {
+    ) -> GraphicsScene {
         if !self.cell_size.is_known() {
             self.delivery = Default::default();
-            return SurfaceGraphicsScene::default();
+            return GraphicsScene::default();
         }
         use crate::kitty_graphics::surface::ScenePane;
         let surface = visible.filter(|_| self.frozen.is_none()).and_then(|id| {

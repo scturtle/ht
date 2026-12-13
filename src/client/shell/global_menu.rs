@@ -10,14 +10,12 @@ pub(super) fn global_menu_items() -> &'static [(&'static str, KeybindAction)] {
     ]
 }
 
-impl ClientShellState {
+impl ShellState {
     pub(super) fn toggle_global_menu(&mut self) {
-        if matches!(self.overlay, Some(ClientShellOverlay::GlobalMenu(_))) {
+        if matches!(self.overlay, Some(Overlay::GlobalMenu(_))) {
             self.overlay = None;
         } else {
-            self.overlay = Some(ClientShellOverlay::GlobalMenu(ClientGlobalMenuOverlay {
-                highlighted: 0,
-            }));
+            self.overlay = Some(Overlay::GlobalMenu(GlobalMenuOverlay { highlighted: 0 }));
         }
     }
 
@@ -27,18 +25,14 @@ impl ClientShellState {
             .snapshot
             .as_deref()
             .map_or(0, |_| global_menu_items().len());
-        let Some(ClientShellOverlay::GlobalMenu(menu)) = self.overlay.as_mut() else {
+        let Some(Overlay::GlobalMenu(menu)) = self.overlay.as_mut() else {
             return;
         };
         menu.highlighted = (menu.highlighted as isize + delta)
             .clamp(0, item_count.saturating_sub(1) as isize) as usize;
     }
 
-    pub(super) fn activate_global_menu_item(
-        &mut self,
-        index: usize,
-        outcome: &mut ClientShellInput,
-    ) {
+    pub(super) fn activate_global_menu_item(&mut self, index: usize, outcome: &mut InputOutcome) {
         let Some(action) = self
             .endpoint
             .snapshot

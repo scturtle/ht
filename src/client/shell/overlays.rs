@@ -12,7 +12,7 @@ pub(crate) struct OverlayRender {
     pub(crate) clear: Rect,
     pub(crate) cancel: Rect,
     pub(crate) navigator_popup: Rect,
-    pub(crate) navigator_rows: Vec<(Rect, ClientNavigatorTarget)>,
+    pub(crate) navigator_rows: Vec<(Rect, NavigatorTarget)>,
     pub(crate) navigator_scrollbar: Rect,
     pub(crate) navigator_scroll_metrics: Option<crate::pane::ScrollMetrics>,
     pub(crate) help_popup: Rect,
@@ -24,17 +24,15 @@ pub(crate) struct OverlayRender {
 
 pub(crate) fn render_client_overlay(
     b: &mut Buffer,
-    o: &ClientShellOverlay,
-    endpoints: &ClientShellEndpoint,
+    o: &Overlay,
+    endpoints: &ShellEndpoint,
     k: &LiveKeybindConfig,
     p: &Palette,
     mobile_layout: bool,
 ) -> Option<OverlayRender> {
     if !matches!(
         o,
-        ClientShellOverlay::Navigator(_)
-            | ClientShellOverlay::ContextMenu(_)
-            | ClientShellOverlay::GlobalMenu(_)
+        Overlay::Navigator(_) | Overlay::ContextMenu(_) | Overlay::GlobalMenu(_)
     ) {
         for y in b.area.y..b.area.bottom() {
             for x in b.area.x..b.area.right() {
@@ -44,17 +42,17 @@ pub(crate) fn render_client_overlay(
         }
     }
     match o {
-        ClientShellOverlay::Rename(v) => render_rename_overlay(b, v, p),
-        ClientShellOverlay::Help(v) => render_help_overlay(b, v, k, p, mobile_layout),
-        ClientShellOverlay::Navigator(v) => render_navigator_overlay(b, v, endpoints, p),
-        ClientShellOverlay::ContextMenu(_) | ClientShellOverlay::GlobalMenu(_) => None,
+        Overlay::Rename(v) => render_rename_overlay(b, v, p),
+        Overlay::Help(v) => render_help_overlay(b, v, k, p, mobile_layout),
+        Overlay::Navigator(v) => render_navigator_overlay(b, v, endpoints, p),
+        Overlay::ContextMenu(_) | Overlay::GlobalMenu(_) => None,
     }
 }
 
 pub(crate) fn render_global_menu(
     buffer: &mut Buffer,
     launcher: Rect,
-    menu: &ClientGlobalMenuOverlay,
+    menu: &GlobalMenuOverlay,
     palette: &Palette,
 ) -> Option<OverlayRender> {
     let items = super::super::global_menu::global_menu_items();
@@ -87,7 +85,7 @@ pub(crate) fn render_global_menu(
 
 pub(crate) fn render_context_menu(
     buffer: &mut Buffer,
-    menu: &ClientContextMenuOverlay,
+    menu: &ContextMenuOverlay,
     palette: &Palette,
 ) -> Option<OverlayRender> {
     let items = menu.items();
@@ -168,7 +166,7 @@ fn paint_menu_rows<'a>(
 
 fn render_rename_overlay(
     buffer: &mut Buffer,
-    rename: &ClientRenameOverlay,
+    rename: &RenameOverlay,
     palette: &Palette,
 ) -> Option<OverlayRender> {
     let layout = DialogLayout::centered(buffer.area, (56, 7), [8, 10, 12], Some(3))?;
@@ -202,8 +200,8 @@ fn render_rename_overlay(
 
 fn render_navigator_overlay(
     b: &mut Buffer,
-    n: &ClientNavigatorOverlay,
-    endpoints: &ClientShellEndpoint,
+    n: &NavigatorOverlay,
+    endpoints: &ShellEndpoint,
     p: &Palette,
 ) -> Option<OverlayRender> {
     let a = b.area;
@@ -223,7 +221,7 @@ fn render_navigator_overlay(
     let rows = super::navigator::navigator_rows(endpoints);
     let terminal_count = rows
         .iter()
-        .filter(|row| matches!(row.target, ClientNavigatorTarget::Pane { .. }))
+        .filter(|row| matches!(row.target, NavigatorTarget::Pane { .. }))
         .count();
     let count = format!(
         "{terminal_count} {}",
@@ -276,7 +274,7 @@ fn render_navigator_overlay(
     {
         let rect = Rect::new(body.x, body.y + (ix - scroll) as u16, row_width, 1);
         row_hits.push((rect, r.target.clone()));
-        let is_pane = matches!(r.target, ClientNavigatorTarget::Pane { .. });
+        let is_pane = matches!(r.target, NavigatorTarget::Pane { .. });
         let is_selected = ix == selected;
         let bg = if is_selected {
             p.accent
@@ -300,7 +298,7 @@ fn render_navigator_overlay(
             ""
         } else if rows
             .get(ix + 1)
-            .is_some_and(|next| matches!(next.target, ClientNavigatorTarget::Pane { .. }))
+            .is_some_and(|next| matches!(next.target, NavigatorTarget::Pane { .. }))
         {
             "├─ "
         } else {
@@ -489,7 +487,7 @@ fn help_lines(
 
 fn render_help_overlay(
     b: &mut Buffer,
-    h: &ClientHelpOverlay,
+    h: &HelpOverlay,
     k: &LiveKeybindConfig,
     p: &Palette,
     mobile_layout: bool,

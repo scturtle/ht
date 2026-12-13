@@ -1,6 +1,6 @@
 use super::*;
 
-fn workspaces(count: usize) -> ClientShellSnapshot {
+fn workspaces(count: usize) -> Snapshot {
     let mut projected = snapshot();
     projected.workspaces = (1..=count)
         .map(|number| {
@@ -13,23 +13,23 @@ fn workspaces(count: usize) -> ClientShellSnapshot {
     projected
 }
 
-fn preview_key(state: &mut ClientShellState, bytes: &[u8]) {
+fn preview_key(state: &mut ShellState, bytes: &[u8]) {
     let outcome = state.handle_input_bytes(bytes);
     assert!(outcome.actions.is_empty(), "{bytes:?}");
     assert!(outcome.requests.is_empty(), "{bytes:?}");
     assert!(outcome.repaint, "{bytes:?}");
 }
 
-fn enter_navigation(state: &mut ClientShellState) {
+fn enter_navigation(state: &mut ShellState) {
     if !state.mobile_layout_active() {
         state.compose(44, 28).expect("mobile layout");
     }
     preview_key(state, &[0x01]);
     preview_key(state, b"w");
-    assert_eq!(state.mode, ClientShellMode::Navigate);
+    assert_eq!(state.mode, ShellMode::Navigate);
 }
 
-fn assert_selected(state: &ClientShellState, workspace: &str) {
+fn assert_selected(state: &ShellState, workspace: &str) {
     assert_eq!(
         state.navigate_workspace_id,
         state.navigation_target(workspace)
@@ -38,7 +38,7 @@ fn assert_selected(state: &ClientShellState, workspace: &str) {
 
 #[test]
 fn empty_workspace_navigation_enter_exits_without_focusing() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
     let mut empty = workspaces(0);
     empty.tabs.clear();
     empty.panes.clear();
@@ -50,16 +50,16 @@ fn empty_workspace_navigation_enter_exits_without_focusing() {
     assert!(state.navigate_workspace_id.is_none());
     let enter = state.handle_input_bytes(b"\r");
     assert!(enter.actions.is_empty() && enter.requests.is_empty() && enter.repaint);
-    assert_eq!(state.mode, ClientShellMode::Terminal);
+    assert_eq!(state.mode, ShellMode::Terminal);
 }
 
 #[test]
 fn workspace_navigation_follows_snapshot_order() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
     let mut projected = workspaces(3);
     projected.workspaces.swap(1, 2);
     state.set_snapshot(Box::new(projected));
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     state.compose(100, 28).unwrap();
     enter_navigation(&mut state);
     for id in ["ws_3", "ws_2"] {
@@ -70,31 +70,31 @@ fn workspace_navigation_follows_snapshot_order() {
 
 #[test]
 fn picker_digits_follow_snapshot_order() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
     let mut projected = workspaces(3);
     projected.workspaces.swap(1, 2);
     state.set_snapshot(Box::new(projected));
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     state.compose(100, 28).unwrap();
     enter_navigation(&mut state);
 
     let outcome = state.handle_input_bytes(b"2");
     assert!(matches!(
         outcome.actions.as_slice(),
-        [ClientShellAction::Endpoint { request, .. }]
+        [ShellAction::Endpoint { request, .. }]
             if matches!(&request.action, crate::actions::Action::WorkspaceFocus(target)
                 if target.workspace_id == "ws_3")
     ));
-    assert_eq!(state.mode, ClientShellMode::Terminal);
+    assert_eq!(state.mode, ShellMode::Terminal);
 }
 
 #[test]
 fn active_preview_is_not_retargeted_by_deletion_or_reboot() {
     for invalidation in ["deleted", "boot"] {
-        let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+        let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
         let mut local = workspaces(2);
         state.set_snapshot(Box::new(local.clone()));
-        state.set_pane_surface(surface());
+        state.set_surface(surface());
         state.compose(100, 28).unwrap();
         enter_navigation(&mut state);
         preview_key(&mut state, b"\x1b[B");
@@ -111,34 +111,34 @@ fn active_preview_is_not_retargeted_by_deletion_or_reboot() {
         state.set_snapshot(Box::new(local));
         assert_eq!(state.navigate_workspace_id, selected);
         preview_key(&mut state, b"\r");
-        assert_eq!(state.mode, ClientShellMode::Navigate);
+        assert_eq!(state.mode, ShellMode::Navigate);
         assert!(state.visible_notice.is_some());
         for key in [b"W", b"D"] {
             preview_key(&mut state, key);
         }
         assert!(state.overlay.is_none());
-        assert_eq!(state.mode, ClientShellMode::Navigate);
+        assert_eq!(state.mode, ShellMode::Navigate);
         assert_eq!(state.workspace_action_id().as_deref(), Some("ws_1"));
     }
 }
 
-fn local_navigation_state(compact: bool) -> ClientShellState {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+fn local_navigation_state(compact: bool) -> ShellState {
+    let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
     state.config.palette = Palette::terminal();
     state.config.mobile_width_threshold = 100;
     state.set_snapshot(Box::new(workspaces(3)));
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     state.compose(if compact { 44 } else { 100 }, 28).unwrap();
     state
 }
 
-fn request_local_navigation(state: &mut ClientShellState, down: usize) -> String {
+fn request_local_navigation(state: &mut ShellState, down: usize) -> String {
     enter_navigation(state);
     for _ in 0..down {
         preview_key(state, b"\x1b[B");
     }
     let outcome = state.handle_input_bytes(b"\r");
-    let [ClientShellAction::Endpoint { request, .. }] = outcome.actions.as_slice() else {
+    let [ShellAction::Endpoint { request, .. }] = outcome.actions.as_slice() else {
         panic!("expected a local workspace focus request");
     };
     assert!(matches!(
@@ -148,7 +148,7 @@ fn request_local_navigation(state: &mut ClientShellState, down: usize) -> String
     request.id.clone()
 }
 
-fn assert_local_highlight(state: &mut ClientShellState, selected_id: &str) {
+fn assert_local_highlight(state: &mut ShellState, selected_id: &str) {
     let (cols, rows) = state.last_composed_size.unwrap_or((44, 28));
     state.compose(cols, rows).expect("frame");
     let target = state
@@ -165,7 +165,7 @@ fn assert_local_highlight(state: &mut ClientShellState, selected_id: &str) {
     assert_eq!(target, Some(selected_id));
 }
 
-fn set_local_focus(state: &mut ClientShellState, workspace_id: &str, revision: u64) {
+fn set_local_focus(state: &mut ShellState, workspace_id: &str, revision: u64) {
     let mut snapshot = workspaces(3);
     snapshot.revision = revision;
     snapshot.focused_workspace_id = Some(workspace_id.into());
@@ -175,7 +175,7 @@ fn set_local_focus(state: &mut ClientShellState, workspace_id: &str, revision: u
     state.set_snapshot(Box::new(snapshot));
     let mut frame = surface();
     frame.projection_revision = revision;
-    state.set_pane_surface(frame);
+    state.set_surface(frame);
 }
 
 #[test]
@@ -184,7 +184,7 @@ fn accepted_local_navigation_keeps_highlight_until_authoritative_focus() {
         for response_first in [false, true] {
             let mut state = local_navigation_state(compact);
             let request_id = request_local_navigation(&mut state, 2);
-            assert_eq!(state.mode, ClientShellMode::Terminal);
+            assert_eq!(state.mode, ShellMode::Terminal);
             assert!(state.navigate_workspace_id.is_none());
             assert_eq!(
                 state
@@ -198,9 +198,9 @@ fn accepted_local_navigation_keeps_highlight_until_authoritative_focus() {
             );
             assert_eq!(state.focused_pane_id().as_deref(), Some("pane_1"));
             assert_local_highlight(&mut state, "ws_3");
-            state.invalidate_pane_surface();
+            state.invalidate_surface();
             assert_local_highlight(&mut state, "ws_3");
-            state.set_pane_surface(surface());
+            state.set_surface(surface());
             if response_first {
                 state.handle_endpoint_result(
                     "boot-1",
@@ -290,7 +290,7 @@ fn pending_navigation_highlight_does_not_survive_identity_changes() {
         assert!(state.pending_workspace_highlight.is_none(), "{change}");
         let mut frame = surface();
         frame.boot_id = state.endpoint.snapshot.as_ref().unwrap().boot_id.clone();
-        state.set_pane_surface(frame);
+        state.set_surface(frame);
         assert_local_highlight(&mut state, "ws_1");
     }
 }
@@ -305,7 +305,7 @@ fn navigation_highlight_yields_to_new_intent() {
     assert_local_highlight(&mut state, "ws_1");
 
     request_local_navigation(&mut state, 2);
-    let mut unrelated = ClientShellInput::default();
+    let mut unrelated = InputOutcome::default();
     state.push_endpoint_method(
         crate::actions::Action::PaneScroll(crate::actions::PaneScrollParams {
             pane_id: state.endpoint.snapshot.as_ref().unwrap().panes[0]
@@ -315,12 +315,12 @@ fn navigation_highlight_yields_to_new_intent() {
         }),
         &mut unrelated,
     );
-    let [ClientShellAction::Endpoint { request, .. }] = unrelated.actions.as_slice() else {
+    let [ShellAction::Endpoint { request, .. }] = unrelated.actions.as_slice() else {
         panic!("expected unrelated request");
     };
     state.cancel_endpoint_request(&request.id);
     assert_local_highlight(&mut state, "ws_3");
-    let mut focus = ClientShellInput::default();
+    let mut focus = InputOutcome::default();
     state.push_endpoint_method(
         crate::actions::Action::WorkspaceFocus(crate::actions::WorkspaceTarget {
             workspace_id: "ws_2".into(),
@@ -336,20 +336,19 @@ fn direct_pane_focus_repaints_when_releasing_a_workspace_highlight() {
 
     for pending in [false, true] {
         let mut state = local_navigation_state(false);
-        state.config.keybinds = ClientShellConfig::from_config(&config).keybinds;
+        state.config.keybinds = ShellConfig::from_config(&config).keybinds;
         if pending {
             request_local_navigation(&mut state, 2);
             assert_local_highlight(&mut state, "ws_3");
         }
 
         // Direct bindings do not inherit the repaint from leaving prefix mode.
-        let outcome =
-            state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
-                KeyCode::Char('1'),
-                KeyModifiers::CONTROL | KeyModifiers::ALT,
-            ))]);
+        let outcome = state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
+            KeyCode::Char('1'),
+            KeyModifiers::CONTROL | KeyModifiers::ALT,
+        ))]);
         assert!(
-            matches!(outcome.actions.as_slice(), [ClientShellAction::Endpoint { request, .. }]
+            matches!(outcome.actions.as_slice(), [ShellAction::Endpoint { request, .. }]
             if matches!(&request.action, crate::actions::Action::PaneFocus(params)
                 if params.pane_id == "pane_1"))
         );
@@ -406,7 +405,7 @@ fn navigation_highlight_ends_for_noop_focus_and_focused_creation() {
         ] {
             let mut state = local_navigation_state(false);
             request_local_navigation(&mut state, 2);
-            let mut outcome = ClientShellInput::default();
+            let mut outcome = InputOutcome::default();
             state.push_endpoint_method(method, &mut outcome);
             assert_eq!(state.pending_workspace_highlight.is_none(), focus);
             assert_local_highlight(&mut state, if focus { "ws_1" } else { "ws_3" });
@@ -426,7 +425,7 @@ fn kitty_ctrl_bracket_leaves_navigation_like_esc() {
 
     preview_key(&mut state, KITTY_CTRL_BRACKET);
 
-    assert_eq!(state.mode, ClientShellMode::Terminal);
+    assert_eq!(state.mode, ShellMode::Terminal);
     assert!(state.navigate_workspace_id.is_none());
 }
 
@@ -454,6 +453,6 @@ fn kitty_ctrl_shift_bracket_keeps_navigation_open() {
 
     state.handle_input_bytes(KITTY_CTRL_SHIFT_BRACKET);
 
-    assert_eq!(state.mode, ClientShellMode::Navigate);
+    assert_eq!(state.mode, ShellMode::Navigate);
     assert_selected(&state, "ws_1");
 }

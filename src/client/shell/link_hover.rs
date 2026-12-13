@@ -1,5 +1,5 @@
 use super::*;
-use crate::protocol::{PaneSurfacePane, SurfaceRect};
+use crate::protocol::{SurfacePane, SurfaceRect};
 use crossterm::event::{KeyModifiers, MouseEvent, MouseEventKind};
 
 /// Only web URLs are eligible for host opening; paths and other schemes stay local.
@@ -16,7 +16,7 @@ struct LinkHoverTarget {
 }
 
 impl LinkHoverTarget {
-    fn matches_pane(&self, pane: &PaneSurfacePane) -> bool {
+    fn matches_pane(&self, pane: &SurfacePane) -> bool {
         self.pane_id == pane.pane_id
             && self.source_rect == pane.inner_rect
             && self.content_revision == pane.content_revision
@@ -46,13 +46,13 @@ pub(super) struct LinkHover {
     pub(super) regions: Vec<LinkRegion>,
 }
 
-impl ClientShellState {
+impl ShellState {
     pub(super) fn clear_link_hover(&mut self) -> bool {
         self.link_hover.take().is_some()
     }
 
-    fn link_surface(&self) -> Option<&PaneSurfaceFrame> {
-        if self.mode != ClientShellMode::Terminal
+    fn link_surface(&self) -> Option<&Surface> {
+        if self.mode != ShellMode::Terminal
             || self.overlay.is_some()
             || self.outer_focused == Some(false)
             || self.chrome_drag.is_some()
@@ -60,13 +60,13 @@ impl ClientShellState {
         {
             return None;
         }
-        let surface = self.pane_surface.as_ref()?;
+        let surface = self.surface.as_ref()?;
         let snapshot = self.endpoint.snapshot.as_ref()?;
         (surface.boot_id == snapshot.boot_id && surface.projection_revision == snapshot.revision)
             .then_some(surface)
     }
 
-    fn link_pane_at(&self, mouse: MouseEvent) -> Option<(&FrameData, &PaneHit, &PaneSurfacePane)> {
+    fn link_pane_at(&self, mouse: MouseEvent) -> Option<(&FrameData, &PaneHit, &SurfacePane)> {
         let surface = self.link_surface()?;
         let point = (mouse.column, mouse.row);
         if contains(self.hits.notification_toast, point) {
@@ -105,7 +105,7 @@ impl ClientShellState {
     pub(super) fn open_surface_link(
         &mut self,
         mouse: MouseEvent,
-        outcome: &mut ClientShellInput,
+        outcome: &mut InputOutcome,
     ) -> bool {
         let Some((frame, hit, pane)) = self.link_pane_at(mouse) else {
             return false;
@@ -119,11 +119,11 @@ impl ClientShellState {
         };
         self.selection.last_click = None;
         self.url_click_consumes_until_up = true;
-        outcome.actions.push(ClientShellAction::OpenSafeWebUrl(uri));
+        outcome.actions.push(ShellAction::OpenSafeWebUrl(uri));
         true
     }
 
-    pub(super) fn update_link_hover(&mut self, mouse: MouseEvent, outcome: &mut ClientShellInput) {
+    pub(super) fn update_link_hover(&mut self, mouse: MouseEvent, outcome: &mut InputOutcome) {
         if mouse.kind != MouseEventKind::Moved || !mouse.modifiers.contains(KeyModifiers::CONTROL) {
             outcome.repaint |= self.clear_link_hover();
             return;

@@ -13,10 +13,9 @@ use super::{
 use crate::ghostty::{KittyImagePlacement, KittyPlacementRenderInfo};
 use crate::layout::PaneId;
 #[cfg(test)]
-use crate::protocol::SurfaceGraphicsFormat;
+use crate::protocol::GraphicsFormat;
 use crate::protocol::{
-    SurfaceGraphicsAsset, SurfaceGraphicsAssetKey, SurfaceGraphicsPlacement, SurfaceGraphicsScene,
-    SurfaceGraphicsSource,
+    GraphicsAsset, GraphicsAssetKey, GraphicsPlacement, GraphicsScene, GraphicsSource,
 };
 
 pub(crate) const MAX_SURFACE_GRAPHICS_PLACEMENTS: usize = 4_096;
@@ -25,23 +24,23 @@ const MAX_OFFSCREEN_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct DeliveryCache {
-    assets: HashSet<SurfaceGraphicsAssetKey>,
+    assets: HashSet<GraphicsAssetKey>,
     /// Delivered terminal images without a placement, most recently visible first.
-    offscreen: Vec<SurfaceGraphicsAssetKey>,
+    offscreen: Vec<GraphicsAssetKey>,
     pending: bool,
 }
 
 pub(crate) type SourceFiles =
-    HashMap<SurfaceGraphicsAssetKey, Arc<crate::pane_graphics_files::OwnedExport>>;
+    HashMap<GraphicsAssetKey, Arc<crate::pane_graphics_files::OwnedExport>>;
 
 impl DeliveryCache {
-    pub(crate) fn contains(&self, key: &SurfaceGraphicsAssetKey) -> bool {
+    pub(crate) fn contains(&self, key: &GraphicsAssetKey) -> bool {
         self.assets.contains(key)
     }
 
     /// A synchronized pane still displays these already-delivered assets even
     /// if its live parser has removed/replaced them inside an unfinished update.
-    pub(crate) fn retain_committed(&mut self, key: &SurfaceGraphicsAssetKey) {
+    pub(crate) fn retain_committed(&mut self, key: &GraphicsAssetKey) {
         self.assets.insert(key.clone());
     }
 
@@ -65,10 +64,7 @@ impl Occlusion {
 
     /// Visible pieces for each placement in a frame. When cropping would exceed
     /// the frame's piece budget, touched images are hidden whole instead.
-    fn frame_pieces(
-        &self,
-        placements: &[(&SurfaceGraphicsPlacement, (u16, u16))],
-    ) -> Vec<Vec<GridPiece>> {
+    fn frame_pieces(&self, placements: &[(&GraphicsPlacement, (u16, u16))]) -> Vec<Vec<GridPiece>> {
         let mut extra_budget = MAX_EXTRA_CROP_PIECES;
         let mut pieces = Vec::with_capacity(placements.len());
         for &(placement, origin) in placements {
@@ -95,7 +91,7 @@ impl Occlusion {
     /// or returns `None` when that would take more than `limit` pieces.
     fn visible_pieces(
         &self,
-        placement: &SurfaceGraphicsPlacement,
+        placement: &GraphicsPlacement,
         origin: (u16, u16),
         limit: usize,
     ) -> Option<Vec<GridPiece>> {
@@ -146,7 +142,7 @@ struct GridPiece {
 }
 
 impl GridPiece {
-    fn whole(placement: &SurfaceGraphicsPlacement) -> Self {
+    fn whole(placement: &GraphicsPlacement) -> Self {
         Self {
             col: 0,
             row: 0,
@@ -184,9 +180,9 @@ impl GridPiece {
 #[derive(Debug, Default)]
 pub(crate) struct ClientState {
     scope: String,
-    scene: SurfaceGraphicsScene,
-    display_scene: SurfaceGraphicsScene,
-    assets: HashMap<SurfaceGraphicsAssetKey, Arc<[u8]>>,
+    scene: GraphicsScene,
+    display_scene: GraphicsScene,
+    assets: HashMap<GraphicsAssetKey, Arc<[u8]>>,
     host: HostGraphicsCache,
     reset_pending: bool,
     stale_images: Vec<u32>,
@@ -210,7 +206,7 @@ pub(crate) fn collect_scene(
     retained: &[ScenePane<'_>],
     cell_size: HostCellSize,
     delivered: &DeliveryCache,
-) -> (SurfaceGraphicsScene, DeliveryCache, SourceFiles) {
+) -> (GraphicsScene, DeliveryCache, SourceFiles) {
     collect_scene_with_limit(
         surface,
         retained,
@@ -228,10 +224,10 @@ pub(crate) fn collect_scene_with_limit(
     cell_size: HostCellSize,
     delivered: &DeliveryCache,
     placement_limit: usize,
-) -> (SurfaceGraphicsScene, DeliveryCache, SourceFiles) {
+) -> (GraphicsScene, DeliveryCache, SourceFiles) {
     if !cell_size.is_known() {
         return (
-            SurfaceGraphicsScene::default(),
+            GraphicsScene::default(),
             DeliveryCache::default(),
             SourceFiles::default(),
         );
@@ -270,7 +266,7 @@ pub(crate) fn collect_scene_with_limit(
     );
 
     let mut placements = Vec::new();
-    let mut asset_data = HashMap::<SurfaceGraphicsAssetKey, Vec<u8>>::new();
+    let mut asset_data = HashMap::<GraphicsAssetKey, Vec<u8>>::new();
     let mut sources = SourceFiles::default();
     for mut placement in host_placements {
         if placements.len() == placement_limit.min(MAX_SURFACE_GRAPHICS_PLACEMENTS) {
@@ -285,7 +281,7 @@ pub(crate) fn collect_scene_with_limit(
         let Some(&pane_id) = public_ids.get(&placement.pane_id) else {
             continue;
         };
-        let source = SurfaceGraphicsSource {
+        let source = GraphicsSource {
             pane_id: pane_id.to_owned(),
             image_id: *image_id,
         };
@@ -301,7 +297,7 @@ pub(crate) fn collect_scene_with_limit(
                 .entry(asset.clone())
                 .or_insert_with(|| std::mem::take(&mut placement.placement.data));
         }
-        placements.push(SurfaceGraphicsPlacement {
+        placements.push(GraphicsPlacement {
             asset,
             logical_placement_id: placement.placement.placement_id,
             x: clipped.x,
@@ -354,7 +350,7 @@ pub(crate) fn collect_scene_with_limit(
             continue;
         }
         payload_bytes = payload_bytes.saturating_add(encoded_size);
-        assets.push(SurfaceGraphicsAsset {
+        assets.push(GraphicsAsset {
             key: key.clone(),
             data,
         });
@@ -371,7 +367,7 @@ pub(crate) fn collect_scene_with_limit(
     });
     sources.retain(|key, _| next.assets.contains(key));
     (
-        SurfaceGraphicsScene {
+        GraphicsScene {
             assets,
             placements,
             retained_assets: offscreen,
@@ -387,8 +383,8 @@ fn offscreen_assets(
     retained: &[ScenePane<'_>],
     public_panes: &HashMap<&str, PaneId>,
     delivered: &DeliveryCache,
-    visible: &HashSet<SurfaceGraphicsAssetKey>,
-) -> Vec<SurfaceGraphicsAssetKey> {
+    visible: &HashSet<GraphicsAssetKey>,
+) -> Vec<GraphicsAssetKey> {
     let mut newly_hidden = delivered
         .assets
         .iter()
@@ -402,7 +398,7 @@ fn offscreen_assets(
         .iter()
         .map(|key| &key.source)
         .collect::<HashSet<_>>();
-    let mut candidates_by_pane = HashMap::<PaneId, Vec<&SurfaceGraphicsAssetKey>>::new();
+    let mut candidates_by_pane = HashMap::<PaneId, Vec<&GraphicsAssetKey>>::new();
     let candidates = newly_hidden
         .into_iter()
         .chain(&delivered.offscreen)
@@ -450,11 +446,8 @@ fn offscreen_assets(
     offscreen
 }
 
-fn asset_key(
-    source: SurfaceGraphicsSource,
-    placement: &KittyImagePlacement,
-) -> SurfaceGraphicsAssetKey {
-    SurfaceGraphicsAssetKey {
+fn asset_key(source: GraphicsSource, placement: &KittyImagePlacement) -> GraphicsAssetKey {
+    GraphicsAssetKey {
         source,
         image_width: placement.image_width,
         image_height: placement.image_height,
@@ -469,7 +462,7 @@ impl ClientState {
         Self::default()
     }
 
-    fn image_id(&self, key: &SurfaceGraphicsAssetKey) -> u32 {
+    fn image_id(&self, key: &GraphicsAssetKey) -> u32 {
         native_host_image_id(&self.scope, key)
     }
 
@@ -478,8 +471,8 @@ impl ClientState {
             return;
         }
         self.scope = scope.to_owned();
-        self.scene = SurfaceGraphicsScene::default();
-        self.display_scene = SurfaceGraphicsScene::default();
+        self.scene = GraphicsScene::default();
+        self.display_scene = GraphicsScene::default();
         self.assets.clear();
         self.stale_images.clear();
         self.reset_pending = true;
@@ -494,7 +487,7 @@ impl ClientState {
         }
     }
 
-    pub(crate) fn set_scene(&mut self, mut scene: SurfaceGraphicsScene) {
+    pub(crate) fn set_scene(&mut self, mut scene: GraphicsScene) {
         let placed = scene
             .placements
             .iter()
@@ -655,7 +648,7 @@ impl ClientState {
     }
 }
 
-fn native_host_image_id(scope: &str, key: &SurfaceGraphicsAssetKey) -> u32 {
+fn native_host_image_id(scope: &str, key: &GraphicsAssetKey) -> u32 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     scope.hash(&mut hasher);
     key.source.hash(&mut hasher);
@@ -665,7 +658,7 @@ fn native_host_image_id(scope: &str, key: &SurfaceGraphicsAssetKey) -> u32 {
 
 fn client_host_piece(
     scope: &str,
-    placement: &SurfaceGraphicsPlacement,
+    placement: &GraphicsPlacement,
     origin: (u16, u16),
     cell_size: HostCellSize,
     piece: GridPiece,
@@ -794,7 +787,7 @@ fn piece_source_span(
     }
 }
 
-fn image_signature_from_asset(key: &SurfaceGraphicsAssetKey) -> ImageSignature {
+fn image_signature_from_asset(key: &GraphicsAssetKey) -> ImageSignature {
     ImageSignature {
         image_width: key.image_width,
         image_height: key.image_height,

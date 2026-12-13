@@ -52,7 +52,7 @@ fn graphics_over_budget_finish_without_another_input_or_core_event() {
         channels: HashMap::new(),
         document_version: 1,
         exit_when_empty: false,
-        size: ClientSurfaceSize {
+        size: SurfaceSize {
             cols: 120,
             rows: 40,
         },
@@ -74,7 +74,7 @@ fn graphics_over_budget_finish_without_another_input_or_core_event() {
         messages
             .into_iter()
             .filter_map(|m| match m {
-                CoreEvent::PaneSurface(surface) => Some(surface.graphics.assets.len()),
+                CoreEvent::Surface(surface) => Some(surface.graphics.assets.len()),
                 _ => None,
             })
             .sum::<usize>()

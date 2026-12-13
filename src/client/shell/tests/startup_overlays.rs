@@ -2,11 +2,11 @@ use super::*;
 
 #[test]
 fn startup_config_diagnostics_are_client_rendered_and_survive_core_reconnect() {
-    let config = ClientShellConfig::from_config(&Config::default())
+    let config = ShellConfig::from_config(&Config::default())
         .with_startup_config_diagnostic(Some("local config warning".into()));
-    let mut state = ClientShellState::new(config);
+    let mut state = ShellState::new(config);
     state.set_snapshot(Box::new(snapshot()));
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     let frame = state.compose(106, 20).expect("diagnostic frame");
     assert!(frame_rows(&frame)
         .iter()
@@ -26,7 +26,7 @@ fn startup_config_diagnostics_are_client_rendered_and_survive_core_reconnect() {
 fn config_diagnostic_offsets_the_endpoint_notice() {
     let mut state = state_with_snapshot(snapshot());
     state.config.toast.position = crate::config::ToastPosition::TopRight;
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     assert!(state.receive_endpoint_error("Input rejected".into()));
 
     for diagnostic in ["one-line warning", "first warning\nsecond warning"] {
@@ -42,17 +42,17 @@ fn local_reload_keeps_key_diagnostics_and_ignores_retired_commands() {
         "[keys]\nprefix = 'ctrl+a'\n[[keys.command]]\nkey = 'f8'\ncommand = 'local-only'",
     )
     .unwrap();
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&initial));
+    let mut state = ShellState::new(ShellConfig::from_config(&initial));
     let mut projection = snapshot();
     state.set_snapshot(Box::new(projection.clone()));
     assert_eq!(state.config.keybinds.prefix, initial.prefix_keys());
     assert!(state.visible_notice.is_none());
 
     // Routine projection updates cannot replace the local keymap or reset an active prefix.
-    state.mode = ClientShellMode::Prefix;
+    state.mode = ShellMode::Prefix;
     projection.revision += 1;
     state.set_snapshot(Box::new(projection));
-    assert_eq!(state.mode, ClientShellMode::Prefix);
+    assert_eq!(state.mode, ShellMode::Prefix);
     assert_eq!(state.config.keybinds.prefix, initial.prefix_keys());
 
     let _guard = crate::config::test_config_env_lock().lock().unwrap();

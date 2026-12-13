@@ -8,7 +8,7 @@ use std::io;
 use std::os::fd::AsRawFd;
 use tokio::sync::mpsc;
 
-use super::ClientLoopEvent;
+use super::LoopEvent;
 use crate::raw_input::RawInputByteFramer;
 
 /// Joined before TerminalGuard restores the tty so it cannot consume the outer
@@ -57,7 +57,7 @@ impl Drop for StdinReader {
 /// This runs on a dedicated thread because stdin reading is blocking.
 /// The main loop translates batches into semantic pane input and host metadata.
 pub fn stdin_reader_loop(
-    event_tx: mpsc::Sender<ClientLoopEvent>,
+    event_tx: mpsc::Sender<LoopEvent>,
     should_quit: &Arc<AtomicBool>,
     host_color_replies_expected: Arc<AtomicU64>,
     host_cell_size_query_sent: bool,
@@ -144,7 +144,7 @@ pub fn stdin_reader_loop(
 /// testable off-tty.
 fn flush_idle_input(
     framer: &mut crate::raw_input::RawInputByteFramer,
-    event_tx: &mpsc::Sender<ClientLoopEvent>,
+    event_tx: &mpsc::Sender<LoopEvent>,
     should_quit: &AtomicBool,
     mouse_capture: bool,
     sgr_pixels: bool,
@@ -178,7 +178,7 @@ fn flush_idle_input(
 
 fn send_unix_input_chunks(
     chunks: Vec<Vec<u8>>,
-    event_tx: &mpsc::Sender<ClientLoopEvent>,
+    event_tx: &mpsc::Sender<LoopEvent>,
     pending_palette: &mut Vec<Vec<u8>>,
     sgr_pixels: bool,
     geometry: Option<crate::client::host_terminal::HostGeometry>,
@@ -227,26 +227,24 @@ fn classify_unix_input(
     data: Vec<u8>,
     sgr_pixels: bool,
     geometry: Option<crate::client::host_terminal::HostGeometry>,
-) -> Option<ClientLoopEvent> {
+) -> Option<LoopEvent> {
     if sgr_pixels {
         if let Some(report) = crate::raw_input::parse_sgr_mouse_report(&data) {
-            return geometry.map(|geometry| ClientLoopEvent::PixelMouse(report, geometry));
+            return geometry.map(|geometry| LoopEvent::PixelMouse(report, geometry));
         }
     }
-    Some(ClientLoopEvent::StdinInput(data))
+    Some(LoopEvent::StdinInput(data))
 }
 
 fn flush_unix_palette_input(
-    event_tx: &mpsc::Sender<ClientLoopEvent>,
+    event_tx: &mpsc::Sender<LoopEvent>,
     pending_palette: &mut Vec<Vec<u8>>,
 ) -> bool {
     if pending_palette.is_empty() {
         return true;
     }
     let data = std::mem::take(pending_palette).concat();
-    event_tx
-        .blocking_send(ClientLoopEvent::StdinInput(data))
-        .is_ok()
+    event_tx.blocking_send(LoopEvent::StdinInput(data)).is_ok()
 }
 
 fn stdin_read_ready<R: AsRawFd>(reader: &R, timeout_ms: i32) -> Option<bool> {
@@ -281,12 +279,11 @@ mod tests {
     fn closed_ui_receiver_unblocks_a_backpressured_stdin_reader_before_join() {
         let quit = Arc::new(AtomicBool::new(false));
         let (tx, rx) = tokio::sync::mpsc::channel(1);
-        tx.try_send(super::ClientLoopEvent::StdinInput(vec![1]))
-            .unwrap();
+        tx.try_send(super::LoopEvent::StdinInput(vec![1])).unwrap();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let reader = super::StdinReader::spawn(Arc::clone(&quit), move || {
             assert!(tx
-                .blocking_send(super::ClientLoopEvent::StdinInput(vec![2]))
+                .blocking_send(super::LoopEvent::StdinInput(vec![2]))
                 .is_err());
             done_tx.send(()).unwrap();
         });
@@ -357,9 +354,9 @@ mod tests {
     #[test]
     fn stdin_input_event_carries_raw_bytes() {
         let data = vec![0x1b, b'[', b'A']; // Up arrow escape sequence
-        let event = ClientLoopEvent::StdinInput(data.clone());
+        let event = LoopEvent::StdinInput(data.clone());
         match event {
-            ClientLoopEvent::StdinInput(d) => assert_eq!(d, data),
+            LoopEvent::StdinInput(d) => assert_eq!(d, data),
             _ => panic!("expected StdinInput event"),
         }
     }
@@ -368,7 +365,7 @@ mod tests {
     fn pixel_mouse_classification_is_narrow_and_uses_read_geometry() {
         let geometry = crate::client::host_terminal::HostGeometry::new(80, 24, 800, 480).unwrap();
         let report = b"\x1b[<35;321;241M".to_vec();
-        let Some(ClientLoopEvent::PixelMouse(data, captured)) =
+        let Some(LoopEvent::PixelMouse(data, captured)) =
             classify_unix_input(report.clone(), true, Some(geometry))
         else {
             panic!("expected dedicated pixel mouse event");
@@ -378,7 +375,7 @@ mod tests {
             crate::raw_input::parse_sgr_mouse_report(&report)
         );
         assert_eq!(captured, geometry);
-        let Some(ClientLoopEvent::StdinInput(cell_report)) =
+        let Some(LoopEvent::StdinInput(cell_report)) =
             classify_unix_input(report.clone(), false, Some(geometry))
         else {
             panic!("unconfirmed host pixel mode must keep cell reports on the raw path");
@@ -392,7 +389,7 @@ mod tests {
             b"\x1b_Gi=7;unrelated\x1b\\".as_slice(),
             b"\x1b[<35;2;3Mtail".as_slice(),
         ] {
-            let Some(ClientLoopEvent::StdinInput(data)) =
+            let Some(LoopEvent::StdinInput(data)) =
                 classify_unix_input(raw.to_vec(), true, Some(geometry))
             else {
                 panic!("unrelated input must remain raw");
@@ -424,7 +421,7 @@ mod tests {
         assert!(rx.try_recv().is_err());
 
         assert!(flush_unix_palette_input(&tx, &mut pending));
-        let ClientLoopEvent::StdinInput(data) = rx.try_recv().unwrap() else {
+        let LoopEvent::StdinInput(data) = rx.try_recv().unwrap() else {
             panic!("expected palette input batch");
         };
         assert_eq!(

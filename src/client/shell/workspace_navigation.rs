@@ -20,7 +20,7 @@ impl WorkspaceNavigationTarget {
     }
 }
 
-impl ClientShellState {
+impl ShellState {
     pub(crate) fn tick_workspace_highlight(&mut self, now: std::time::Instant) -> bool {
         if self
             .pending_workspace_highlight
@@ -121,7 +121,7 @@ impl ClientShellState {
         self.reveal_mobile_workspace = true;
     }
 
-    pub(super) fn accept_navigate_workspace(&mut self, outcome: &mut ClientShellInput) {
+    pub(super) fn accept_navigate_workspace(&mut self, outcome: &mut InputOutcome) {
         let Some(target) = self.navigate_workspace_id.clone() else {
             self.mode = self.copy_or_terminal_mode();
             outcome.repaint = true;
@@ -142,8 +142,7 @@ impl ClientShellState {
             outcome,
         );
         // Only retain a highlight if a focus request was actually enqueued.
-        if let Some(ClientShellAction::Endpoint { request, .. }) = outcome.actions.get(action_index)
-        {
+        if let Some(ShellAction::Endpoint { request, .. }) = outcome.actions.get(action_index) {
             self.pending_workspace_highlight = Some(PendingWorkspaceHighlight {
                 target,
                 request_id: request.id.clone(),
@@ -152,7 +151,7 @@ impl ClientShellState {
             });
             self.reconcile_pending_workspace_highlight();
         }
-        self.mode = ClientShellMode::Terminal;
+        self.mode = ShellMode::Terminal;
         self.navigate_workspace_id = None;
         outcome.repaint = true;
     }

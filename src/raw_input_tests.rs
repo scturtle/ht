@@ -10,20 +10,20 @@ fn focus_and_unsolicited_appearance_do_not_arm_the_query_window() {
     assert!(matches!(
         events.as_slice(),
         [
-            RawInputEvent::OuterFocusGained,
-            RawInputEvent::Unsupported,
-            RawInputEvent::Unsupported
+            InputEvent::OuterFocusGained,
+            InputEvent::Unsupported,
+            InputEvent::Unsupported
         ]
     ));
     assert!(framer.push(b"\x1b").is_empty());
     assert_eq!(framer.flush_timeout(), vec![b"\x1b".to_vec()]);
 }
 
-/// Parse raw terminal input bytes into a list of `RawInputEvent`s.
+/// Parse raw terminal input bytes into a list of `InputEvent`s.
 ///
 /// This directly extracts events without going through a channel, making it
 /// suitable for synchronous use.
-pub fn parse_raw_input_bytes_sync(data: &[u8]) -> Vec<RawInputEvent> {
+pub fn parse_raw_input_bytes_sync(data: &[u8]) -> Vec<InputEvent> {
     let mut framer = RawInputFramer::default();
     let mut events = framer.push(data);
     events.extend(framer.flush_timeout());
@@ -54,23 +54,23 @@ pub(crate) struct RawInputFramer {
 }
 
 impl RawInputFramer {
-    pub(crate) fn push(&mut self, data: &[u8]) -> Vec<RawInputEvent> {
+    pub(crate) fn push(&mut self, data: &[u8]) -> Vec<InputEvent> {
         events_from_framed_chunks(self.byte_framer.push(data))
     }
 
-    pub(crate) fn flush_timeout(&mut self) -> Vec<RawInputEvent> {
+    pub(crate) fn flush_timeout(&mut self) -> Vec<InputEvent> {
         events_from_framed_chunks(self.byte_framer.flush_timeout())
     }
 }
 
 pub(crate) fn events_require_host_surface_redraw(
-    events: &[RawInputEvent],
+    events: &[InputEvent],
     redraw_on_focus_gained: bool,
 ) -> bool {
     redraw_on_focus_gained
         && events
             .iter()
-            .any(|event| matches!(event, RawInputEvent::OuterFocusGained))
+            .any(|event| matches!(event, InputEvent::OuterFocusGained))
 }
 
 impl RawInputByteFramer {
@@ -87,8 +87,8 @@ impl RawInputByteFramer {
     }
 }
 
-fn assert_raw_key(event: RawInputEvent, code: KeyCode, modifiers: KeyModifiers) {
-    let RawInputEvent::Key(key) = event else {
+fn assert_raw_key(event: InputEvent, code: KeyCode, modifiers: KeyModifiers) {
+    let InputEvent::Key(key) = event else {
         panic!("expected key");
     };
     assert_eq!(key.code, code);
@@ -150,8 +150,7 @@ fn parse_fixture_modifiers(value: &str) -> KeyModifiers {
 
 #[test]
 fn parses_kitty_shift_letter_release() {
-    let (RawInputEvent::Key(key), consumed) = extract_one_event(b"\x1b[108:76;2:3u").unwrap()
-    else {
+    let (InputEvent::Key(key), consumed) = extract_one_event(b"\x1b[108:76;2:3u").unwrap() else {
         panic!("expected key");
     };
     assert_eq!(consumed, 13);
@@ -163,7 +162,7 @@ fn parses_kitty_shift_letter_release() {
 
 #[test]
 fn parses_bracketed_paste() {
-    let (RawInputEvent::Paste(text), consumed) =
+    let (InputEvent::Paste(text), consumed) =
         extract_one_event(b"\x1b[200~hello\x1b[201~rest").unwrap()
     else {
         panic!("expected paste");
@@ -208,8 +207,7 @@ fn sgr_mouse_report_parser_accepts_only_complete_reports() {
 
 #[test]
 fn parses_sgr_mouse() {
-    let (RawInputEvent::Mouse(mouse), consumed) = extract_one_event(b"\x1b[<0;20;10M").unwrap()
-    else {
+    let (InputEvent::Mouse(mouse), consumed) = extract_one_event(b"\x1b[<0;20;10M").unwrap() else {
         panic!("expected mouse");
     };
     assert_eq!(consumed, 11);
@@ -223,7 +221,7 @@ fn parses_sgr_mouse() {
 fn parses_default_mouse_encoding() {
     let mut framer = RawInputFramer::default();
     let events = framer.push(b"\x1b[MCN1");
-    let [RawInputEvent::Mouse(mouse)] = events.as_slice() else {
+    let [InputEvent::Mouse(mouse)] = events.as_slice() else {
         panic!("expected one mouse event");
     };
     assert_eq!(mouse.kind, MouseEventKind::Moved);
@@ -237,7 +235,7 @@ fn rejected_default_mouse_frame_preserves_trailing_input() {
     let events = framer.push(b"\x1b[M\x82AAx");
 
     assert_eq!(events.len(), 2);
-    assert!(matches!(events[0], RawInputEvent::Unsupported));
+    assert!(matches!(events[0], InputEvent::Unsupported));
     assert_raw_key(
         events.into_iter().nth(1).unwrap(),
         KeyCode::Char('x'),
@@ -251,7 +249,7 @@ fn parses_extended_button_drag_as_mouse_motion() {
         b"\x1b[<160;20;10M".as_slice(),
         b"\x1b[<161;20;10M".as_slice(),
     ] {
-        let (RawInputEvent::Mouse(mouse), _) = extract_one_event(input).unwrap() else {
+        let (InputEvent::Mouse(mouse), _) = extract_one_event(input).unwrap() else {
             panic!("expected mouse");
         };
         assert_eq!(mouse.kind, MouseEventKind::Moved);
@@ -271,7 +269,7 @@ fn parses_sgr_mouse_observable_modifiers() {
     ];
 
     for (input, expected) in cases {
-        let (RawInputEvent::Mouse(mouse), _) = extract_one_event(input).unwrap() else {
+        let (InputEvent::Mouse(mouse), _) = extract_one_event(input).unwrap() else {
             panic!("expected mouse");
         };
         assert_eq!(mouse.modifiers, expected);
@@ -281,7 +279,7 @@ fn parses_sgr_mouse_observable_modifiers() {
 
 #[test]
 fn parses_host_default_color_response_with_st() {
-    let (RawInputEvent::HostDefaultColor { kind, color }, consumed) =
+    let (InputEvent::HostDefaultColor { kind, color }, consumed) =
         extract_one_event(b"\x1b]10;rgb:cccc/dddd/eeee\x1b\\").unwrap()
     else {
         panic!("expected host color response");
@@ -300,7 +298,7 @@ fn parses_host_default_color_response_with_st() {
 
 #[test]
 fn parses_host_default_color_response_with_bel() {
-    let (RawInputEvent::HostDefaultColor { kind, color }, consumed) =
+    let (InputEvent::HostDefaultColor { kind, color }, consumed) =
         extract_one_event(b"\x1b]11;#112233\x07").unwrap()
     else {
         panic!("expected host color response");
@@ -319,7 +317,7 @@ fn parses_host_default_color_response_with_bel() {
 
 #[test]
 fn parses_host_palette_color_response() {
-    let (RawInputEvent::HostPaletteColors { colors }, consumed) =
+    let (InputEvent::HostPaletteColors { colors }, consumed) =
         extract_one_event(b"\x1b]4;7;rgb:1111/2222/3333\x1b\\").unwrap()
     else {
         panic!("expected host palette response");
@@ -340,7 +338,7 @@ fn parses_host_palette_color_response() {
 
 #[test]
 fn parses_legacy_up_arrow() {
-    let (RawInputEvent::Key(key), consumed) = extract_one_event(b"\x1b[A").unwrap() else {
+    let (InputEvent::Key(key), consumed) = extract_one_event(b"\x1b[A").unwrap() else {
         panic!("expected key");
     };
     assert_eq!(consumed, 3);
@@ -351,11 +349,11 @@ fn parses_legacy_up_arrow() {
 fn parses_outer_focus_events() {
     let (event, consumed) = extract_one_event(b"\x1b[I").unwrap();
     assert_eq!(consumed, 3);
-    assert!(matches!(event, RawInputEvent::OuterFocusGained));
+    assert!(matches!(event, InputEvent::OuterFocusGained));
 
     let (event, consumed) = extract_one_event(b"\x1b[O").unwrap();
     assert_eq!(consumed, 3);
-    assert!(matches!(event, RawInputEvent::OuterFocusLost));
+    assert!(matches!(event, InputEvent::OuterFocusLost));
 }
 
 #[test]
@@ -385,7 +383,7 @@ fn parses_host_cell_size_report() {
     assert_eq!(events.len(), 1);
     assert!(matches!(
         events[0],
-        RawInputEvent::HostCellSizeReport {
+        InputEvent::HostCellSizeReport {
             width_px: 10,
             height_px: 21,
         }
@@ -416,7 +414,7 @@ fn host_cell_size_report_parser_is_exact() {
 
 #[test]
 fn parses_xterm_alt_up_arrow() {
-    let (RawInputEvent::Key(key), consumed) = extract_one_event(b"\x1b[1;3A").unwrap() else {
+    let (InputEvent::Key(key), consumed) = extract_one_event(b"\x1b[1;3A").unwrap() else {
         panic!("expected key");
     };
     assert_eq!(consumed, 6);
@@ -426,7 +424,7 @@ fn parses_xterm_alt_up_arrow() {
 
 #[test]
 fn parses_legacy_alt_backspace() {
-    let (RawInputEvent::Key(key), consumed) = extract_one_event(b"\x1b\x7f").unwrap() else {
+    let (InputEvent::Key(key), consumed) = extract_one_event(b"\x1b\x7f").unwrap() else {
         panic!("expected key");
     };
     assert_eq!(consumed, 2);
@@ -436,7 +434,7 @@ fn parses_legacy_alt_backspace() {
 
 #[test]
 fn parses_kitty_alt_backspace() {
-    let (RawInputEvent::Key(key), consumed) = extract_one_event(b"\x1b[127;3u").unwrap() else {
+    let (InputEvent::Key(key), consumed) = extract_one_event(b"\x1b[127;3u").unwrap() else {
         panic!("expected key");
     };
     assert_eq!(consumed, 8);
@@ -446,7 +444,7 @@ fn parses_kitty_alt_backspace() {
 
 #[test]
 fn parses_enhanced_pageup_press() {
-    let (RawInputEvent::Key(key), consumed) = extract_one_event(b"\x1b[5;1:1~").unwrap() else {
+    let (InputEvent::Key(key), consumed) = extract_one_event(b"\x1b[5;1:1~").unwrap() else {
         panic!("expected key");
     };
     assert_eq!(consumed, 8);
@@ -457,7 +455,7 @@ fn parses_enhanced_pageup_press() {
 
 #[test]
 fn parses_enhanced_pagedown_release() {
-    let (RawInputEvent::Key(key), consumed) = extract_one_event(b"\x1b[6;1:3~").unwrap() else {
+    let (InputEvent::Key(key), consumed) = extract_one_event(b"\x1b[6;1:3~").unwrap() else {
         panic!("expected key");
     };
     assert_eq!(consumed, 8);
@@ -522,7 +520,7 @@ fn unsupported_ss3_sequence_stays_unsupported() {
     let (event, consumed) = extract_one_event(b"\x1bOz").unwrap();
 
     assert_eq!(consumed, 3);
-    assert!(matches!(event, RawInputEvent::Unsupported));
+    assert!(matches!(event, InputEvent::Unsupported));
 }
 
 #[test]
@@ -549,7 +547,7 @@ fn flushes_lone_escape_after_timeout() {
 
 #[test]
 fn parses_raw_ctrl_b() {
-    let (RawInputEvent::Key(key), consumed) = extract_one_event(b"\x02").unwrap() else {
+    let (InputEvent::Key(key), consumed) = extract_one_event(b"\x02").unwrap() else {
         panic!("expected key");
     };
     assert_eq!(consumed, 1);
@@ -559,7 +557,7 @@ fn parses_raw_ctrl_b() {
 
 #[test]
 fn parses_raw_lf_as_ctrl_j() {
-    let (RawInputEvent::Key(key), consumed) = extract_one_event(b"\n").unwrap() else {
+    let (InputEvent::Key(key), consumed) = extract_one_event(b"\n").unwrap() else {
         panic!("expected key");
     };
     assert_eq!(consumed, 1);
@@ -613,7 +611,7 @@ fn keyboard_corpus_decodes_and_frames_whole_events() {
         assert!(fields.next().is_none(), "extra fields: {name}");
 
         let parsed = parse_terminal_key_sequence(std::str::from_utf8(&bytes).unwrap()).unwrap();
-        let (RawInputEvent::Key(framed), consumed) = extract_one_event(&bytes).unwrap() else {
+        let (InputEvent::Key(framed), consumed) = extract_one_event(&bytes).unwrap() else {
             panic!("expected a key: {name}");
         };
         assert_eq!(consumed, bytes.len(), "{name}");
@@ -678,7 +676,7 @@ fn escape_followed_by_sgr_mouse_before_flush_does_not_emit_text() {
     assert_eq!(events.len(), 1);
     assert!(matches!(
         events[0],
-        RawInputEvent::Mouse(MouseEvent {
+        InputEvent::Mouse(MouseEvent {
             kind: MouseEventKind::ScrollDown,
             column: 42,
             row: 25,
@@ -700,7 +698,7 @@ fn lone_escape_then_complete_sgr_mouse_report_emits_both_events() {
         assert_raw_key(events.next().unwrap(), KeyCode::Esc, KeyModifiers::empty());
         assert!(matches!(
             events.next().unwrap(),
-            RawInputEvent::Mouse(MouseEvent {
+            InputEvent::Mouse(MouseEvent {
                 kind: MouseEventKind::Moved,
                 column: 9,
                 row: 19,
@@ -723,7 +721,7 @@ fn lone_escape_then_default_mouse_report_emits_both_events() {
     assert_raw_key(events.next().unwrap(), KeyCode::Esc, KeyModifiers::empty());
     assert!(matches!(
         events.next().unwrap(),
-        RawInputEvent::Mouse(MouseEvent {
+        InputEvent::Mouse(MouseEvent {
             kind: MouseEventKind::Moved,
             column: 45,
             row: 16,
@@ -751,14 +749,14 @@ fn assert_escape_press_then_release(chunks: Vec<Vec<u8>>, taps: usize) {
     assert_eq!(events.len(), taps * 2, "{events:?}");
     for pair in events.chunks(2) {
         assert!(
-            matches!(&pair[0], RawInputEvent::Key(key)
+            matches!(&pair[0], InputEvent::Key(key)
                 if key.code == KeyCode::Esc
                     && key.modifiers.is_empty()
                     && key.kind == KeyEventKind::Press),
             "{events:?}"
         );
         assert!(
-            matches!(&pair[1], RawInputEvent::Key(key)
+            matches!(&pair[1], InputEvent::Key(key)
                 if key.code == KeyCode::Esc
                     && key.modifiers.is_empty()
                     && key.kind == KeyEventKind::Release),
@@ -796,7 +794,7 @@ fn host_input_splits_escape_before_alt_kitty_report() {
     assert_eq!(chunks, vec![b"\x1b".to_vec(), b"\x1b[97;3u".to_vec()]);
     let events = events_from_framed_chunks(chunks);
     assert!(
-        matches!(&events[..], [RawInputEvent::Key(esc), RawInputEvent::Key(alt_a)]
+        matches!(&events[..], [InputEvent::Key(esc), InputEvent::Key(alt_a)]
             if esc.code == KeyCode::Esc && esc.modifiers.is_empty()
                 && alt_a.code == KeyCode::Char('a') && alt_a.modifiers == KeyModifiers::ALT),
         "{events:?}"
@@ -813,7 +811,7 @@ fn sgr_mouse_sequence_split_after_button_prefix_is_reassembled_before_timeout() 
     assert_eq!(events.len(), 1);
     assert!(matches!(
         events[0],
-        RawInputEvent::Mouse(MouseEvent {
+        InputEvent::Mouse(MouseEvent {
             kind: MouseEventKind::Moved,
             column: 57,
             row: 29,
@@ -1057,7 +1055,7 @@ fn chunked_bracketed_paste_waits_for_terminator() {
     assert!(framer.push(b"\x1b[200~hello").is_empty());
     let events = framer.push(b"\x1b[201~");
     assert_eq!(events.len(), 1);
-    let RawInputEvent::Paste(text) = &events[0] else {
+    let InputEvent::Paste(text) = &events[0] else {
         panic!("expected paste");
     };
     assert_eq!(text, "hello");
@@ -1071,7 +1069,7 @@ fn incomplete_bracketed_paste_is_not_flushed_on_timeout() {
     assert!(framer.flush_timeout().is_empty());
     let events = framer.push(b"\x1b[201~");
     assert_eq!(events.len(), 1);
-    let RawInputEvent::Paste(text) = &events[0] else {
+    let InputEvent::Paste(text) = &events[0] else {
         panic!("expected paste");
     };
     assert_eq!(text, "hello\nworld");
@@ -1247,7 +1245,7 @@ fn parses_bel_terminated_default_background_response() {
     assert_eq!(events.len(), 1);
     assert!(matches!(
         events[0],
-        RawInputEvent::HostDefaultColor {
+        InputEvent::HostDefaultColor {
             kind: DefaultColorKind::Background,
             color: RgbColor {
                 r: 0x28,
@@ -1268,7 +1266,7 @@ fn raw_input_framer_reassembles_split_default_background_response() {
     assert_eq!(events.len(), 1);
     assert!(matches!(
         events[0],
-        RawInputEvent::HostDefaultColor {
+        InputEvent::HostDefaultColor {
             kind: DefaultColorKind::Background,
             color: RgbColor {
                 r: 0x12,
@@ -1322,7 +1320,7 @@ fn csi_and_ss3_introducers_without_expected_reply_are_alt_keys() {
         assert!(framer.push(bytes).is_empty());
         let events = framer.flush_timeout();
         assert!(
-            matches!(&events[..], [RawInputEvent::Key(key)]
+            matches!(&events[..], [InputEvent::Key(key)]
                 if key.code == code && key.modifiers.contains(KeyModifiers::ALT)),
             "{bytes:?}: {events:?}"
         );
@@ -1352,7 +1350,7 @@ fn non_osc_control_strings_ignore_bel_and_complete_at_st() {
 
     let (event, consumed) = extract_one_event(bytes).unwrap();
 
-    assert!(matches!(event, RawInputEvent::Unsupported));
+    assert!(matches!(event, InputEvent::Unsupported));
     assert_eq!(consumed, b"\x1bPabc\x07def\x1b\\".len());
 }
 
@@ -1396,7 +1394,7 @@ fn holds_lone_escape_and_stitches_split_host_color_reply() {
     let (event, _) = extract_one_event(&chunks[0]).unwrap();
     assert!(matches!(
         event,
-        RawInputEvent::HostDefaultColor {
+        InputEvent::HostDefaultColor {
             kind: DefaultColorKind::Background,
             ..
         }
@@ -1461,7 +1459,7 @@ fn complete_unsupported_default_color_osc_is_consumed() {
     assert_eq!(framer.push(&input), vec![reply.to_vec(), b"x".to_vec()]);
     assert!(matches!(
         extract_one_event(reply),
-        Some((RawInputEvent::Unsupported, _))
+        Some((InputEvent::Unsupported, _))
     ));
 }
 
@@ -1562,7 +1560,7 @@ fn holds_lone_escape_and_stitches_split_host_cell_size_reply() {
     let (event, _) = extract_one_event(&chunks[0]).unwrap();
     assert!(matches!(
         event,
-        RawInputEvent::HostCellSizeReport {
+        InputEvent::HostCellSizeReport {
             width_px: 10,
             height_px: 21,
         }
@@ -1744,7 +1742,7 @@ fn overlapping_host_color_queries_keep_holding_split_reply_escape() {
     let (event, _) = extract_one_event(&chunks[0]).unwrap();
     assert!(matches!(
         event,
-        RawInputEvent::HostDefaultColor {
+        InputEvent::HostDefaultColor {
             kind: DefaultColorKind::Foreground,
             ..
         }

@@ -2,10 +2,7 @@ use std::io;
 
 use super::host_terminal::HostGeometry;
 use crate::actions::{ActionRequest, ActionResult};
-use crate::protocol::{
-    ClientHostThemeUpdate, ClientPaneInputEvent, ClientShellSnapshot, ClientSurfaceSize,
-    PaneSurfaceFrame,
-};
+use crate::protocol::{HostThemeUpdate, PaneInput, Snapshot, Surface, SurfaceSize};
 
 /// The UI sends only operations implemented by its in-process Core adapter.
 #[derive(Debug, PartialEq)]
@@ -14,18 +11,18 @@ pub(super) enum CoreCommand {
     Resize {
         cell_width_px: u32,
         cell_height_px: u32,
-        surface_size: ClientSurfaceSize,
+        surface_size: SurfaceSize,
     },
     PaneInput {
         pane_id: String,
-        events: Vec<ClientPaneInputEvent>,
+        events: Vec<PaneInput>,
     },
     Action {
         boot_id: String,
         request: Box<ActionRequest>,
     },
     HostTheme {
-        update: ClientHostThemeUpdate,
+        update: HostThemeUpdate,
     },
     Focus {
         focused: bool,
@@ -40,16 +37,15 @@ impl CoreCommand {
                 pane_id.capacity().saturating_add(
                     events
                         .capacity()
-                        .saturating_mul(std::mem::size_of::<ClientPaneInputEvent>()),
+                        .saturating_mul(std::mem::size_of::<PaneInput>()),
                 ),
                 |size, event| {
                     size.saturating_add(match event {
-                        ClientPaneInputEvent::Paste(text)
-                        | ClientPaneInputEvent::TextCommit(text) => text.capacity(),
-                        ClientPaneInputEvent::Key(key) => {
+                        PaneInput::Paste(text) | PaneInput::TextCommit(text) => text.capacity(),
+                        PaneInput::Key(key) => {
                             key.generated_text.as_ref().map_or(0, String::capacity)
                         }
-                        ClientPaneInputEvent::Mouse { .. } => 0,
+                        PaneInput::Mouse { .. } => 0,
                     })
                 },
             ),
@@ -57,7 +53,7 @@ impl CoreCommand {
                 .saturating_add(boot_id.capacity())
                 .saturating_add(request.id.capacity()),
             Self::HostTheme {
-                update: ClientHostThemeUpdate::PaletteColors(colors),
+                update: HostThemeUpdate::PaletteColors(colors),
             } => std::mem::size_of_val(colors.as_slice()),
             Self::HostTheme { .. } | Self::Resize { .. } | Self::Focus { .. } => 0,
         };
@@ -66,7 +62,7 @@ impl CoreCommand {
 }
 
 /// Internal events for the client event loop.
-pub(super) enum ClientLoopEvent {
+pub(super) enum LoopEvent {
     StdinInput(Vec<u8>),
     PixelMouse(crate::raw_input::SgrMouseReport, HostGeometry),
     Resize(u16, u16, u32, u32, bool),
@@ -79,8 +75,8 @@ pub(super) enum ClientLoopEvent {
 /// Typed in-process output from the Core adapter, not part of the Core wire protocol.
 #[derive(Debug)]
 pub(super) enum CoreEvent {
-    Snapshot(Box<ClientShellSnapshot>),
-    PaneSurface(PaneSurfaceFrame),
+    Snapshot(Box<Snapshot>),
+    Surface(Surface),
     Error { message: String },
     Response(Box<CoreActionResponse>),
     MouseCapture { enabled: bool, sgr_pixels: bool },

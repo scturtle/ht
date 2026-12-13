@@ -3,13 +3,8 @@ use crate::client::shell::local_scroll::LocalScrollTarget;
 
 const TARGETS: [LocalScrollTarget; 2] = [LocalScrollTarget::Help, LocalScrollTarget::Navigator];
 
-fn mouse(
-    state: &mut ClientShellState,
-    kind: MouseEventKind,
-    column: u16,
-    row: u16,
-) -> ClientShellInput {
-    state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+fn mouse(state: &mut ShellState, kind: MouseEventKind, column: u16, row: u16) -> InputOutcome {
+    state.handle_input(vec![InputEvent::Mouse(MouseEvent {
         kind,
         column,
         row,
@@ -17,21 +12,21 @@ fn mouse(
     })])
 }
 
-fn press(state: &mut ClientShellState, rect: Rect, row: u16) -> ClientShellInput {
+fn press(state: &mut ShellState, rect: Rect, row: u16) -> InputOutcome {
     mouse(state, MouseEventKind::Down(MouseButton::Left), rect.x, row)
 }
 
-fn drag(state: &mut ClientShellState, rect: Rect, row: u16) -> ClientShellInput {
+fn drag(state: &mut ShellState, rect: Rect, row: u16) -> InputOutcome {
     mouse(state, MouseEventKind::Drag(MouseButton::Left), rect.x, row)
 }
 
-fn release(state: &mut ClientShellState, rect: Rect, row: u16) -> ClientShellInput {
+fn release(state: &mut ShellState, rect: Rect, row: u16) -> InputOutcome {
     mouse(state, MouseEventKind::Up(MouseButton::Left), rect.x, row)
 }
 
 /// Every local scrollbar event stays inside the client: no pane input and no
 /// Core request may leave the shell.
-fn assert_input_local(outcome: &ClientShellInput) {
+fn assert_input_local(outcome: &InputOutcome) {
     assert!(outcome.requests.is_empty(), "local scroll reached a pane");
     assert!(outcome.actions.is_empty(), "local scroll queued an action");
 }
@@ -55,7 +50,7 @@ fn hit_map(
     hits
 }
 
-fn metrics(target: LocalScrollTarget, state: &ClientShellState) -> crate::pane::ScrollMetrics {
+fn metrics(target: LocalScrollTarget, state: &ShellState) -> crate::pane::ScrollMetrics {
     match target {
         LocalScrollTarget::Help => state.hits.help_scroll_metrics,
         LocalScrollTarget::Navigator => state.hits.navigator_scroll_metrics,
@@ -63,16 +58,16 @@ fn metrics(target: LocalScrollTarget, state: &ClientShellState) -> crate::pane::
     .expect("scroll metrics")
 }
 
-fn track(target: LocalScrollTarget, state: &ClientShellState) -> Rect {
+fn track(target: LocalScrollTarget, state: &ShellState) -> Rect {
     match target {
         LocalScrollTarget::Help => state.hits.help_scrollbar,
         LocalScrollTarget::Navigator => state.hits.navigator_scrollbar,
     }
 }
 
-fn drag_target(state: &ClientShellState) -> Option<(LocalScrollTarget, u16)> {
+fn drag_target(state: &ShellState) -> Option<(LocalScrollTarget, u16)> {
     match state.chrome_drag {
-        Some(ClientChromeDrag::LocalScrollbar {
+        Some(ChromeDrag::LocalScrollbar {
             target,
             grab_row_offset,
         }) => Some((target, grab_row_offset)),
@@ -81,14 +76,14 @@ fn drag_target(state: &ClientShellState) -> Option<(LocalScrollTarget, u16)> {
 }
 
 /// The first visible row the viewport currently holds.
-fn local_start(target: LocalScrollTarget, state: &ClientShellState) -> usize {
+fn local_start(target: LocalScrollTarget, state: &ShellState) -> usize {
     match target {
         LocalScrollTarget::Help => match state.overlay.as_ref() {
-            Some(ClientShellOverlay::Help(help)) => help.scroll,
+            Some(Overlay::Help(help)) => help.scroll,
             _ => panic!("help overlay"),
         },
         LocalScrollTarget::Navigator => match state.overlay.as_ref() {
-            Some(ClientShellOverlay::Navigator(navigator)) => navigator.scroll,
+            Some(Overlay::Navigator(navigator)) => navigator.scroll,
             _ => panic!("navigator overlay"),
         },
     }
@@ -96,7 +91,7 @@ fn local_start(target: LocalScrollTarget, state: &ClientShellState) -> usize {
 
 /// A composed shell whose `target` scrollbar overflows its viewport.
 struct Fixture {
-    state: ClientShellState,
+    state: ShellState,
     size: (u16, u16),
     target: LocalScrollTarget,
 }
@@ -107,14 +102,14 @@ impl Fixture {
             LocalScrollTarget::Help => (snapshot(), (106, 30)),
             LocalScrollTarget::Navigator => (many_panes(), (106, 24)),
         };
-        let mut config = ClientShellConfig::from_config(&Config::default());
+        let mut config = ShellConfig::from_config(&Config::default());
         config.mobile_width_threshold = 0;
-        let mut state = ClientShellState::new(config);
+        let mut state = ShellState::new(config);
         state.set_snapshot(Box::new(snapshot));
-        state.set_pane_surface(surface());
+        state.set_surface(surface());
         match target {
             LocalScrollTarget::Help => {
-                state.overlay = Some(ClientShellOverlay::Help(ClientHelpOverlay {
+                state.overlay = Some(Overlay::Help(HelpOverlay {
                     query: TextEditor::default(),
                     search_focused: false,
                     scroll: 0,
@@ -158,7 +153,7 @@ impl Fixture {
     }
 }
 
-fn many_panes() -> ClientShellSnapshot {
+fn many_panes() -> Snapshot {
     let mut projected = snapshot();
     for index in 2..=60 {
         let mut pane = projected.panes[0].clone();
@@ -188,7 +183,7 @@ fn local_scrollbar_press_and_drag_keep_the_grab_offset_and_clamp_rows() {
             state.hits = hit_map(target, track, at_top);
 
             // The thumb under the pointer is grabbed, never re-centred.
-            let mut outcome = ClientShellInput::default();
+            let mut outcome = InputOutcome::default();
             state.press_local_scrollbar(target, track.y, &mut outcome);
             assert_eq!(
                 drag_target(&state),
@@ -222,7 +217,7 @@ fn local_scrollbar_press_and_drag_keep_the_grab_offset_and_clamp_rows() {
             let seek = |row: u16| {
                 let mut state = Fixture::new(target).state;
                 state.hits = hit_map(target, track, at_top);
-                let mut outcome = ClientShellInput::default();
+                let mut outcome = InputOutcome::default();
                 state.press_local_scrollbar(target, row, &mut outcome);
                 assert!(
                     drag_target(&state).is_none(),
@@ -275,10 +270,9 @@ fn local_scrollbar_without_a_usable_track_is_ignored() {
                 hit_map(target, Rect::default(), scrollable),
             ),
         ] {
-            let mut state =
-                ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+            let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
             state.hits = hits;
-            let mut outcome = ClientShellInput::default();
+            let mut outcome = InputOutcome::default();
             state.press_local_scrollbar(target, 3, &mut outcome);
             state.drag_local_scrollbar(target, 9, 1, &mut outcome);
             assert!(
@@ -346,10 +340,10 @@ fn every_local_scrollbar_shares_the_same_press_track_drag_and_release() {
 fn navigator_selection_follows_the_dragged_viewport_and_help_only_scrolls() {
     let mut navigator = Fixture::new(LocalScrollTarget::Navigator);
     let max = navigator.max_offset();
-    let selected_before = ClientNavigatorTarget::Pane {
+    let selected_before = NavigatorTarget::Pane {
         pane_id: "pane_1".into(),
     };
-    if let Some(ClientShellOverlay::Navigator(overlay)) = navigator.state.overlay.as_mut() {
+    if let Some(Overlay::Navigator(overlay)) = navigator.state.overlay.as_mut() {
         // Selected above the viewport the track press drags to: painting reveals
         // the selection unless the seek also moves it into the new viewport.
         overlay.selected = Some(selected_before.clone());
@@ -367,7 +361,7 @@ fn navigator_selection_follows_the_dragged_viewport_and_help_only_scrolls() {
     );
     navigator.compose();
     assert_eq!(navigator.offset(), 0, "navigator did not seek to the end");
-    let Some(ClientShellOverlay::Navigator(overlay)) = navigator.state.overlay.as_ref() else {
+    let Some(Overlay::Navigator(overlay)) = navigator.state.overlay.as_ref() else {
         panic!("navigator overlay");
     };
     assert_eq!(overlay.scroll, max, "navigator kept the stale viewport row");
@@ -398,7 +392,7 @@ fn navigator_selection_follows_the_dragged_viewport_and_help_only_scrolls() {
     assert_eq!(
         help.state.hits.help_max_scroll,
         match help.state.overlay.as_ref() {
-            Some(ClientShellOverlay::Help(overlay)) => overlay.scroll,
+            Some(Overlay::Help(overlay)) => overlay.scroll,
             _ => panic!("help overlay"),
         },
         "help scrolls its own wrapped rows"
@@ -440,7 +434,7 @@ fn help_track_press_repaints_even_when_the_seek_target_is_already_current() {
         .saturating_sub(crate::ui::scrollbar_offset_from_row(painted, track, row));
     let current = local_start(LocalScrollTarget::Help, &fixture.state);
     assert_ne!(sought, current, "the fixture must start somewhere else");
-    let Some(ClientShellOverlay::Help(help)) = fixture.state.overlay.as_mut() else {
+    let Some(Overlay::Help(help)) = fixture.state.overlay.as_mut() else {
         panic!("help overlay");
     };
     help.scroll = sought;

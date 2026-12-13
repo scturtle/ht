@@ -1,10 +1,10 @@
 use super::*;
 
-fn dialog() -> ClientShellOverlay {
-    ClientShellOverlay::Rename(ClientRenameOverlay {
+fn dialog() -> Overlay {
+    Overlay::Rename(RenameOverlay {
         title: "rename pane",
         input: TextEditor::from("中文 e\u{301} / a long pane label"),
-        target: ClientRenameTarget::Pane {
+        target: RenameTarget::Pane {
             pane_id: "pane_1".into(),
         },
     })
@@ -18,7 +18,7 @@ struct PaintedDialog {
 }
 
 fn painted_dialog(area: Rect, palette: &Palette) -> PaintedDialog {
-    let state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let state = ShellState::new(ShellConfig::from_config(&Config::default()));
     let mut buffer = Buffer::empty(area);
     for cell in &mut buffer.content {
         cell.set_symbol("·").set_style(
@@ -90,9 +90,9 @@ fn shared_dialog_button_hits_keep_rename_actions_local_and_targeted() {
     for (width, height) in [(106, 24), (38, 8)] {
         for button in 0..3 {
             let mut state = state_with_snapshot(snapshot());
-            state.set_pane_surface(surface());
+            state.set_surface(surface());
             state.open_rename_pane_overlay();
-            if let Some(ClientShellOverlay::Rename(rename)) = state.overlay.as_mut() {
+            if let Some(Overlay::Rename(rename)) = state.overlay.as_mut() {
                 rename.input = TextEditor::from(" 新名字 ");
             }
             state.compose(width, height).unwrap();
@@ -102,7 +102,7 @@ fn shared_dialog_button_hits_keep_rename_actions_local_and_targeted() {
                 state.hits.overlay_cancel,
             ][button];
             assert!(!rect.is_empty());
-            let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+            let outcome = state.handle_input(vec![InputEvent::Mouse(MouseEvent {
                 kind: MouseEventKind::Down(MouseButton::Left),
                 column: rect.x,
                 row: rect.y,
@@ -115,7 +115,7 @@ fn shared_dialog_button_hits_keep_rename_actions_local_and_targeted() {
             match button {
                 0 => {
                     assert!(
-                        matches!(outcome.actions.as_slice(), [ClientShellAction::Endpoint { request, .. }]
+                        matches!(outcome.actions.as_slice(), [ShellAction::Endpoint { request, .. }]
                         if matches!(&request.action, crate::actions::Action::PaneRename(params)
                             if params.pane_id == "pane_1" && params.label.as_deref() == Some("新名字")))
                     );
@@ -124,7 +124,7 @@ fn shared_dialog_button_hits_keep_rename_actions_local_and_targeted() {
                 1 => {
                     assert!(outcome.actions.is_empty());
                     assert!(
-                        matches!(state.overlay.as_ref(), Some(ClientShellOverlay::Rename(rename)) if rename.input.is_empty())
+                        matches!(state.overlay.as_ref(), Some(Overlay::Rename(rename)) if rename.input.is_empty())
                     );
                 }
                 _ => {
@@ -138,7 +138,7 @@ fn shared_dialog_button_hits_keep_rename_actions_local_and_targeted() {
 
 #[test]
 fn help_frames_keep_existing_search_wrapping_scroll_cursor_and_hits() {
-    let state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let state = ShellState::new(ShellConfig::from_config(&Config::default()));
     let mut hashes = Vec::new();
     for palette in [Palette::test_palette(), Palette::terminal()] {
         for decorated in [false, true] {
@@ -172,7 +172,7 @@ fn help_frames_keep_existing_search_wrapping_scroll_cursor_and_hits() {
                             );
                         }
                     }
-                    let help = ClientShellOverlay::Help(ClientHelpOverlay {
+                    let help = Overlay::Help(HelpOverlay {
                         query: TextEditor::from(query),
                         search_focused,
                         scroll,
@@ -223,19 +223,19 @@ fn help_frames_keep_existing_search_wrapping_scroll_cursor_and_hits() {
 #[test]
 fn help_mouse_scroll_and_header_back_keep_input_local() {
     for (width, height) in [(106, 30), (50, 18), (26, 10)] {
-        let mut config = ClientShellConfig::from_config(&Config::default());
+        let mut config = ShellConfig::from_config(&Config::default());
         config.mobile_width_threshold = 0;
-        let mut state = ClientShellState::new(config);
+        let mut state = ShellState::new(config);
         state.set_snapshot(Box::new(snapshot()));
-        state.set_pane_surface(surface());
-        state.overlay = Some(ClientShellOverlay::Help(ClientHelpOverlay {
+        state.set_surface(surface());
+        state.overlay = Some(Overlay::Help(HelpOverlay {
             query: TextEditor::default(),
             search_focused: false,
             scroll: 0,
         }));
         state.compose(width, height).unwrap();
-        let mouse = |state: &mut ClientShellState, kind, x, y| {
-            let result = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+        let mouse = |state: &mut ShellState, kind, x, y| {
+            let result = state.handle_input(vec![InputEvent::Mouse(MouseEvent {
                 kind,
                 column: x,
                 row: y,
@@ -247,7 +247,7 @@ fn help_mouse_scroll_and_header_back_keep_input_local() {
         assert!(!track.is_empty());
         mouse(&mut state, MouseEventKind::ScrollDown, track.x, track.y);
         assert!(
-            matches!(state.overlay, Some(ClientShellOverlay::Help(ClientHelpOverlay {scroll, ..})) if scroll > 0)
+            matches!(state.overlay, Some(Overlay::Help(HelpOverlay {scroll, ..})) if scroll > 0)
         );
         state.compose(width, height).unwrap();
         if track.height > 1 {
@@ -273,7 +273,7 @@ fn help_mouse_scroll_and_header_back_keep_input_local() {
             );
             assert!(state.chrome_drag.is_none());
             assert!(
-                matches!(state.overlay, Some(ClientShellOverlay::Help(ClientHelpOverlay {scroll, ..})) if scroll == state.hits.help_max_scroll)
+                matches!(state.overlay, Some(Overlay::Help(HelpOverlay {scroll, ..})) if scroll == state.hits.help_max_scroll)
             );
         }
         for bytes in [b"/".as_slice(), b"pane"] {
@@ -289,10 +289,8 @@ fn help_mouse_scroll_and_header_back_keep_input_local() {
             back.x,
             back.y,
         );
-        assert!(
-            matches!(&state.overlay, Some(ClientShellOverlay::Help(help))
-            if !help.search_focused && help.query.is_empty() && help.scroll == 0)
-        );
+        assert!(matches!(&state.overlay, Some(Overlay::Help(help))
+            if !help.search_focused && help.query.is_empty() && help.scroll == 0));
         state.compose(width, height).unwrap();
         let close = state.hits.overlay_cancel;
         mouse(

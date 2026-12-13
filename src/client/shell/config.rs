@@ -1,6 +1,6 @@
 use super::*;
 
-impl ClientShellState {
+impl ShellState {
     pub(crate) fn reload_client_config(&mut self) {
         let diagnostics = match crate::config::load_live_config() {
             Ok(loaded) => self.config.apply_live_config(
@@ -14,7 +14,7 @@ impl ClientShellState {
     }
 }
 
-impl ClientShellConfig {
+impl ShellConfig {
     pub(crate) fn from_config(config: &Config) -> Self {
         let keybinds = config
             .live_keybinds_with_diagnostics()
@@ -82,20 +82,20 @@ impl ClientShellConfig {
         diagnostics
     }
 
-    pub(super) fn layout(&self, cols: u16, rows: u16) -> ClientShellLayout {
+    pub(super) fn layout(&self, cols: u16, rows: u16) -> ShellLayout {
         if cols <= self.mobile_width_threshold {
             let header_height = rows.min(1);
-            return ClientShellLayout {
+            return ShellLayout {
                 tab_bar: Rect::default(),
                 mobile_header: Rect::new(0, 0, cols, header_height),
-                pane_surface: Rect::new(0, header_height, cols, rows.saturating_sub(header_height)),
+                surface: Rect::new(0, header_height, cols, rows.saturating_sub(header_height)),
             };
         }
 
         let main = Rect::new(0, 0, cols, rows);
         let show_tab_bar = rows > 1;
         let tab_height = u16::from(show_tab_bar);
-        let (tab_bar, pane_surface) = match self.tab_bar_position {
+        let (tab_bar, surface) = match self.tab_bar_position {
             TabBarPositionConfig::Top => (
                 Rect::new(main.x, 0, main.width, tab_height),
                 Rect::new(
@@ -116,16 +116,16 @@ impl ClientShellConfig {
             ),
         };
 
-        ClientShellLayout {
+        ShellLayout {
             tab_bar,
             mobile_header: Rect::default(),
-            pane_surface,
+            surface,
         }
     }
 
-    pub(crate) fn initial_surface_size(&self, cols: u16, rows: u16) -> ClientSurfaceSize {
-        let surface = self.layout(cols, rows).pane_surface;
-        ClientSurfaceSize {
+    pub(crate) fn initial_surface_size(&self, cols: u16, rows: u16) -> SurfaceSize {
+        let surface = self.layout(cols, rows).surface;
+        SurfaceSize {
             cols: surface.width.max(1),
             rows: surface.height.max(1),
         }
@@ -142,7 +142,7 @@ mod tests {
     fn ui_defaults_to_terminal_colors_and_only_applies_custom_overrides() {
         let mut config = Config::default();
         assert_eq!(
-            ClientShellConfig::from_config(&config).palette,
+            ShellConfig::from_config(&config).palette,
             Palette::terminal()
         );
         config.theme.custom = Some(crate::config::CustomThemeColors {
@@ -151,7 +151,7 @@ mod tests {
         });
         let mut expected = Palette::terminal();
         expected.accent = ratatui::style::Color::Rgb(0x12, 0xab, 0x34);
-        assert_eq!(ClientShellConfig::from_config(&config).palette, expected);
+        assert_eq!(ShellConfig::from_config(&config).palette, expected);
     }
 
     #[test]
@@ -162,7 +162,7 @@ accent = "#123456"
 "##,
         )
         .unwrap();
-        let mut shell = ClientShellConfig::from_config(&config);
+        let mut shell = ShellConfig::from_config(&config);
         let saved = shell.palette.clone();
         let next: Config = toml::from_str(
             r##"[theme.custom]
@@ -184,14 +184,14 @@ accent = "#abcdef"
     #[test]
     fn desktop_tab_bar_defaults_to_bottom() {
         let config: Config = toml::from_str("[ui]").unwrap();
-        let layout = ClientShellConfig::from_config(&config).layout(106, 20);
+        let layout = ShellConfig::from_config(&config).layout(106, 20);
         assert_eq!(layout.tab_bar, Rect::new(0, 19, 106, 1));
-        assert_eq!(layout.pane_surface, Rect::new(0, 0, 106, 19));
+        assert_eq!(layout.surface, Rect::new(0, 0, 106, 19));
     }
 
     #[test]
     fn live_reload_applies_client_owned_sections() {
-        let mut shell = ClientShellConfig::from_config(&Config::default());
+        let mut shell = ShellConfig::from_config(&Config::default());
         let mut next = Config::default();
         next.ui.tab_bar_position = TabBarPositionConfig::Top;
         next.ui.status_indicators = crate::config::StatusIndicatorStyle::Symbols;
@@ -222,7 +222,7 @@ accent = "#abcdef"
         let mut initial = Config::default();
         initial.ui.tab_bar_position = TabBarPositionConfig::Top;
         initial.keys.prefix = crate::config::BindingConfig::one("ctrl+x");
-        let mut shell = ClientShellConfig::from_config(&initial);
+        let mut shell = ShellConfig::from_config(&initial);
 
         let mut invalid = Config::default();
         invalid.keys.prefix = crate::config::BindingConfig::one("ctrl+a");

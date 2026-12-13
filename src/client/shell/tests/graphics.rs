@@ -1,32 +1,26 @@
 use super::*;
 use crate::protocol::{
-    SurfaceGraphicsAsset, SurfaceGraphicsAssetKey, SurfaceGraphicsFormat, SurfaceGraphicsPlacement,
-    SurfaceGraphicsSource,
+    GraphicsAsset, GraphicsAssetKey, GraphicsFormat, GraphicsPlacement, GraphicsSource,
 };
 
-fn image(
-    pane_id: &str,
-    x: u16,
-    y: u16,
-    id: u32,
-) -> (SurfaceGraphicsAsset, SurfaceGraphicsPlacement) {
-    let key = SurfaceGraphicsAssetKey {
-        source: SurfaceGraphicsSource {
+fn image(pane_id: &str, x: u16, y: u16, id: u32) -> (GraphicsAsset, GraphicsPlacement) {
+    let key = GraphicsAssetKey {
+        source: GraphicsSource {
             pane_id: pane_id.to_owned(),
             image_id: id,
         },
         image_width: 1,
         image_height: 1,
-        format: SurfaceGraphicsFormat::Rgba,
+        format: GraphicsFormat::Rgba,
         data_len: 4,
         data_fingerprint: u64::from(id),
     };
     (
-        SurfaceGraphicsAsset {
+        GraphicsAsset {
             key: key.clone(),
             data: vec![1, 2, 3, 4],
         },
-        SurfaceGraphicsPlacement {
+        GraphicsPlacement {
             asset: key,
             logical_placement_id: id,
             x,
@@ -45,16 +39,11 @@ fn image(
     )
 }
 
-fn add_main_image(
-    surface: &mut PaneSurfaceFrame,
-    layout: ClientShellLayout,
-    point: (u16, u16),
-    id: u32,
-) {
+fn add_main_image(surface: &mut Surface, layout: ShellLayout, point: (u16, u16), id: u32) {
     let (asset, placement) = image(
         "pane_1",
-        point.0 - layout.pane_surface.x,
-        point.1 - layout.pane_surface.y,
+        point.0 - layout.surface.x,
+        point.1 - layout.surface.y,
         id,
     );
     surface.graphics.assets.push(asset);
@@ -68,7 +57,7 @@ fn unpaired_snapshot_preserves_pixels_for_next_coherent_frame() {
     let (asset, placement) = image("pane_1", 0, 0, 71);
     pane.graphics.assets.push(asset);
     pane.graphics.placements.push(placement.clone());
-    state.set_pane_surface(pane);
+    state.set_surface(pane);
 
     let mut next = snapshot();
     next.revision += 1;
@@ -79,7 +68,7 @@ fn unpaired_snapshot_preserves_pixels_for_next_coherent_frame() {
     let mut retained = surface();
     retained.projection_revision = revision;
     retained.graphics.placements.push(placement);
-    state.set_pane_surface(retained);
+    state.set_surface(retained);
     let retry = state.compose(106, 20).expect("paired frame");
     assert!(String::from_utf8_lossy(&retry.graphics.into_inline_bytes()).contains("a=t"));
 }
@@ -88,14 +77,14 @@ fn is_placed(bytes: &[u8], point: (u16, u16)) -> bool {
     String::from_utf8_lossy(bytes).contains(&format!("\x1b[{};{}H", point.1 + 1, point.0 + 1))
 }
 
-fn assert_graphics_cover(state: &mut ClientShellState, covered: Rect, cols: u16, rows: u16) {
+fn assert_graphics_cover(state: &mut ShellState, covered: Rect, cols: u16, rows: u16) {
     let layout = state.layout(cols, rows);
-    let covered = covered.intersection(layout.pane_surface);
+    let covered = covered.intersection(layout.surface);
     assert!(!covered.is_empty());
     let inside = (covered.right() - 1, covered.bottom() - 1);
-    let outside = (layout.pane_surface.y..layout.pane_surface.bottom())
+    let outside = (layout.surface.y..layout.surface.bottom())
         .find_map(|y| {
-            (layout.pane_surface.x..layout.pane_surface.right())
+            (layout.surface.x..layout.surface.right())
                 .find(|&x| !covered.contains((x, y).into()))
                 .map(|x| (x, y))
         })
@@ -103,7 +92,7 @@ fn assert_graphics_cover(state: &mut ClientShellState, covered: Rect, cols: u16,
     let mut surface = surface();
     add_main_image(&mut surface, layout, outside, 1);
     add_main_image(&mut surface, layout, inside, 2);
-    state.set_pane_surface(surface);
+    state.set_surface(surface);
     let frame = state.compose(cols, rows).unwrap();
     assert!(
         is_placed(&frame.graphics.clone().into_inline_bytes(), outside),
@@ -127,14 +116,13 @@ fn clipboard_feedback_only_covers_its_drawn_corner() {
             ToastPosition::BottomCenter,
             ToastPosition::BottomRight,
         ] {
-            let mut state =
-                ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+            let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
             state.config.toast.position = position;
             state.set_snapshot(Box::new(snapshot()));
-            state.set_pane_surface(surface());
+            state.set_surface(surface());
             assert!(state.show_copy_notice());
             let layout = state.layout(cols, rows);
-            let area = layout.pane_surface;
+            let area = layout.surface;
             let rect =
                 crate::ui::toast_rect(area, "copied to clipboard".len() as u16 + 4, 3, 0, position);
             state.compose(cols, rows).unwrap();
@@ -147,7 +135,7 @@ fn clipboard_feedback_only_covers_its_drawn_corner() {
 #[test]
 fn endpoint_notice_and_multiline_diagnostic_cover_the_actual_rows() {
     let mut state = state_with_snapshot(snapshot());
-    state.set_pane_surface(surface());
+    state.set_surface(surface());
     state.visible_notice = Some(VisibleNotice {
         key: NoticeKey {
             boot_id: "boot-1".into(),
@@ -169,21 +157,21 @@ fn endpoint_notice_and_multiline_diagnostic_cover_the_actual_rows() {
 #[test]
 fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
     let overlays = vec![
-        ClientShellOverlay::Rename(ClientRenameOverlay {
+        Overlay::Rename(RenameOverlay {
             title: "rename",
             input: "name".into(),
-            target: ClientRenameTarget::Pane {
+            target: RenameTarget::Pane {
                 pane_id: "pane_1".into(),
             },
         }),
-        ClientShellOverlay::Help(ClientHelpOverlay {
+        Overlay::Help(HelpOverlay {
             query: TextEditor::default(),
             search_focused: false,
             scroll: 0,
         }),
-        ClientShellOverlay::Navigator(ClientNavigatorOverlay::default()),
-        ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
-            target: ClientContextMenuTarget::Tab {
+        Overlay::Navigator(NavigatorOverlay::default()),
+        Overlay::ContextMenu(ContextMenuOverlay {
+            target: ContextMenuTarget::Tab {
                 tab_id: "tab_1".into(),
                 workspace_id: "ws_1".into(),
                 close_pane_id: Some("pane_1".into()),
@@ -192,19 +180,19 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
             y: 8,
             highlighted: 0,
         }),
-        ClientShellOverlay::GlobalMenu(ClientGlobalMenuOverlay { highlighted: 0 }),
+        Overlay::GlobalMenu(GlobalMenuOverlay { highlighted: 0 }),
     ];
     for overlay in overlays {
         let mut state = state_with_snapshot(snapshot());
-        state.set_pane_surface(surface());
+        state.set_surface(surface());
         state.compose(106, 40).unwrap();
         let layout = state.layout(106, 40);
         let mut buffer = Buffer::empty(Rect::new(0, 0, 106, 40));
         let rendered = match &overlay {
-            ClientShellOverlay::ContextMenu(menu) => {
+            Overlay::ContextMenu(menu) => {
                 render::render_context_menu(&mut buffer, menu, &state.config.palette)
             }
-            ClientShellOverlay::GlobalMenu(menu) => render::render_global_menu(
+            Overlay::GlobalMenu(menu) => render::render_global_menu(
                 &mut buffer,
                 state.hits.global_launcher,
                 menu,
@@ -222,10 +210,10 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
         .unwrap();
         let area = rendered.area;
         assert!(!area.is_empty(), "{overlay:?}");
-        let covered = area.intersection(layout.pane_surface);
-        let outside = (layout.pane_surface.y..layout.pane_surface.bottom())
+        let covered = area.intersection(layout.surface);
+        let outside = (layout.surface.y..layout.surface.bottom())
             .find_map(|y| {
-                (layout.pane_surface.x..layout.pane_surface.right())
+                (layout.surface.x..layout.surface.right())
                     .find(|&x| !area.contains((x, y).into()))
                     .map(|x| (x, y))
             })
@@ -236,7 +224,7 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
         if let Some(border) = border {
             add_main_image(&mut surface, layout, border, 2);
         }
-        state.set_pane_surface(surface);
+        state.set_surface(surface);
         state.compose(106, 40).unwrap();
         state.overlay = Some(overlay);
         let frame = state.compose(106, 40).unwrap();
@@ -280,19 +268,19 @@ fn selection_copy_cursor_and_search_hide_only_the_highlighted_images() {
     let mut state = state_with_snapshot(snapshot());
     let layout = state.layout(106, 20);
     let mut surface = surface();
-    surface.panes[0].scroll = Some(crate::protocol::PaneSurfaceScrollMetrics {
+    surface.panes[0].scroll = Some(crate::protocol::SurfaceScrollMetrics {
         offset_from_bottom: 0,
         max_offset_from_bottom: 0,
         viewport_rows: 2,
     });
-    let points = [(0, 0), (1, 1), (2, 0), (3, 0)]
-        .map(|(x, y)| (layout.pane_surface.x + x, layout.pane_surface.y + y));
+    let points =
+        [(0, 0), (1, 1), (2, 0), (3, 0)].map(|(x, y)| (layout.surface.x + x, layout.surface.y + y));
     for (id, point) in points.iter().enumerate() {
         add_main_image(&mut surface, layout, *point, id as u32 + 1);
     }
-    state.set_pane_surface(surface);
+    state.set_surface(surface);
     state.compose(106, 20).unwrap();
-    assert!(state.enter_copy_mode(&mut ClientShellInput::default()));
+    assert!(state.enter_copy_mode(&mut InputOutcome::default()));
     state.selection.range = Some(crate::selection::Selection::absolute_range(
         "pane_1".into(),
         (0, 0),
@@ -318,7 +306,7 @@ fn selection_copy_cursor_and_search_hide_only_the_highlighted_images() {
         &frame.graphics.clone().into_inline_bytes(),
         points[3]
     ));
-    state.mode = ClientShellMode::Terminal;
+    state.mode = ShellMode::Terminal;
     state.copy_mode = None;
     state.selection.range = None;
     let frame = state.compose(106, 20).unwrap();
@@ -335,16 +323,16 @@ fn selection_copy_cursor_and_search_hide_only_the_highlighted_images() {
 fn mobile_switcher_still_hides_the_entire_underlying_surface() {
     let mut state = state_with_snapshot(snapshot());
     let layout = state.layout(40, 24);
-    let point = (layout.pane_surface.x, layout.pane_surface.y);
+    let point = (layout.surface.x, layout.surface.y);
     let mut surface = surface();
     add_main_image(&mut surface, layout, point, 1);
-    state.set_pane_surface(surface);
+    state.set_surface(surface);
     let frame = state.compose(40, 24).unwrap();
     assert!(is_placed(
         &frame.graphics.clone().into_inline_bytes(),
         point
     ));
-    state.mode = ClientShellMode::Navigate;
+    state.mode = ShellMode::Navigate;
     let frame = state.compose(40, 24).unwrap();
     assert!(!is_placed(
         &frame.graphics.clone().into_inline_bytes(),
@@ -353,7 +341,7 @@ fn mobile_switcher_still_hides_the_entire_underlying_surface() {
     assert!(
         String::from_utf8_lossy(&frame.graphics.clone().into_inline_bytes()).contains("a=d,d=i")
     );
-    state.mode = ClientShellMode::Terminal;
+    state.mode = ShellMode::Terminal;
     let frame = state.compose(40, 24).unwrap();
     assert!(is_placed(
         &frame.graphics.clone().into_inline_bytes(),

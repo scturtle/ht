@@ -1,7 +1,7 @@
 //! Typed, bounded input queue between the UI and the Core adapter worker.
 use super::wake;
 use super::CoreCommand;
-use crate::client::events::ClientLoopEvent;
+use crate::client::events::LoopEvent;
 use std::{
     io,
     sync::{
@@ -134,11 +134,11 @@ impl Drop for EndpointHandle {
 /// input receiver. If a UI send already failed, that failure owns the exit.
 pub(super) fn finish_worker(
     stopped: &AtomicBool,
-    events: &tokio::sync::mpsc::Sender<ClientLoopEvent>,
+    events: &tokio::sync::mpsc::Sender<LoopEvent>,
     result: io::Result<()>,
 ) {
     if !stopped.swap(true, Ordering::AcqRel) {
-        let _ = events.blocking_send(ClientLoopEvent::CoreStopped(result));
+        let _ = events.blocking_send(LoopEvent::CoreStopped(result));
     }
 }
 
@@ -181,7 +181,7 @@ pub(in crate::client) mod test_support {
 
         pub(in crate::client) fn finish(
             &self,
-            events: &tokio::sync::mpsc::Sender<ClientLoopEvent>,
+            events: &tokio::sync::mpsc::Sender<LoopEvent>,
             result: io::Result<()>,
         ) {
             finish_worker(&self.stopped, events, result);

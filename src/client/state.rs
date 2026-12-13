@@ -17,7 +17,7 @@ pub(super) struct ClientState {
     pub(super) host_sgr_pixel_mouse: Option<bool>,
     pub(super) repaint_pending: bool,
     pub(super) detached_process_children: Vec<std::process::Child>,
-    pub(super) shell: shell::ClientShellState,
+    pub(super) shell: shell::ShellState,
 }
 
 impl ClientState {
@@ -46,7 +46,7 @@ impl ClientState {
             host_sgr_pixel_mouse: None,
             repaint_pending: false,
             detached_process_children: Vec::new(),
-            shell: shell::ClientShellState::new(shell::ClientShellConfig::from_config(
+            shell: shell::ShellState::new(shell::ShellConfig::from_config(
                 &crate::config::Config::default(),
             )),
         }
