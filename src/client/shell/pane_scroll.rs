@@ -73,7 +73,7 @@ impl ShellState {
                 pane_id: pane_id.clone(),
                 offset_from_bottom: offset_from_bottom as u64,
             }),
-            PendingEndpointKind::PaneScroll {
+            RequestKind::PaneScroll {
                 pane_id: pane_id.clone(),
                 serial,
             },

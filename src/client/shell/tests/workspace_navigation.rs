@@ -68,7 +68,7 @@ fn workspace_preview_and_digit_selection_follow_snapshot_order() {
     let outcome = state.handle_input_bytes(b"2");
     assert!(matches!(
         outcome.actions.as_slice(),
-        [ShellAction::Endpoint { request, .. }]
+        [ShellAction::Endpoint(request)]
             if matches!(&request.action, crate::actions::Action::WorkspaceFocus(target)
                 if target.workspace_id == "ws_3")
     ));
@@ -119,20 +119,18 @@ fn local_navigation_state(compact: bool) -> ShellState {
     state
 }
 
-fn request_local_navigation(state: &mut ShellState, down: usize) -> String {
+fn request_local_navigation(state: &mut ShellState, down: usize) -> RequestContext {
     enter_navigation(state);
     for _ in 0..down {
         preview_key(state, b"\x1b[B");
     }
     let outcome = state.handle_input_bytes(b"\r");
-    let [ShellAction::Endpoint { request, .. }] = outcome.actions.as_slice() else {
-        panic!("expected a local workspace focus request");
-    };
+    let request = endpoint_request(outcome.actions);
     assert!(matches!(
         request.action,
         crate::actions::Action::WorkspaceFocus(_)
     ));
-    request.id.clone()
+    request.context
 }
 
 fn assert_local_highlight(state: &mut ShellState, selected_id: &str) {
@@ -170,7 +168,7 @@ fn accepted_local_navigation_keeps_highlight_until_authoritative_focus() {
     for compact in [false, true] {
         for response_first in [false, true] {
             let mut state = local_navigation_state(compact);
-            let request_id = request_local_navigation(&mut state, 2);
+            let mut response = Some(request_local_navigation(&mut state, 2));
             assert_eq!(state.mode, ShellMode::Terminal);
             assert!(state.navigate_workspace_id.is_none());
             assert_eq!(
@@ -190,8 +188,7 @@ fn accepted_local_navigation_keeps_highlight_until_authoritative_focus() {
             state.set_surface(surface());
             if response_first {
                 state.handle_endpoint_result(
-                    "boot-1",
-                    &request_id,
+                    response.take().unwrap(),
                     Ok(crate::actions::ActionResult::Ok {}),
                 );
                 assert_local_highlight(&mut state, "ws_3");
@@ -202,8 +199,7 @@ fn accepted_local_navigation_keeps_highlight_until_authoritative_focus() {
             assert_local_highlight(&mut state, "ws_3");
             if !response_first {
                 state.handle_endpoint_result(
-                    "boot-1",
-                    &request_id,
+                    response.take().unwrap(),
                     Ok(crate::actions::ActionResult::Ok {}),
                 );
             }
@@ -217,14 +213,13 @@ fn accepted_local_navigation_keeps_highlight_until_authoritative_focus() {
 fn failed_local_navigation_releases_only_its_own_highlight() {
     for failure in ["rejected", "endpoint_timeout", "cancelled"] {
         let mut state = local_navigation_state(false);
-        let request_id = request_local_navigation(&mut state, 2);
+        let context = request_local_navigation(&mut state, 2);
         assert_local_highlight(&mut state, "ws_3");
         if failure == "cancelled" {
-            assert!(state.cancel_endpoint_request(&request_id));
+            assert!(state.cancel_endpoint_request(context));
         } else {
             state.handle_endpoint_result(
-                "boot-1",
-                &request_id,
+                context,
                 Err(CoreActionError {
                     code: Some(failure.into()),
                     message: "focus failed".into(),
@@ -232,20 +227,14 @@ fn failed_local_navigation_releases_only_its_own_highlight() {
             );
         }
         assert_local_highlight(&mut state, "ws_1");
-        state.handle_endpoint_result(
-            "boot-1",
-            &request_id,
-            Ok(crate::actions::ActionResult::Ok {}),
-        );
-        assert_local_highlight(&mut state, "ws_1");
     }
     for old_down in [1, 2] {
         let mut state = local_navigation_state(false);
         let old_request = request_local_navigation(&mut state, old_down);
         let latest_request = request_local_navigation(&mut state, 2);
-        state.cancel_endpoint_request(&old_request);
+        state.cancel_endpoint_request(old_request);
         assert_local_highlight(&mut state, "ws_3");
-        state.cancel_endpoint_request(&latest_request);
+        state.cancel_endpoint_request(latest_request);
         assert_local_highlight(&mut state, "ws_1");
     }
 }
@@ -254,12 +243,8 @@ fn failed_local_navigation_releases_only_its_own_highlight() {
 fn pending_navigation_highlight_does_not_survive_identity_changes() {
     for change in ["boot", "deleted"] {
         let mut state = local_navigation_state(false);
-        let request_id = request_local_navigation(&mut state, 2);
-        state.handle_endpoint_result(
-            "boot-1",
-            &request_id,
-            Ok(crate::actions::ActionResult::Ok {}),
-        );
+        let context = request_local_navigation(&mut state, 2);
+        state.handle_endpoint_result(context, Ok(crate::actions::ActionResult::Ok {}));
         assert_local_highlight(&mut state, "ws_3");
         let mut snapshot = workspaces(3);
         match change {
@@ -302,10 +287,7 @@ fn navigation_highlight_yields_to_new_intent() {
         }),
         &mut unrelated,
     );
-    let [ShellAction::Endpoint { request, .. }] = unrelated.actions.as_slice() else {
-        panic!("expected unrelated request");
-    };
-    state.cancel_endpoint_request(&request.id);
+    state.cancel_endpoint_request(endpoint_request(unrelated.actions).context);
     assert_local_highlight(&mut state, "ws_3");
     let mut focus = InputOutcome::default();
     state.push_endpoint_method(
@@ -335,7 +317,7 @@ fn direct_pane_focus_repaints_when_releasing_a_workspace_highlight() {
             KeyModifiers::CONTROL | KeyModifiers::ALT,
         ))]);
         assert!(
-            matches!(outcome.actions.as_slice(), [ShellAction::Endpoint { request, .. }]
+            matches!(outcome.actions.as_slice(), [ShellAction::Endpoint(request)]
             if matches!(&request.action, crate::actions::Action::PaneFocus(params)
                 if params.pane_id == "pane_1"))
         );
@@ -349,12 +331,8 @@ fn direct_pane_focus_repaints_when_releasing_a_workspace_highlight() {
 fn coalesced_navigation_focus_does_not_leave_a_permanent_highlight() {
     let mut state = local_navigation_state(false);
     let before_request = std::time::Instant::now();
-    let request_id = request_local_navigation(&mut state, 2);
-    state.handle_endpoint_result(
-        "boot-1",
-        &request_id,
-        Ok(crate::actions::ActionResult::Ok {}),
-    );
+    let context = request_local_navigation(&mut state, 2);
+    state.handle_endpoint_result(context, Ok(crate::actions::ActionResult::Ok {}));
     // Another client can focus the original workspace before the server projects
     // either change, so a successful request need not produce a new snapshot.
     assert!(!state.tick_workspace_highlight(before_request));

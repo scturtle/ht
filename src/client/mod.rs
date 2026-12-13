@@ -352,9 +352,7 @@ async fn run_client_loop(
                 }
                 match *event {
                     CoreEvent::Snapshot(snapshot) => {
-                        for id in endpoint_commands.observe_snapshot(&snapshot.boot_id) {
-                            state.shell.cancel_endpoint_request(&id);
-                        }
+                        endpoint_commands.observe_snapshot(&snapshot.boot_id);
                         install_client_shell_snapshot(&mut state, snapshot);
                     }
                     CoreEvent::Surface(surface) => {
@@ -384,14 +382,12 @@ async fn run_client_loop(
                         }
                     }
                     CoreEvent::Response(completed) => {
-                        if !endpoint_commands.complete(&completed) {
+                        let Some(context) = endpoint_commands.complete(&completed) else {
                             continue;
-                        }
-                        let (repaint, actions) = state.shell.handle_endpoint_result(
-                            &completed.boot_id,
-                            &completed.request_id,
-                            completed.result,
-                        );
+                        };
+                        let (repaint, actions) = state
+                            .shell
+                            .handle_endpoint_result(context, completed.result);
                         let dispatch_repaint = dispatch_actions(
                             actions,
                             &mut endpoint_commands,
@@ -462,12 +458,8 @@ async fn run_client_loop(
                 let expired_endpoint = endpoint_commands.expire(now);
                 let shell = &mut state.shell;
                 let mut outcome = shell.tick_selection(now);
-                if let Some(expired) = expired_endpoint {
-                    let (repaint, actions) = shell.handle_endpoint_result(
-                        &expired.boot_id,
-                        &expired.request_id,
-                        expired.result,
-                    );
+                if let Some((context, error)) = expired_endpoint {
+                    let (repaint, actions) = shell.handle_endpoint_result(context, Err(error));
                     outcome.repaint |= repaint;
                     outcome.actions.extend(actions);
                 }

@@ -80,7 +80,7 @@ impl ShellState {
         };
         if !self.push_endpoint_method_with_kind(
             crate::actions::Action::PaneSelectionRead(params),
-            PendingEndpointKind::WordSelection {
+            RequestKind::WordSelection {
                 pane_id,
                 absolute_row: row,
                 generation: self.selection.word_generation,

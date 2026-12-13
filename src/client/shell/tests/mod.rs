@@ -86,6 +86,18 @@ fn surface() -> Surface {
     }
 }
 
+fn endpoint_request(mut actions: Vec<ShellAction>) -> Box<EndpointRequest> {
+    assert_eq!(
+        actions.len(),
+        1,
+        "expected one endpoint request: {actions:?}"
+    );
+    let Some(ShellAction::Endpoint(request)) = actions.pop() else {
+        panic!("expected endpoint request");
+    };
+    request
+}
+
 fn state_with_snapshot(snapshot: Snapshot) -> ShellState {
     let mut state = ShellState::new(ShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(snapshot));

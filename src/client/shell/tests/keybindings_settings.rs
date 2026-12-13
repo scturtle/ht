@@ -17,7 +17,7 @@ fn shell_new_controls_use_the_same_client_action_routes_as_keybinds() {
     })]);
     assert!(state.overlay.is_none());
     assert!(matches!(open_new_tab.actions.as_slice(),
-        [ShellAction::Endpoint { request, .. }]
+        [ShellAction::Endpoint(request)]
         if matches!(&request.action, crate::actions::Action::TabCreate(params)
             if params.workspace_id.as_deref() == Some("ws_1") && params.label.is_none())));
 }
@@ -187,13 +187,8 @@ fn prefix_core_action_uses_typed_request_with_stable_ids() {
 
     assert!(state.handle_input_bytes(&[0x01]).actions.is_empty());
     let create = state.handle_input_bytes(b"c");
-    let [ShellAction::Endpoint {
-        boot_id, request, ..
-    }] = &create.actions[..]
-    else {
-        panic!("expected one endpoint action: {:?}", create.actions);
-    };
-    assert_eq!(boot_id, "boot-1");
+    let request = endpoint_request(create.actions);
+    assert_eq!(request.context.boot_id, "boot-1");
     match &request.action {
         crate::actions::Action::TabCreate(params) => {
             assert_eq!(params.workspace_id.as_deref(), Some("ws_1"));
@@ -201,7 +196,6 @@ fn prefix_core_action_uses_typed_request_with_stable_ids() {
         }
         other => panic!("expected tab.create, got {other:?}"),
     }
-    assert!(state.pending_requests.contains_key(&request.id));
 }
 
 #[test]
@@ -287,14 +281,9 @@ fn generic_endpoint_failures_and_control_errors_are_visible() {
         }),
         &mut outcome,
     );
-    let request_id = match &outcome.actions[..] {
-        [ShellAction::Endpoint { request, .. }] => request.id.clone(),
-        other => panic!("expected generic endpoint request, got {other:?}"),
-    };
     let rejected_at = std::time::Instant::now();
     let (repaint, actions) = state.handle_endpoint_result(
-        "boot-1",
-        &request_id,
+        endpoint_request(outcome.actions).context,
         Err(CoreActionError {
             code: Some("not_found".into()),
             message: "workspace no longer exists".into(),
@@ -356,14 +345,9 @@ fn endpoint_timeout_is_a_deduplicated_server_notice() {
         }),
         &mut outcome,
     );
-    let request_id = match &outcome.actions[..] {
-        [ShellAction::Endpoint { request, .. }] => request.id.clone(),
-        other => panic!("expected endpoint request, got {other:?}"),
-    };
 
     let (repaint, actions) = state.handle_endpoint_result(
-        "boot-1",
-        &request_id,
+        endpoint_request(outcome.actions).context,
         Err(CoreActionError {
             code: Some("endpoint_timeout".into()),
             message: "transport timeout".into(),

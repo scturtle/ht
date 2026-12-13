@@ -196,7 +196,7 @@ fn online_navigator_enqueues_focus_and_closes() {
         });
         let mut outcome = InputOutcome::default();
         state.accept_navigator_selection(&mut outcome);
-        let [ShellAction::Endpoint { request, .. }] = &outcome.actions[..] else {
+        let [ShellAction::Endpoint(request)] = &outcome.actions[..] else {
             panic!("navigator focus request");
         };
         assert_eq!(
@@ -207,7 +207,6 @@ fn online_navigator_enqueues_focus_and_closes() {
                 "pane.focus"
             }
         );
-        assert!(state.pending_requests.contains_key(&request.id));
         assert!(state.overlay.is_none());
         assert!(state.visible_notice.is_none());
     }
@@ -241,7 +240,7 @@ fn mobile_focus_uses_common_admission_for_workspace_and_tab() {
             modifiers: KeyModifiers::empty(),
         })]);
 
-        let [ShellAction::Endpoint { request, .. }] = &outcome.actions[..] else {
+        let [ShellAction::Endpoint(request)] = &outcome.actions[..] else {
             panic!("mobile focus request");
         };
         assert_eq!(
@@ -252,7 +251,6 @@ fn mobile_focus_uses_common_admission_for_workspace_and_tab() {
                 "tab.focus"
             }
         );
-        assert!(state.pending_requests.contains_key(&request.id));
         assert_eq!(state.mode, ShellMode::Terminal);
         assert!(state.navigate_workspace_id.is_none());
         assert!(state.visible_notice.is_none());

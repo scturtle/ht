@@ -360,22 +360,14 @@ fn highlighted_search_match_copies_after_in_flight_repeat() {
         KeyCode::Enter,
         KeyModifiers::empty(),
     ))]);
-    let [ShellAction::Endpoint { request, .. }] = &initial.actions[..] else {
-        panic!("initial search request");
-    };
     state.handle_endpoint_result(
-        "boot-1",
-        &request.id,
+        endpoint_request(initial.actions).context,
         Ok(copy_search_result(matches.clone(), Some(0))),
     );
     let repeat = state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
         KeyCode::Char('n'),
         KeyModifiers::empty(),
     ))]);
-    let [ShellAction::Endpoint { request, .. }] = &repeat.actions[..] else {
-        panic!("repeat search request");
-    };
-    let repeat_id = request.id.clone();
 
     let early_copy = state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
         KeyCode::Char('y'),
@@ -385,25 +377,23 @@ fn highlighted_search_match_copies_after_in_flight_repeat() {
     assert_eq!(state.mode, ShellMode::Copy);
 
     let (_, actions) = state.handle_endpoint_result(
-        "boot-1",
-        &repeat_id,
+        endpoint_request(repeat.actions).context,
         Ok(copy_search_result(matches, Some(1))),
     );
     assert_eq!(state.mode, ShellMode::Terminal);
-    let selection_request_id = actions
-        .iter()
+    let selection = actions
+        .into_iter()
         .find_map(|action| match action {
-            ShellAction::Endpoint { request, .. }
+            ShellAction::Endpoint(request)
                 if matches!(request.action, crate::actions::Action::PaneSelectionRead(_)) =>
             {
-                Some(request.id.clone())
+                Some(request.context)
             }
             _ => None,
         })
         .expect("deferred selection read");
     let (_, clipboard) = state.handle_endpoint_result(
-        "boot-1",
-        &selection_request_id,
+        selection,
         Ok(crate::actions::ActionResult::PaneSelection {
             pane_id: "pane_1".into(),
             text: "needle".into(),
@@ -436,7 +426,7 @@ fn pixel_host_reports_use_cells_without_target_pixel_mode_and_release_outside() 
         .unwrap()]);
     assert!(matches!(
         &down.actions[..],
-        [ShellAction::Core(CoreCommand::PaneInput { events, .. }), ShellAction::Endpoint { .. }]
+        [ShellAction::Core(CoreCommand::PaneInput { events, .. }), ShellAction::Endpoint(_)]
             if matches!(
                 &events[..],
                 [PaneInput::Mouse {
@@ -562,7 +552,7 @@ fn rename_pane_empty_value_is_preserved_as_a_clear_request() {
     state.handle_action(UiAction::RenamePane, &mut open);
     assert!(state.handle_input_bytes(&[0x15]).actions.is_empty());
     let save = state.handle_input_bytes(b"\r");
-    let [ShellAction::Endpoint { request, .. }] = &save.actions[..] else {
+    let [ShellAction::Endpoint(request)] = &save.actions[..] else {
         panic!("pane rename should use endpoint API");
     };
     assert!(matches!(
@@ -731,7 +721,7 @@ fn plain_text_in_navigate_mode_runs_the_navigate_binding_on_a_report_all_host() 
     assert!(
         jump.actions.iter().any(|action| matches!(
             action,
-            ShellAction::Endpoint { request, .. }
+            ShellAction::Endpoint(request)
                 if matches!(
                     &request.action,
                     crate::actions::Action::WorkspaceFocus(target)

@@ -112,7 +112,7 @@ fn shared_dialog_button_hits_keep_rename_actions_local_and_targeted() {
             match button {
                 0 => {
                     assert!(
-                        matches!(outcome.actions.as_slice(), [ShellAction::Endpoint { request, .. }]
+                        matches!(outcome.actions.as_slice(), [ShellAction::Endpoint(request)]
                         if matches!(&request.action, crate::actions::Action::PaneRename(params)
                             if params.pane_id == "pane_1" && params.label.as_deref() == Some("新名字")))
                     );

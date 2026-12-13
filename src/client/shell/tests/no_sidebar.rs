@@ -150,7 +150,7 @@ fn mobile_keyboard_switcher_keeps_context_targets_stable() {
     let focused = click(&mut state, second, MouseButton::Left);
 
     assert!(
-        matches!(focused.actions.as_slice(), [ShellAction::Endpoint { request, .. }]
+        matches!(focused.actions.as_slice(), [ShellAction::Endpoint(request)]
         if matches!(&request.action, crate::actions::Action::WorkspaceFocus(target) if target.workspace_id == "ws_2"))
     );
     assert_eq!(state.mode, ShellMode::Terminal);

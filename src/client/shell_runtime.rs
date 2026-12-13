@@ -14,11 +14,11 @@ pub(super) fn dispatch_actions(
     for action in actions.extract_if(.., |action| !action.is_core()) {
         match action {
             ShellAction::Core(_) => unreachable!("direct commands stay in the batch"),
-            ShellAction::Endpoint { boot_id, request } => {
+            ShellAction::Endpoint(request) => {
                 if endpoints.is_connected() {
-                    commands.enqueue(boot_id, request);
+                    commands.enqueue(request);
                 } else {
-                    repaint |= shell.cancel_endpoint_request(&request.id);
+                    repaint |= shell.cancel_endpoint_request(request.context);
                 }
             }
             ShellAction::ClipboardWrite(bytes) => {
@@ -37,8 +37,8 @@ pub(super) fn dispatch_actions(
             }
         }
     }
-    for id in commands.send_next(endpoints) {
-        repaint |= shell.cancel_endpoint_request(&id);
+    for context in commands.send_next(endpoints) {
+        repaint |= shell.cancel_endpoint_request(context);
     }
     let ready = shell.has_snapshot();
     for action in actions {

@@ -60,7 +60,7 @@ fn selection_release_copies_latest_position_before_deferred_paint() {
     assert!(release.repaint);
     assert!(matches!(
         &release.actions[..],
-        [ShellAction::Endpoint { request, .. }]
+        [ShellAction::Endpoint(request)]
             if matches!(&request.action,
                 crate::actions::Action::PaneSelectionRead(params)
                     if params.cursor == crate::actions::PaneTextPoint { row: 0, col: 2 })
@@ -90,7 +90,6 @@ fn ctrl_click_opens_a_surface_osc8_link_and_owns_only_its_gesture() {
         matches!(&outcome.actions[..], [ShellAction::OpenSafeWebUrl(url)]
         if url == "https://example.test/")
     );
-    assert!(state.pending_requests.is_empty());
 
     for kind in [
         MouseEventKind::Drag(MouseButton::Left),
@@ -113,7 +112,7 @@ fn ctrl_click_opens_a_surface_osc8_link_and_owns_only_its_gesture() {
         &ordinary.actions[..],
         [
             ShellAction::Core(CoreCommand::PaneInput { .. }),
-            ShellAction::Endpoint { .. }
+            ShellAction::Endpoint(_)
         ]
     ));
 }
@@ -143,13 +142,13 @@ fn ctrl_click_without_a_web_link_keeps_normal_pane_mouse_routing() {
         };
         let outcome = state.handle_input(vec![InputEvent::Mouse(down)]);
         assert!(
-            matches!(outcome.actions.last(), Some(ShellAction::Endpoint { request, .. })
+            matches!(outcome.actions.last(), Some(ShellAction::Endpoint(request))
             if matches!(&request.action, crate::actions::Action::PaneFocus(_)))
         );
         assert!(!state.url_click_consumes_until_up);
         if mouse_reporting {
             assert!(matches!(&outcome.actions[..],
-            [ShellAction::Core(CoreCommand::PaneInput { events, .. }), ShellAction::Endpoint { .. }] if matches!(
+            [ShellAction::Core(CoreCommand::PaneInput { events, .. }), ShellAction::Endpoint(_)] if matches!(
                 &events[..],
                 [PaneInput::Mouse { modifiers, .. }] if *modifiers == KeyModifiers::CONTROL
             )));
@@ -179,7 +178,7 @@ fn client_double_click_selects_word_and_copies_only_after_release() {
                 .actions
                 .is_empty());
         }
-        let mut actions = word_row_reply(&mut state, &initial, "alpha bravo charlie");
+        let mut actions = word_row_reply(&mut state, initial, "alpha bravo charlie");
         if !release_before_response {
             assert!(actions.is_empty(), "holding the second press must not copy");
             assert!(state.selection.range.as_ref().unwrap().is_in_progress());
@@ -199,12 +198,10 @@ fn client_double_click_selects_word_and_copies_only_after_release() {
                 .is_empty(),
             "copy only once"
         );
-        assert!(
-            matches!(&actions[..], [ShellAction::Endpoint { request, .. }]
+        assert!(matches!(&actions[..], [ShellAction::Endpoint(request)]
                 if matches!(&request.action, crate::actions::Action::PaneSelectionRead(params)
-                    if params.anchor.col == 6 && params.cursor.col == 10))
-        );
-        let copied = word_row_reply(&mut state, &word_read_id(&actions), "bravo");
+                    if params.anchor.col == 6 && params.cursor.col == 10)));
+        let copied = word_row_reply(&mut state, word_read(actions), "bravo");
         assert!(matches!(&copied[..], [ShellAction::ClipboardWrite(bytes)] if bytes == b"bravo"));
         assert!(
             state
@@ -249,25 +246,24 @@ fn word_drag_mouse(
     })])
 }
 
-fn word_read_id(actions: &[ShellAction]) -> String {
+fn word_read(actions: Vec<ShellAction>) -> RequestContext {
     actions
-        .iter()
+        .into_iter()
         .find_map(|action| match action {
-            ShellAction::Endpoint { request, .. }
+            ShellAction::Endpoint(request)
                 if matches!(request.action, crate::actions::Action::PaneSelectionRead(_)) =>
             {
-                Some(request.id.clone())
+                Some(request.context)
             }
             _ => None,
         })
         .expect("selection read")
 }
 
-fn word_row_reply(state: &mut ShellState, id: &str, text: &str) -> Vec<ShellAction> {
+fn word_row_reply(state: &mut ShellState, context: RequestContext, text: &str) -> Vec<ShellAction> {
     state
         .handle_endpoint_result(
-            "boot-1",
-            id,
+            context,
             Ok(crate::actions::ActionResult::PaneSelection {
                 pane_id: "pane_1".into(),
                 text: text.into(),
@@ -276,7 +272,7 @@ fn word_row_reply(state: &mut ShellState, id: &str, text: &str) -> Vec<ShellActi
         .1
 }
 
-fn start_word_drag(state: &mut ShellState) -> String {
+fn start_word_drag(state: &mut ShellState) -> RequestContext {
     word_drag_mouse(state, MouseEventKind::Down(MouseButton::Left), 0, 8);
     word_drag_mouse(state, MouseEventKind::Up(MouseButton::Left), 0, 8);
     assert!(
@@ -284,17 +280,17 @@ fn start_word_drag(state: &mut ShellState) -> String {
         "plain clicks must not select"
     );
     let second = word_drag_mouse(state, MouseEventKind::Down(MouseButton::Left), 0, 8);
-    assert!(second.actions.iter().any(|action| matches!(action, ShellAction::Endpoint { request, .. }
+    assert!(second.actions.iter().any(|action| matches!(action, ShellAction::Endpoint(request)
         if matches!(&request.action, crate::actions::Action::PaneSelectionRead(params)
             if params.anchor.col == 0 && params.cursor.col == state.hits.panes[0].inner_rect.width - 1))));
-    word_read_id(&second.actions)
+    word_read(second.actions)
 }
 
 #[test]
 fn double_click_drag_selects_whole_words_in_both_directions() {
     let mut state = word_drag_state();
     let initial = start_word_drag(&mut state);
-    word_row_reply(&mut state, &initial, "alpha bravo charlie");
+    word_row_reply(&mut state, initial, "alpha bravo charlie");
     for (col, expected) in [
         (14, ((0, 6), (0, 18))),
         (2, ((0, 0), (0, 10))),
@@ -314,7 +310,7 @@ fn double_click_drag_selects_whole_words_in_both_directions() {
     }
     let released = word_drag_mouse(&mut state, MouseEventKind::Up(MouseButton::Left), 0, 16);
     assert!(matches!(released.actions.as_slice(),
-        [ShellAction::Endpoint { request, .. }]
+        [ShellAction::Endpoint(request)]
         if matches!(&request.action, crate::actions::Action::PaneSelectionRead(params)
             if params.anchor.col == 6 && params.cursor.col == 18)));
     assert!(state.selection.range.is_none());
@@ -324,9 +320,12 @@ fn double_click_drag_selects_whole_words_in_both_directions() {
 fn double_click_drag_waits_for_latest_row_before_copying() {
     for release_before_anchor in [false, true] {
         let mut state = word_drag_state();
-        let initial = start_word_drag(&mut state);
+        let mut initial = Some(start_word_drag(&mut state));
         if !release_before_anchor {
-            assert!(word_row_reply(&mut state, &initial, "alpha bravo charlie").is_empty());
+            assert!(
+                word_row_reply(&mut state, initial.take().unwrap(), "alpha bravo charlie")
+                    .is_empty()
+            );
         }
         let first_motion =
             word_drag_mouse(&mut state, MouseEventKind::Drag(MouseButton::Left), 1, 8);
@@ -343,27 +342,25 @@ fn double_click_drag_waits_for_latest_row_before_copying() {
                 .is_empty()
         );
         let final_read = if release_before_anchor {
-            word_row_reply(&mut state, &initial, "alpha bravo charlie")
+            word_row_reply(&mut state, initial.take().unwrap(), "alpha bravo charlie")
         } else {
             word_row_reply(
                 &mut state,
-                &word_read_id(&first_motion.actions),
+                word_read(first_motion.actions),
                 "delta echo foxtrot",
             )
         };
-        assert!(
-            matches!(&final_read[..], [ShellAction::Endpoint { request, .. }]
+        assert!(matches!(&final_read[..], [ShellAction::Endpoint(request)]
             if matches!(&request.action, crate::actions::Action::PaneSelectionRead(params)
-                if params.anchor.row == 2 && params.cursor.row == 2))
-        );
-        let copy = word_row_reply(&mut state, &word_read_id(&final_read), "golf hotel india");
-        assert!(matches!(&copy[..], [ShellAction::Endpoint { request, .. }]
+                if params.anchor.row == 2 && params.cursor.row == 2)));
+        let copy = word_row_reply(&mut state, word_read(final_read), "golf hotel india");
+        assert!(matches!(&copy[..], [ShellAction::Endpoint(request)]
             if matches!(&request.action, crate::actions::Action::PaneSelectionRead(params)
                 if params.anchor == crate::actions::PaneTextPoint { row: 0, col: 6 }
                     && params.cursor == crate::actions::PaneTextPoint { row: 2, col: 9 })));
         let copied = word_row_reply(
             &mut state,
-            &word_read_id(&copy),
+            word_read(copy),
             "bravo charlie\ndelta echo foxtrot\ngolf hotel",
         );
         assert!(matches!(&copied[..], [ShellAction::ClipboardWrite(bytes)]
@@ -376,16 +373,16 @@ fn double_click_drag_ignores_row_reply_after_typing_or_new_click() {
     for typing in [false, true] {
         let mut state = word_drag_state();
         let initial = start_word_drag(&mut state);
-        word_row_reply(&mut state, &initial, "alpha bravo charlie");
+        word_row_reply(&mut state, initial, "alpha bravo charlie");
         let drag = word_drag_mouse(&mut state, MouseEventKind::Drag(MouseButton::Left), 1, 8);
-        let row_id = word_read_id(&drag.actions);
+        let row_context = word_read(drag.actions);
         if typing {
             state.handle_input_bytes(b"x");
         } else {
             word_drag_mouse(&mut state, MouseEventKind::Down(MouseButton::Left), 0, 0);
             word_drag_mouse(&mut state, MouseEventKind::Up(MouseButton::Left), 0, 0);
         }
-        assert!(word_row_reply(&mut state, &row_id, "delta echo foxtrot").is_empty());
+        assert!(word_row_reply(&mut state, row_context, "delta echo foxtrot").is_empty());
         assert!(state.selection.range.is_none());
     }
 }
@@ -394,7 +391,7 @@ fn double_click_drag_ignores_row_reply_after_typing_or_new_click() {
 fn double_click_drag_survives_focus_lag_after_anchor_reply() {
     let mut state = word_drag_state();
     let initial = start_word_drag(&mut state);
-    word_row_reply(&mut state, &initial, "alpha bravo charlie");
+    word_row_reply(&mut state, initial, "alpha bravo charlie");
     let mut lagging = snapshot();
     lagging.focused_pane_id = None;
     lagging.panes[0].focused = false;
@@ -413,7 +410,7 @@ fn double_click_drag_survives_focus_lag_after_anchor_reply() {
 fn double_click_drag_invalidates_cached_boundaries_outside_selected_cells() {
     let mut state = word_drag_state();
     let initial = start_word_drag(&mut state);
-    word_row_reply(&mut state, &initial, "alpha bravo charlie");
+    word_row_reply(&mut state, initial, "alpha bravo charlie");
     let mut changed = state.surface.as_ref().unwrap().clone();
     changed.surface_revision += 1;
     changed.panes[0].content_revision += 2;
@@ -441,7 +438,7 @@ fn same_boot_word_selection_tracks_content_changes() {
     for content_changed in [false, true] {
         let mut state = word_drag_state();
         let initial = start_word_drag(&mut state);
-        word_row_reply(&mut state, &initial, "alpha bravo charlie");
+        word_row_reply(&mut state, initial, "alpha bravo charlie");
         let mut next_surface = state.surface.as_ref().unwrap().clone();
         if content_changed {
             next_surface.panes[0].content_revision += 2;
@@ -482,7 +479,7 @@ fn double_click_release_ignores_reply_after_focus_or_content_changes() {
             state.set_surface(changed);
         }
         assert!(
-            word_row_reply(&mut state, &initial, "alpha bravo charlie").is_empty(),
+            word_row_reply(&mut state, initial, "alpha bravo charlie").is_empty(),
             "a stale released gesture must not copy"
         );
         assert!(state.selection.range.is_none());
@@ -495,9 +492,9 @@ fn double_click_drag_resize_cancels_pending_word_lookup() {
         let mut state = word_drag_state();
         let initial = start_word_drag(&mut state);
         let pending = if anchor_ready {
-            word_row_reply(&mut state, &initial, "alpha bravo charlie");
+            word_row_reply(&mut state, initial, "alpha bravo charlie");
             let motion = word_drag_mouse(&mut state, MouseEventKind::Drag(MouseButton::Left), 1, 8);
-            word_read_id(&motion.actions)
+            word_read(motion.actions)
         } else {
             initial
         };
@@ -507,7 +504,7 @@ fn double_click_drag_resize_cancels_pending_word_lookup() {
         resized.panes[0].rect.width += 5;
         resized.panes[0].inner_rect.width += 5;
         state.set_surface(resized);
-        assert!(word_row_reply(&mut state, &pending, "alpha bravo charlie extra").is_empty());
+        assert!(word_row_reply(&mut state, pending, "alpha bravo charlie extra").is_empty());
         assert!(
             state.selection.range.is_none(),
             "a late reply must not restore a resized selection"
@@ -525,21 +522,17 @@ fn double_click_drag_autoscroll_keeps_absolute_word_anchor() {
         viewport_rows: 3,
     });
     let initial = start_word_drag(&mut state);
-    word_row_reply(&mut state, &initial, "alpha bravo charlie");
+    word_row_reply(&mut state, initial, "alpha bravo charlie");
     word_drag_mouse(&mut state, MouseEventKind::Drag(MouseButton::Left), 0, 14);
     let tick = state.tick_selection(state.selection.autoscroll_deadline.unwrap());
-    word_row_reply(
-        &mut state,
-        &word_read_id(&tick.actions),
-        "delta echo foxtrot",
-    );
+    word_row_reply(&mut state, word_read(tick.actions), "delta echo foxtrot");
     assert_eq!(
         state.selection.range.as_ref().unwrap().ordered_cells(),
         ((4, 11), (5, 10))
     );
     let released = word_drag_mouse(&mut state, MouseEventKind::Up(MouseButton::Left), 0, 14);
     assert!(matches!(released.actions.as_slice(),
-        [ShellAction::Endpoint { request, .. }]
+        [ShellAction::Endpoint(request)]
         if matches!(&request.action, crate::actions::Action::PaneSelectionRead(params)
             if params.anchor.row == 4 && params.cursor.row == 5)));
     assert!(state.selection.range.is_none());
@@ -648,7 +641,7 @@ fn pane_mouse_input_keeps_stable_target_and_endpoint_encoding() {
         row: pane.inner_rect.y + 1,
         modifiers: KeyModifiers::ALT,
     })]);
-    let [ShellAction::Core(CoreCommand::PaneInput { pane_id, events }), ShellAction::Endpoint { .. }] =
+    let [ShellAction::Core(CoreCommand::PaneInput { pane_id, events }), ShellAction::Endpoint(_)] =
         &click.actions[..]
     else {
         panic!("pane application click should use targeted canonical input");
@@ -719,7 +712,7 @@ fn pane_pixel_mouse_preserves_pane_relative_pixel_coordinates() {
         .unwrap()]);
     assert!(matches!(
         &outcome.actions[..],
-        [ShellAction::Core(CoreCommand::PaneInput { pane_id, events }), ShellAction::Endpoint { .. }]
+        [ShellAction::Core(CoreCommand::PaneInput { pane_id, events }), ShellAction::Endpoint(_)]
             if pane_id == "pane_1"
                 && matches!(
                     &events[..],
@@ -898,7 +891,7 @@ fn tab_click_waits_for_release_and_drag_reorders_by_stable_id() {
         row: third.y,
         modifiers: KeyModifiers::empty(),
     })]);
-    let [ShellAction::Endpoint { request, .. }] = &release.actions[..] else {
+    let [ShellAction::Endpoint(request)] = &release.actions[..] else {
         panic!("tab drag should use endpoint API");
     };
     assert!(matches!(
@@ -923,7 +916,7 @@ fn tab_click_waits_for_release_and_drag_reorders_by_stable_id() {
     })]);
     assert!(matches!(
         &click.actions[0],
-        ShellAction::Endpoint { request, .. }
+        ShellAction::Endpoint(request)
             if matches!(&request.action, crate::actions::Action::TabFocus(target) if target.tab_id == "tab_2")
     ));
 }
@@ -993,7 +986,7 @@ fn tab_wheel_switches_tabs_without_changing_overflow_scroll() {
     })]);
     assert!(matches!(
         &outcome.actions[..],
-        [ShellAction::Endpoint { request, .. }]
+        [ShellAction::Endpoint(request)]
             if matches!(
                 &request.action,
                 crate::actions::Action::TabFocus(target) if target.tab_id == "tab_1"

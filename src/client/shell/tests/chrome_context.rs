@@ -228,7 +228,7 @@ fn context_menus_capture_stable_targets_and_route_actions() {
         row: close.y,
         modifiers: KeyModifiers::empty(),
     })]);
-    let [ShellAction::Endpoint { request, .. }] = &outcome.actions[..] else {
+    let [ShellAction::Endpoint(request)] = &outcome.actions[..] else {
         panic!("pane close context action should use endpoint API");
     };
     assert!(matches!(

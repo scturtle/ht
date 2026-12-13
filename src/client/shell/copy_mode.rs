@@ -26,7 +26,6 @@ impl CopyModeState {
         self.search_current = None;
         self.search_current_global = None;
         self.search_generation = self.search_generation.saturating_add(1);
-        self.copy_after_search = false;
     }
 
     fn last_row(&self, height: u16) -> u32 {
@@ -54,7 +53,6 @@ impl CopyModeState {
 pub(super) struct CopyPipeline {
     generation: u64,
     pub(super) in_flight: bool,
-    operations: VecDeque<CopyOperation>,
     pub(super) input: VecDeque<crate::input::TerminalKey>,
 }
 
@@ -62,18 +60,7 @@ impl CopyPipeline {
     pub(super) fn reset(&mut self) {
         self.generation = self.generation.saturating_add(1);
         self.in_flight = false;
-        self.clear_queues();
-    }
-
-    fn clear_queues(&mut self) {
-        self.operations.clear();
         self.input.clear();
-    }
-
-    fn has_queued_search(&self) -> bool {
-        self.operations
-            .iter()
-            .any(|op| matches!(op, CopyOperation::Search { .. }))
     }
 }
 
@@ -161,7 +148,6 @@ impl ShellState {
             search_current: None,
             search_current_global: None,
             search_generation: 0,
-            copy_after_search: false,
         });
         self.mode = ShellMode::Copy;
         true
@@ -199,12 +185,7 @@ impl ShellState {
                 outcome.repaint = true;
                 return;
             }
-            KeyCode::Enter => {
-                if !self.defer_copy_until_search_result() {
-                    self.exit_copy_mode(true, outcome);
-                }
-                return;
-            }
+            KeyCode::Enter => return self.exit_copy_mode(true, outcome),
             KeyCode::Left => return self.request_copy_motion(PaneCopyMotion::Left, outcome),
             KeyCode::Right => return self.request_copy_motion(PaneCopyMotion::Right, outcome),
             KeyCode::Down => return self.move_copy_cursor_row(1, outcome),
@@ -235,11 +216,7 @@ impl ShellState {
         };
         match command {
             'q' => self.exit_copy_mode(false, outcome),
-            'y' => {
-                if !self.defer_copy_until_search_result() {
-                    self.exit_copy_mode(true, outcome);
-                }
-            }
+            'y' => self.exit_copy_mode(true, outcome),
             'v' | ' ' => self.begin_copy_selection(false),
             'V' => self.begin_copy_selection(true),
             'h' => self.request_copy_motion(PaneCopyMotion::Left, outcome),
@@ -355,30 +332,6 @@ impl ShellState {
         self.request_copy_search(copy_mode.search_query.clone(), direction, true, outcome);
     }
 
-    fn defer_copy_until_search_result(&mut self) -> bool {
-        let Some(copy_mode) = self.copy_mode.as_ref() else {
-            return false;
-        };
-        let pane_id = copy_mode.pane_id.clone();
-        let generation = copy_mode.search_generation;
-        let pending = self.pending_requests.values().any(|pending| {
-            matches!(
-                &pending.kind,
-                PendingEndpointKind::CopySearch {
-                    pane_id: pending_pane,
-                    generation: pending_generation,
-                    ..
-                } if pending_pane == &pane_id && *pending_generation == generation
-            )
-        }) || self.copy_pipeline.has_queued_search();
-        if pending {
-            if let Some(copy_mode) = self.copy_mode.as_mut() {
-                copy_mode.copy_after_search = true;
-            }
-        }
-        pending
-    }
-
     fn request_copy_search(
         &mut self,
         query: String,
@@ -386,17 +339,37 @@ impl ShellState {
         repeat: bool,
         outcome: &mut InputOutcome,
     ) {
-        if query.is_empty() || self.copy_mode.is_none() {
+        let Some(copy_mode) = self.copy_mode.as_mut() else {
+            return;
+        };
+        if query.is_empty() {
             return;
         }
-        self.copy_pipeline
-            .operations
-            .push_back(CopyOperation::Search {
-                query,
-                direction,
-                repeat,
-            });
-        self.dispatch_next_copy_operation(outcome);
+        copy_mode.search_generation = copy_mode.search_generation.saturating_add(1);
+        let previous = copy_mode
+            .search_current
+            .and_then(|index| copy_mode.search_matches.get(index).copied())
+            .filter(|text_match| repeat && text_match.start == copy_mode.cursor);
+        let pane_id = copy_mode.pane_id.clone();
+        let origin = copy_mode.cursor;
+        let method = crate::actions::Action::PaneCopySearch(crate::actions::PaneCopySearchParams {
+            pane_id: pane_id.clone(),
+            query: query.clone(),
+            direction,
+            cursor: origin,
+            content_revision: copy_mode.content_revision,
+            previous,
+        });
+        let kind = RequestKind::CopySearch {
+            pane_id,
+            origin,
+            query,
+            direction,
+            repeat,
+            generation: copy_mode.search_generation,
+            session_generation: self.copy_pipeline.generation,
+        };
+        self.copy_pipeline.in_flight = self.push_endpoint_method_with_kind(method, kind, outcome);
     }
 
     pub(super) fn apply_copy_search_result(
@@ -410,7 +383,6 @@ impl ShellState {
         result: CopySearchResult,
         outcome: &mut InputOutcome,
     ) -> bool {
-        let search_queued = self.copy_pipeline.has_queued_search();
         let Some(copy_mode) = self.copy_mode.as_mut() else {
             return false;
         };
@@ -431,18 +403,10 @@ impl ShellState {
         copy_mode.search_current = current;
         copy_mode.search_current_global = result.current_global;
         let target = current.and_then(|index| copy_mode.search_matches.get(index).copied());
-        let copy_after_search = if search_queued {
-            false
-        } else {
-            std::mem::take(&mut copy_mode.copy_after_search)
-        };
         if let Some(target) = target {
             copy_mode.cursor = target.start;
             self.reveal_copy_cursor(outcome, true);
             self.sync_copy_selection();
-        }
-        if copy_after_search {
-            self.exit_copy_mode(true, outcome);
         }
         outcome.repaint = true;
         true
@@ -458,30 +422,15 @@ impl ShellState {
             return;
         }
         self.copy_pipeline.in_flight = false;
-        if continue_queue && self.copy_mode.is_some() {
-            self.dispatch_next_copy_operation(outcome);
-            self.dispatch_queued_copy_input(outcome);
-        } else {
-            self.copy_pipeline.clear_queues();
+        if !continue_queue || self.copy_mode.is_none() {
+            self.copy_pipeline.input.clear();
+            return;
         }
-    }
-
-    fn dispatch_queued_copy_input(&mut self, outcome: &mut InputOutcome) {
         while !self.copy_pipeline.in_flight {
             let Some(key) = self.copy_pipeline.input.pop_front() else {
-                return;
+                break;
             };
             self.handle_key(key, outcome);
-        }
-    }
-
-    pub(super) fn cancel_deferred_copy_after_search(&mut self, generation: u64) {
-        if let Some(copy_mode) = self
-            .copy_mode
-            .as_mut()
-            .filter(|copy_mode| copy_mode.search_generation == generation)
-        {
-            copy_mode.copy_after_search = false;
         }
     }
 
@@ -720,88 +669,23 @@ impl ShellState {
         motion: crate::actions::PaneCopyMotion,
         outcome: &mut InputOutcome,
     ) {
-        if self.copy_mode.is_none() {
+        let Some(copy_mode) = self.copy_mode.as_ref() else {
             return;
-        }
-        self.copy_pipeline
-            .operations
-            .push_back(CopyOperation::Motion(motion));
-        self.dispatch_next_copy_operation(outcome);
-    }
-
-    pub(super) fn dispatch_next_copy_operation(&mut self, outcome: &mut InputOutcome) {
-        if self.copy_pipeline.in_flight {
-            return;
-        }
-        while let Some(operation) = self.copy_pipeline.operations.pop_front() {
-            let Some(copy_mode) = self.copy_mode.as_mut() else {
-                self.copy_pipeline.clear_queues();
-                return;
-            };
-            let session_generation = self.copy_pipeline.generation;
-            let pane_id = copy_mode.pane_id.clone();
-            let origin = copy_mode.cursor;
-            let (method, kind) = match operation {
-                CopyOperation::Motion(motion) => (
-                    crate::actions::Action::PaneCopyMotion(crate::actions::PaneCopyMotionParams {
-                        pane_id: pane_id.clone(),
-                        cursor: origin,
-                        motion,
-                        content_revision: Some(copy_mode.content_revision),
-                    }),
-                    PendingEndpointKind::CopyMotion {
-                        pane_id,
-                        origin,
-                        session_generation,
-                    },
-                ),
-                CopyOperation::Search {
-                    query,
-                    direction,
-                    repeat,
-                } => {
-                    if query.is_empty() {
-                        continue;
-                    }
-                    copy_mode.search_generation = copy_mode.search_generation.saturating_add(1);
-                    let generation = copy_mode.search_generation;
-                    let previous = repeat
-                        .then(|| {
-                            copy_mode
-                                .search_current
-                                .and_then(|index| copy_mode.search_matches.get(index).copied())
-                                .filter(|text_match| text_match.start == copy_mode.cursor)
-                        })
-                        .flatten();
-                    (
-                        crate::actions::Action::PaneCopySearch(
-                            crate::actions::PaneCopySearchParams {
-                                pane_id: pane_id.clone(),
-                                query: query.clone(),
-                                direction,
-                                cursor: origin,
-                                content_revision: copy_mode.content_revision,
-                                previous,
-                            },
-                        ),
-                        PendingEndpointKind::CopySearch {
-                            pane_id,
-                            origin,
-                            query,
-                            direction,
-                            repeat,
-                            generation,
-                            session_generation,
-                        },
-                    )
-                }
-            };
-            self.copy_pipeline.in_flight = true;
-            if !self.push_endpoint_method_with_kind(method, kind, outcome) {
-                self.copy_pipeline.in_flight = false;
-            }
-            return;
-        }
+        };
+        let pane_id = copy_mode.pane_id.clone();
+        let origin = copy_mode.cursor;
+        let method = crate::actions::Action::PaneCopyMotion(crate::actions::PaneCopyMotionParams {
+            pane_id: pane_id.clone(),
+            cursor: origin,
+            motion,
+            content_revision: Some(copy_mode.content_revision),
+        });
+        let kind = RequestKind::CopyMotion {
+            pane_id,
+            origin,
+            session_generation: self.copy_pipeline.generation,
+        };
+        self.copy_pipeline.in_flight = self.push_endpoint_method_with_kind(method, kind, outcome);
     }
 
     pub(super) fn apply_copy_motion_target(

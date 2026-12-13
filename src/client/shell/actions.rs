@@ -151,7 +151,7 @@ impl ShellState {
                 },
                 content_revision,
             }),
-            PendingEndpointKind::SelectionCopy,
+            RequestKind::SelectionCopy,
             outcome,
         );
     }
@@ -168,13 +168,13 @@ impl ShellState {
         method: crate::actions::Action,
         outcome: &mut InputOutcome,
     ) {
-        self.push_endpoint_method_with_kind(method, PendingEndpointKind::Generic, outcome);
+        self.push_endpoint_method_with_kind(method, RequestKind::Generic, outcome);
     }
 
     pub(super) fn push_endpoint_method_with_kind(
         &mut self,
         method: crate::actions::Action,
-        kind: PendingEndpointKind,
+        kind: RequestKind,
         outcome: &mut InputOutcome,
     ) -> bool {
         let changes_focus = match &method {
@@ -193,25 +193,19 @@ impl ShellState {
             outcome.repaint |= self.receive_endpoint_unavailable("Local is not ready".into());
             return false;
         };
-        let method_name = method.name().to_owned();
-        let request_id = self.next_request_id;
+        let request_id = format!("client-shell:{}", self.next_request_id);
         self.next_request_id = self.next_request_id.saturating_add(1);
-        let request_id = format!("client-shell:{request_id}");
-        self.pending_requests.insert(
-            request_id.clone(),
-            PendingEndpointRequest {
-                boot_id: snapshot.boot_id.clone(),
-                method_name,
-                kind,
-            },
-        );
-        outcome.actions.push(ShellAction::Endpoint {
-            boot_id: snapshot.boot_id.clone(),
-            request: Box::new(crate::actions::ActionRequest {
-                id: request_id,
+        outcome
+            .actions
+            .push(ShellAction::Endpoint(Box::new(EndpointRequest {
+                context: RequestContext {
+                    boot_id: snapshot.boot_id.clone(),
+                    request_id,
+                    method_name: method.name(),
+                    kind,
+                },
                 action: method,
-            }),
-        });
+            })));
         true
     }
 
@@ -233,14 +227,9 @@ impl ShellState {
         )
     }
 
-    pub(crate) fn cancel_endpoint_request(&mut self, request_id: &str) -> bool {
-        let Some(pending) = self.pending_requests.get(request_id) else {
-            return false;
-        };
-        let boot_id = pending.boot_id.clone();
+    pub(in crate::client) fn cancel_endpoint_request(&mut self, context: RequestContext) -> bool {
         let (repaint, actions) = self.handle_endpoint_result(
-            &boot_id,
-            request_id,
+            context,
             Err(CoreActionError {
                 code: Some("endpoint_cancelled".into()),
                 message: "This server action was interrupted. Check its state before retrying."
@@ -254,29 +243,30 @@ impl ShellState {
         repaint
     }
 
-    pub(crate) fn handle_endpoint_result(
+    pub(in crate::client) fn handle_endpoint_result(
         &mut self,
-        boot_id: &str,
-        request_id: &str,
+        context: RequestContext,
         result: Result<crate::actions::ActionResult, CoreActionError>,
     ) -> (bool, Vec<ShellAction>) {
-        let Some(pending) = self.pending_requests.remove(request_id) else {
-            return (false, Vec::new());
-        };
-        if pending.boot_id != boot_id
-            || self
-                .endpoint
-                .snapshot
-                .as_deref()
-                .is_none_or(|snapshot| snapshot.boot_id != boot_id)
+        let RequestContext {
+            boot_id,
+            request_id,
+            method_name,
+            kind,
+        } = context;
+        if self
+            .endpoint
+            .snapshot
+            .as_deref()
+            .is_none_or(|snapshot| snapshot.boot_id != boot_id)
         {
             return (false, Vec::new());
         }
         if result.is_ok() {
             let timeout_key = NoticeKey {
-                boot_id: boot_id.to_owned(),
+                boot_id,
                 kind: NoticeKind::Timeout,
-                code: pending.method_name.clone(),
+                code: method_name.to_owned(),
             };
             self.seen_notices.remove(&timeout_key);
         }
@@ -296,9 +286,9 @@ impl ShellState {
                 let (kind, notice_code, title, body) = match code {
                     "endpoint_timeout" => (
                         NoticeKind::Timeout,
-                        pending.method_name.clone(),
+                        method_name.to_owned(),
                         "Server timed out",
-                        format!("This server did not respond to {}.", pending.method_name),
+                        format!("This server did not respond to {method_name}."),
                     ),
                     "endpoint_cancelled" => (
                         NoticeKind::Unavailable,
@@ -314,7 +304,7 @@ impl ShellState {
                     ),
                     _ => (
                         NoticeKind::Rejected,
-                        format!("{}:{code}", pending.method_name),
+                        format!("{method_name}:{code}"),
                         "Action rejected",
                         error.message.clone(),
                     ),
@@ -322,14 +312,14 @@ impl ShellState {
                 self.push_notice(kind, notice_code, title, body);
             }
         }
-        match pending.kind {
-            PendingEndpointKind::Generic => {}
-            PendingEndpointKind::PaneScroll { pane_id, serial } => {
+        match kind {
+            RequestKind::Generic => {}
+            RequestKind::PaneScroll { pane_id, serial } => {
                 let mut outcome = InputOutcome::default();
                 let repaint = self.complete_pane_scroll(pane_id, serial, result, &mut outcome);
                 return (repaint, outcome.actions);
             }
-            PendingEndpointKind::SelectionCopy => {
+            RequestKind::SelectionCopy => {
                 return match result {
                     Ok(crate::actions::ActionResult::PaneSelection { text, .. })
                         if !text.is_empty() =>
@@ -349,14 +339,14 @@ impl ShellState {
                     Err(_) => (true, Vec::new()),
                 };
             }
-            PendingEndpointKind::WordSelection {
+            RequestKind::WordSelection {
                 pane_id,
                 absolute_row,
                 generation,
             } => {
                 return self.complete_word_selection_row(pane_id, absolute_row, generation, result);
             }
-            PendingEndpointKind::CopyMotion {
+            RequestKind::CopyMotion {
                 pane_id,
                 origin,
                 session_generation,
@@ -392,7 +382,7 @@ impl ShellState {
                 self.complete_copy_operation(session_generation, continue_queue, &mut outcome);
                 return (repaint || outcome.repaint, outcome.actions);
             }
-            PendingEndpointKind::CopySearch {
+            RequestKind::CopySearch {
                 pane_id,
                 origin,
                 query,
@@ -427,31 +417,19 @@ impl ShellState {
                             },
                             &mut outcome,
                         );
-                        if !repaint {
-                            self.cancel_deferred_copy_after_search(generation);
-                        }
                         (repaint, repaint)
                     }
-                    Ok(crate::actions::ActionResult::PaneCopySearch { .. }) => {
-                        self.cancel_deferred_copy_after_search(generation);
-                        (false, false)
-                    }
-                    Ok(_) => {
-                        self.cancel_deferred_copy_after_search(generation);
-                        (
-                            self.push_notice(
-                                NoticeKind::Rejected,
-                                "copy_search:unexpected_result",
-                                "Search failed",
-                                "Unexpected response from Core.",
-                            ),
-                            false,
-                        )
-                    }
-                    Err(_) => {
-                        self.cancel_deferred_copy_after_search(generation);
-                        (true, false)
-                    }
+                    Ok(crate::actions::ActionResult::PaneCopySearch { .. }) => (false, false),
+                    Ok(_) => (
+                        self.push_notice(
+                            NoticeKind::Rejected,
+                            "copy_search:unexpected_result",
+                            "Search failed",
+                            "Unexpected response from Core.",
+                        ),
+                        false,
+                    ),
+                    Err(_) => (true, false),
                 };
                 self.complete_copy_operation(session_generation, continue_queue, &mut outcome);
                 return (repaint || outcome.repaint, outcome.actions);

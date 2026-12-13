@@ -283,7 +283,7 @@ impl HerdrPath {
                 ShellAction::Core(CoreCommand::PaneInput { events: batch, .. }) => {
                     events.extend(batch)
                 }
-                ShellAction::Core(_) | ShellAction::Endpoint { .. } => {}
+                ShellAction::Core(_) | ShellAction::Endpoint(_) => {}
                 _ => consumed = true,
             }
         }

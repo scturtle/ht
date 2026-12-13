@@ -142,10 +142,10 @@ impl ShellState {
             outcome,
         );
         // Only retain a highlight if a focus request was actually enqueued.
-        if let Some(ShellAction::Endpoint { request, .. }) = outcome.actions.get(action_index) {
+        if let Some(ShellAction::Endpoint(request)) = outcome.actions.get(action_index) {
             self.pending_workspace_highlight = Some(PendingWorkspaceHighlight {
                 target,
-                request_id: request.id.clone(),
+                request_id: request.context.request_id.clone(),
                 // A later focus can be coalesced with this one before a snapshot is sent.
                 expires_at: std::time::Instant::now() + std::time::Duration::from_secs(1),
             });

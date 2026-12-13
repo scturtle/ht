@@ -94,7 +94,7 @@ fn mobile_header_alert_and_switcher_stable_targets() {
     assert!(state.navigate_workspace_id.is_none());
     assert!(focused.actions.iter().any(|action| matches!(
         action,
-        ShellAction::Endpoint { request, .. }
+        ShellAction::Endpoint(request)
             if matches!(
                 &request.action,
                 crate::actions::Action::WorkspaceFocus(params)
@@ -120,7 +120,7 @@ fn mobile_header_alert_and_switcher_stable_targets() {
     let focused = state.handle_input(vec![click(tab_hit)]);
     assert!(focused.actions.iter().any(|action| matches!(
         action,
-        ShellAction::Endpoint { request, .. }
+        ShellAction::Endpoint(request)
             if matches!(
                 &request.action,
                 crate::actions::Action::TabFocus(params)
@@ -209,7 +209,7 @@ fn mobile_switcher_creation_rows_reuse_client_actions() {
         .expect("new tab hit");
     let created = state.handle_input(vec![click(new_tab)]);
     assert!(matches!(created.actions.as_slice(),
-        [ShellAction::Endpoint { request, .. }]
+        [ShellAction::Endpoint(request)]
         if matches!(&request.action, crate::actions::Action::TabCreate(params)
             if params.label.is_none())));
     assert!(state.overlay.is_none());
@@ -225,7 +225,7 @@ fn mobile_switcher_creation_rows_reuse_client_actions() {
         .expect("new workspace hit");
     let created = state.handle_input(vec![click(new_workspace)]);
     assert!(matches!(created.actions.as_slice(),
-        [ShellAction::Endpoint { request, .. }]
+        [ShellAction::Endpoint(request)]
         if matches!(&request.action, crate::actions::Action::WorkspaceCreate(params)
             if params.label.is_none())));
     assert!(state.overlay.is_none());

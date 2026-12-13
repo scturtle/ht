@@ -152,7 +152,7 @@ fn all_naming_targets_preserve_submission_and_empty_semantics() {
                 assert!(result.actions.is_empty());
                 continue;
             }
-            let [ShellAction::Endpoint { request, .. }] = &result.actions[..] else {
+            let [ShellAction::Endpoint(request)] = &result.actions[..] else {
                 panic!("naming target {field}");
             };
             let expected = if empty { "" } else { "X  ab" };

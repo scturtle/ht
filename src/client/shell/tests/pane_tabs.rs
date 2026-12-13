@@ -34,7 +34,7 @@ fn methods(outcome: &InputOutcome) -> Vec<&Action> {
         .actions
         .iter()
         .filter_map(|action| match action {
-            ShellAction::Endpoint { request, .. } => Some(&request.action),
+            ShellAction::Endpoint(request) => Some(&request.action),
             _ => None,
         })
         .collect()

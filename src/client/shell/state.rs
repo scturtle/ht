@@ -119,10 +119,7 @@ pub(super) enum ChromeDrag {
 #[derive(Debug)]
 pub(crate) enum ShellAction {
     Core(CoreCommand),
-    Endpoint {
-        boot_id: String,
-        request: Box<crate::actions::ActionRequest>,
-    },
+    Endpoint(Box<EndpointRequest>),
     ClipboardWrite(Vec<u8>),
     OpenSafeWebUrl(String),
 }
@@ -299,7 +296,22 @@ impl Overlay {
 }
 
 #[derive(Debug)]
-pub(super) enum PendingEndpointKind {
+pub(crate) struct EndpointRequest {
+    pub(in crate::client) action: crate::actions::Action,
+    pub(in crate::client) context: RequestContext,
+}
+
+/// Travels with the request until completion, cancellation or timeout.
+#[derive(Debug)]
+pub(in crate::client) struct RequestContext {
+    pub(in crate::client) boot_id: String,
+    pub(in crate::client) request_id: String,
+    pub(in crate::client) method_name: &'static str,
+    pub(in crate::client) kind: RequestKind,
+}
+
+#[derive(Debug)]
+pub(in crate::client) enum RequestKind {
     Generic,
     SelectionCopy,
     PaneScroll {
@@ -327,12 +339,6 @@ pub(super) enum PendingEndpointKind {
     },
 }
 
-pub(super) struct PendingEndpointRequest {
-    pub(super) boot_id: String,
-    pub(super) method_name: String,
-    pub(super) kind: PendingEndpointKind,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct InputContext {
     pub(super) mode: ShellMode,
@@ -356,16 +362,6 @@ pub(super) enum CopySelection {
 pub(super) struct CopySearchPrompt {
     pub(super) direction: crate::actions::PaneCopySearchDirection,
     pub(super) query: TextEditor,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum CopyOperation {
-    Motion(crate::actions::PaneCopyMotion),
-    Search {
-        query: String,
-        direction: crate::actions::PaneCopySearchDirection,
-        repeat: bool,
-    },
 }
 
 pub(super) struct CopySearchResult {
@@ -394,7 +390,6 @@ pub(super) struct CopyModeState {
     pub(super) search_current: Option<usize>,
     pub(super) search_current_global: Option<u64>,
     pub(super) search_generation: u64,
-    pub(super) copy_after_search: bool,
 }
 
 pub(super) struct TabBarState {
@@ -453,7 +448,6 @@ pub(crate) struct ShellState {
     pub(super) pane_scroll: pane_scroll::PaneScrollTracker,
     pub(super) input_leases: InputLeases,
     pub(super) next_request_id: u64,
-    pub(super) pending_requests: HashMap<String, PendingEndpointRequest>,
     pub(super) seen_notices: HashSet<NoticeKey>,
     pub(super) visible_notice: Option<VisibleNotice>,
     pub(super) outer_focused: Option<bool>,
@@ -496,7 +490,6 @@ impl ShellState {
             pane_scroll: Default::default(),
             input_leases: InputLeases::default(),
             next_request_id: 1,
-            pending_requests: HashMap::new(),
             seen_notices: HashSet::new(),
             visible_notice: None,
             outer_focused: None,
@@ -554,7 +547,6 @@ impl ShellState {
         self.mobile_switcher_suspended = false;
         self.last_composed_size = None;
         self.last_composed_at = None;
-        self.pending_requests.clear();
         self.pane_scroll.clear();
         self.seen_notices.clear();
         self.visible_notice = None;

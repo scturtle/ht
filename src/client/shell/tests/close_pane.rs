@@ -40,7 +40,7 @@ fn assert_pane_close(outcome: &InputOutcome) {
         .actions
         .iter()
         .filter_map(|action| match action {
-            ShellAction::Endpoint { request, .. } => Some(&request.action),
+            ShellAction::Endpoint(request) => Some(&request.action),
             _ => None,
         })
         .filter(|method| !matches!(method, Action::TabFocus(_) | Action::PaneFocus(_)))

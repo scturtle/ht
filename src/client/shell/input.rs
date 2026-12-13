@@ -142,6 +142,7 @@ impl ShellState {
         outcome: &mut InputOutcome,
     ) {
         outcome.repaint |= self.clear_link_hover();
+        // Preserve key order across asynchronous copy motions and searches.
         if self.copy_pipeline.in_flight {
             self.copy_pipeline.input.push_back(key);
             return;

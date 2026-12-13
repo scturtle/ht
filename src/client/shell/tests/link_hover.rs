@@ -257,10 +257,6 @@ fn ctrl_hover_render_scale_profile() {
                 "ctrl-hover panes={count} active={active} median_us={} p95_us={}",
                 samples[100], samples[190]
             );
-            assert!(
-                state.pending_requests.is_empty(),
-                "composition must never resolve links"
-            );
         }
     }
 }

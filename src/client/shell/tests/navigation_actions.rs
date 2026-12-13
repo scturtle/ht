@@ -50,7 +50,7 @@ fn workspace_actions_preserve_selected_target_without_confirmation() {
     assert!(state.handle_input_bytes(&[0x15]).actions.is_empty());
     assert!(state.handle_input_bytes(b"renamed").actions.is_empty());
     let save = state.handle_input_bytes(b"\r");
-    let [ShellAction::Endpoint { request, .. }] = &save.actions[..] else {
+    let [ShellAction::Endpoint(request)] = &save.actions[..] else {
         panic!("workspace rename should use endpoint API");
     };
     assert!(matches!(
@@ -63,7 +63,7 @@ fn workspace_actions_preserve_selected_target_without_confirmation() {
     let mut close = InputOutcome::default();
     state.handle_action(UiAction::CloseWorkspace, &mut close);
     assert!(state.overlay.is_none());
-    let [ShellAction::Endpoint { request, .. }] = &close.actions[..] else {
+    let [ShellAction::Endpoint(request)] = &close.actions[..] else {
         panic!("workspace close should use endpoint API");
     };
     assert!(matches!(
@@ -115,7 +115,7 @@ fn navigate_mode_selects_workspace_locally_then_focuses_by_stable_id() {
     assert!(text.contains("switch"));
 
     let focus = state.handle_input_bytes(b"\r");
-    let [ShellAction::Endpoint { request, .. }] = &focus.actions[..] else {
+    let [ShellAction::Endpoint(request)] = &focus.actions[..] else {
         panic!("selected workspace should use endpoint API");
     };
     assert!(matches!(

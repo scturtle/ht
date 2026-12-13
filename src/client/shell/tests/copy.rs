@@ -39,7 +39,6 @@ fn pasted_help_and_copy_queries_normalize_single_line_text() {
         search_current: None,
         search_current_global: None,
         search_generation: 0,
-        copy_after_search: false,
     });
 
     assert!(state.insert_copy_search_text("needle\r\n"));
@@ -130,7 +129,7 @@ fn client_mouse_selection_highlights_and_copies_through_endpoint_extraction() {
     })]);
     assert!(matches!(
         &down.actions[..],
-        [ShellAction::Endpoint { request, .. }]
+        [ShellAction::Endpoint(request)]
             if matches!(
                 &request.action,
                 crate::actions::Action::PaneFocus(target) if target.pane_id == "pane_1"
@@ -169,10 +168,7 @@ fn client_mouse_selection_highlights_and_copies_through_endpoint_extraction() {
         modifiers: KeyModifiers::empty(),
     })]);
     assert!(state.selection.range.is_none());
-    let [ShellAction::Endpoint { request, .. }] = &release.actions[..] else {
-        panic!("selection release should request endpoint extraction");
-    };
-    let request_id = request.id.clone();
+    let request = endpoint_request(release.actions);
     assert!(matches!(
         &request.action,
         crate::actions::Action::PaneSelectionRead(params)
@@ -183,8 +179,7 @@ fn client_mouse_selection_highlights_and_copies_through_endpoint_extraction() {
     ));
 
     let (repaint, actions) = state.handle_endpoint_result(
-        "boot-1",
-        &request_id,
+        request.context,
         Ok(crate::actions::ActionResult::PaneSelection {
             pane_id: "pane_1".into(),
             text: "LIV".into(),
@@ -247,26 +242,22 @@ fn selection_edge_drag_requests_scroll_and_timer_continues_it() {
     })]);
     assert!(matches!(
         &drag.actions[..],
-        [ShellAction::Endpoint { request, .. }]
+        [ShellAction::Endpoint(request)]
             if matches!(
                 &request.action,
                 crate::actions::Action::PaneScroll(params)
                     if params.offset_from_bottom == 3
             )
     ));
-    let drag_request_id = match &drag.actions[0] {
-        ShellAction::Endpoint { request, .. } => request.id.clone(),
-        _ => unreachable!(),
-    };
+    let context = endpoint_request(drag.actions).context;
     let now = std::time::Instant::now();
     state.selection.autoscroll_deadline = Some(now);
     let tick = state.tick_selection(now);
     assert!(tick.actions.is_empty());
-    let (_, next_scroll) =
-        state.handle_endpoint_result("boot-1", &drag_request_id, Ok(pane_scroll_result(3)));
+    let (_, next_scroll) = state.handle_endpoint_result(context, Ok(pane_scroll_result(3)));
     assert!(matches!(
         &next_scroll[..],
-        [ShellAction::Endpoint { request, .. }]
+        [ShellAction::Endpoint(request)]
             if matches!(
                 &request.action,
                 crate::actions::Action::PaneScroll(params)
@@ -317,17 +308,14 @@ fn keyboard_copy_mode_owns_cursor_selection_copy_and_scroll_to_bottom() {
     );
     assert!(matches!(
         &page.actions[..],
-        [ShellAction::Endpoint { request, .. }]
+        [ShellAction::Endpoint(request)]
             if matches!(
                 &request.action,
                 crate::actions::Action::PaneScroll(params)
                     if params.offset_from_bottom == 1
             )
     ));
-    let page_request_id = match &page.actions[0] {
-        ShellAction::Endpoint { request, .. } => request.id.clone(),
-        _ => unreachable!(),
-    };
+    let context = endpoint_request(page.actions).context;
 
     let top = state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
         KeyCode::Char('g'),
@@ -338,25 +326,21 @@ fn keyboard_copy_mode_owns_cursor_selection_copy_and_scroll_to_bottom() {
         state.copy_mode.as_ref().map(|mode| mode.cursor.row),
         Some(0)
     );
-    let (_, top_actions) =
-        state.handle_endpoint_result("boot-1", &page_request_id, Ok(pane_scroll_result(1)));
-    let [ShellAction::Endpoint { request, .. }] = &top_actions[..] else {
-        panic!("latest queued scroll should follow the completed request");
-    };
+    let (_, top_actions) = state.handle_endpoint_result(context, Ok(pane_scroll_result(1)));
+    let request = endpoint_request(top_actions);
     assert!(matches!(
         &request.action,
         crate::actions::Action::PaneScroll(params)
             if params.pane_id == "pane_1" && params.offset_from_bottom == 20
     ));
-    let top_request_id = request.id.clone();
-    state.handle_endpoint_result("boot-1", &top_request_id, Ok(pane_scroll_result(20)));
+    state.handle_endpoint_result(request.context, Ok(pane_scroll_result(20)));
 
     state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
         KeyCode::Char('v'),
         KeyModifiers::empty(),
     ))]);
     let motion = state.handle_input_bytes(b"l");
-    finish_copy_right(&mut state, &motion.actions, 1);
+    finish_copy_right(&mut state, motion.actions, 1);
     assert!(state
         .selection
         .range
@@ -373,13 +357,13 @@ fn keyboard_copy_mode_owns_cursor_selection_copy_and_scroll_to_bottom() {
     assert_eq!(copy.actions.len(), 2);
     assert!(copy.actions.iter().any(|action| matches!(
         action,
-        ShellAction::Endpoint { request, .. }
+        ShellAction::Endpoint(request)
             if matches!(&request.action, crate::actions::Action::PaneSelectionRead(params)
                 if params.content_revision.is_none())
     )));
     assert!(copy.actions.iter().any(|action| matches!(
         action,
-        ShellAction::Endpoint { request, .. }
+        ShellAction::Endpoint(request)
             if matches!(
                 &request.action,
                 crate::actions::Action::PaneScroll(params)
@@ -423,10 +407,8 @@ fn assert_copy_cursor(state: &ShellState, row: u32, col: u16, offset: u64) {
     assert_eq!(copy_mode.offset_from_bottom as u64, offset);
 }
 
-fn finish_copy_right(state: &mut ShellState, actions: &[ShellAction], col: u16) {
-    let [ShellAction::Endpoint { request, .. }] = actions else {
-        panic!("expected a copy motion");
-    };
+fn finish_copy_right(state: &mut ShellState, actions: Vec<ShellAction>, col: u16) {
+    let request = endpoint_request(actions);
     let mode = state.copy_mode.as_ref().expect("copy mode");
     assert!(matches!(
         &request.action,
@@ -435,8 +417,7 @@ fn finish_copy_right(state: &mut ShellState, actions: &[ShellAction], col: u16) 
                 && params.cursor == mode.cursor
     ));
     let (repaint, actions) = state.handle_endpoint_result(
-        "boot-1",
-        &request.id,
+        request.context,
         Ok(crate::actions::ActionResult::PaneCopyMotion {
             pane_id: mode.pane_id.clone(),
             cursor: crate::actions::PaneTextPoint { col, ..mode.cursor },
@@ -450,14 +431,12 @@ fn finish_copy_right(state: &mut ShellState, actions: &[ShellAction], col: u16) 
 fn press_copy_scroll(state: &mut ShellState, key: &[u8], offset: u64) {
     let outcome = state.handle_input_bytes(key);
     assert!(outcome.repaint);
-    let [ShellAction::Endpoint { request, .. }] = &outcome.actions[..] else {
-        panic!("expected a pane scroll for {key:?}");
-    };
+    let request = endpoint_request(outcome.actions);
     assert!(
         matches!(&request.action, crate::actions::Action::PaneScroll(params)
         if params.pane_id == "pane_1" && params.offset_from_bottom == offset)
     );
-    state.handle_endpoint_result("boot-1", &request.id, Ok(pane_scroll_result(offset)));
+    state.handle_endpoint_result(request.context, Ok(pane_scroll_result(offset)));
 }
 
 #[test]
@@ -557,9 +536,7 @@ fn copy_exit_overrides_queued_page_scroll_to_return_to_live_output() {
     ] {
         let mut state = copy_viewport_state(TabBarPositionConfig::Bottom, entry_offset, 4);
         let pages = state.handle_input_bytes(b"\x1b[5~\x1b[5~");
-        let [ShellAction::Endpoint { request, .. }] = &pages.actions[..] else {
-            panic!("only the first page scroll should be in flight");
-        };
+        let request = endpoint_request(pages.actions);
         let first_offset = entry_offset + 8;
         assert!(matches!(
             &request.action,
@@ -574,15 +551,12 @@ fn copy_exit_overrides_queued_page_scroll_to_return_to_live_output() {
             "exit should wait for the in-flight scroll"
         );
 
-        let (_, actions) = state.handle_endpoint_result(
-            "boot-1",
-            &request.id,
-            Ok(pane_scroll_result(first_offset)),
-        );
+        let (_, actions) =
+            state.handle_endpoint_result(request.context, Ok(pane_scroll_result(first_offset)));
         assert!(
             matches!(
                 &actions[..],
-                [ShellAction::Endpoint { request, .. }] if matches!(
+                [ShellAction::Endpoint(request)] if matches!(
                     &request.action,
                     crate::actions::Action::PaneScroll(params)
                         if params.pane_id == "pane_1" && params.offset_from_bottom == 0
@@ -602,7 +576,7 @@ fn copy_line_scroll_keeps_content_cursor_until_the_viewport_edge() {
     }
 
     let motion = state.handle_input_bytes(b"Hlv");
-    finish_copy_right(&mut state, &motion.actions, 1);
+    finish_copy_right(&mut state, motion.actions, 1);
     press_copy_scroll(&mut state, b"\x05", 9);
     assert_copy_cursor(&state, 11, 1, 9);
     assert!(state
@@ -613,7 +587,7 @@ fn copy_line_scroll_keeps_content_cursor_until_the_viewport_edge() {
         .is_visible());
 
     let motion = state.handle_input_bytes(b"Ll");
-    finish_copy_right(&mut state, &motion.actions, 1);
+    finish_copy_right(&mut state, motion.actions, 1);
     press_copy_scroll(&mut state, b"K", 10);
     assert_copy_cursor(&state, 19, 1, 10);
 }
@@ -632,7 +606,7 @@ fn copy_viewport_jumps_do_not_scroll_or_land_under_the_mode_bar() {
             assert!(moved.repaint && moved.actions.is_empty());
             assert_copy_cursor(&state, row, 0, 10);
             let motion = state.handle_input_bytes(b"l");
-            finish_copy_right(&mut state, &motion.actions, 1);
+            finish_copy_right(&mut state, motion.actions, 1);
         }
     }
 }
@@ -754,7 +728,7 @@ fn keyboard_selections_survive_output_and_copy_live_ranges() {
         let copied = state.handle_input_bytes(b"y");
         assert!(copied.actions.iter().any(|action| matches!(
             action,
-            ShellAction::Endpoint { request, .. }
+            ShellAction::Endpoint(request)
                 if matches!(&request.action, crate::actions::Action::PaneSelectionRead(params)
                     if params.content_revision.is_none()
                         && (params.anchor.row, params.anchor.col) == range.0
@@ -779,16 +753,13 @@ fn empty_keyboard_anchor_keeps_search_fallback_revision_guard() {
     state.compose(106, 20).expect("composed frame");
     state.handle_input_bytes(b"\x01[");
     let search = state.handle_input_bytes(b"/LIVE\r");
-    let [ShellAction::Endpoint { request, .. }] = &search.actions[..] else {
-        panic!("search request");
-    };
+    let request = endpoint_request(search.actions);
     let found = crate::actions::PaneTextRange {
         start: crate::actions::PaneTextPoint { row: 0, col: 0 },
         end: crate::actions::PaneTextPoint { row: 0, col: 3 },
     };
     state.handle_endpoint_result(
-        "boot-1",
-        &request.id,
+        request.context,
         Ok(copy_search_result(vec![found], Some(0))),
     );
     state.handle_input_bytes(b"v");
@@ -796,7 +767,7 @@ fn empty_keyboard_anchor_keeps_search_fallback_revision_guard() {
     let copy = state.handle_input_bytes(b"y");
     assert!(copy.actions.iter().any(|action| matches!(
         action,
-        ShellAction::Endpoint { request, .. }
+        ShellAction::Endpoint(request)
             if matches!(&request.action, crate::actions::Action::PaneSelectionRead(params)
                 if params.anchor == found.start
                     && params.cursor == found.end
@@ -832,7 +803,7 @@ fn keyboard_selection_does_not_return_after_resize_or_screen_switch() {
         state.compose(106, 20).expect("changed frame");
         let col = state.copy_mode.as_ref().unwrap().cursor.col + 1;
         let motion = state.handle_input_bytes(b"l");
-        finish_copy_right(&mut state, &motion.actions, col);
+        finish_copy_right(&mut state, motion.actions, col);
         assert!(
             state.selection.range.is_none(),
             "movement must not resurrect the old anchor"
@@ -859,10 +830,7 @@ fn keyboard_copy_mode_content_motion_is_endpoint_backed_and_stale_safe() {
         KeyCode::Char('w'),
         KeyModifiers::empty(),
     ))]);
-    let [ShellAction::Endpoint { request, .. }] = &motion.actions[..] else {
-        panic!("word motion should use endpoint semantics");
-    };
-    let request_id = request.id.clone();
+    let request = endpoint_request(motion.actions);
     assert!(matches!(
         &request.action,
         crate::actions::Action::PaneCopyMotion(params)
@@ -870,8 +838,7 @@ fn keyboard_copy_mode_content_motion_is_endpoint_backed_and_stale_safe() {
                 && params.motion == crate::actions::PaneCopyMotion::NextWordStart
     ));
     let (repaint, actions) = state.handle_endpoint_result(
-        "boot-1",
-        &request_id,
+        request.context,
         Ok(crate::actions::ActionResult::PaneCopyMotion {
             pane_id: "pane_1".into(),
             cursor: crate::actions::PaneTextPoint {
@@ -950,10 +917,7 @@ fn copy_search_owns_prompt_repeat_highlights_selection_and_restore() {
         KeyCode::Enter,
         KeyModifiers::empty(),
     ))]);
-    let [ShellAction::Endpoint { request, .. }] = &search.actions[..] else {
-        panic!("search should use endpoint terminal semantics");
-    };
-    let request_id = request.id.clone();
+    let request = endpoint_request(search.actions);
     assert!(matches!(
         &request.action,
         crate::actions::Action::PaneCopySearch(params)
@@ -974,8 +938,7 @@ fn copy_search_owns_prompt_repeat_highlights_selection_and_restore() {
         },
     ];
     let (repaint, actions) = state.handle_endpoint_result(
-        "boot-1",
-        &request_id,
+        request.context,
         Ok(copy_search_result(matches.clone(), Some(0))),
     );
     assert!(repaint);
@@ -985,25 +948,15 @@ fn copy_search_owns_prompt_repeat_highlights_selection_and_restore() {
     );
     assert!(actions.iter().any(|action| matches!(
         action,
-        ShellAction::Endpoint { request, .. }
+        ShellAction::Endpoint(request)
             if matches!(
                 &request.action,
                 crate::actions::Action::PaneScroll(params)
                     if params.offset_from_bottom == 15
             )
     )));
-    let initial_scroll_id = actions
-        .iter()
-        .find_map(|action| match action {
-            ShellAction::Endpoint { request, .. }
-                if matches!(request.action, crate::actions::Action::PaneScroll(_)) =>
-            {
-                Some(request.id.clone())
-            }
-            _ => None,
-        })
-        .expect("initial search scroll");
-    state.handle_endpoint_result("boot-1", &initial_scroll_id, Ok(pane_scroll_result(15)));
+    let scroll = endpoint_request(actions);
+    state.handle_endpoint_result(scroll.context, Ok(pane_scroll_result(15)));
     let mut scrolled_surface = state.surface.clone().expect("pane surface");
     scrolled_surface.panes[0]
         .scroll
@@ -1028,10 +981,7 @@ fn copy_search_owns_prompt_repeat_highlights_selection_and_restore() {
         KeyCode::Char('n'),
         KeyModifiers::empty(),
     ))]);
-    let [ShellAction::Endpoint { request, .. }] = &repeat.actions[..] else {
-        panic!("repeat should use endpoint search");
-    };
-    let repeat_id = request.id.clone();
+    let request = endpoint_request(repeat.actions);
     assert!(matches!(
         &request.action,
         crate::actions::Action::PaneCopySearch(params)
@@ -1039,19 +989,18 @@ fn copy_search_owns_prompt_repeat_highlights_selection_and_restore() {
                 && params.previous == Some(matches[0])
     ));
     let (_, repeat_actions) = state.handle_endpoint_result(
-        "boot-1",
-        &repeat_id,
+        request.context,
         Ok(copy_search_result(matches.clone(), Some(1))),
     );
-    if let Some(scroll_id) = repeat_actions.iter().find_map(|action| match action {
-        ShellAction::Endpoint { request, .. }
+    if let Some(context) = repeat_actions.into_iter().find_map(|action| match action {
+        ShellAction::Endpoint(request)
             if matches!(request.action, crate::actions::Action::PaneScroll(_)) =>
         {
-            Some(request.id.clone())
+            Some(request.context)
         }
         _ => None,
     }) {
-        state.handle_endpoint_result("boot-1", &scroll_id, Ok(pane_scroll_result(6)));
+        state.handle_endpoint_result(context, Ok(pane_scroll_result(6)));
     }
     assert_eq!(
         state.copy_mode.as_ref().map(|mode| mode.cursor.row),
@@ -1067,9 +1016,7 @@ fn copy_search_owns_prompt_repeat_highlights_selection_and_restore() {
         KeyCode::Char('N'),
         KeyModifiers::SHIFT,
     ))]);
-    let [ShellAction::Endpoint { request, .. }] = &reverse.actions[..] else {
-        panic!("reverse search should use endpoint search");
-    };
+    let request = endpoint_request(reverse.actions);
     assert!(matches!(
         &request.action,
         crate::actions::Action::PaneCopySearch(params)
@@ -1077,19 +1024,18 @@ fn copy_search_owns_prompt_repeat_highlights_selection_and_restore() {
                 && params.previous == Some(matches[1])
     ));
     let (_, reverse_actions) = state.handle_endpoint_result(
-        "boot-1",
-        &request.id,
+        request.context,
         Ok(copy_search_result(matches.clone(), Some(0))),
     );
-    if let Some(scroll_id) = reverse_actions.iter().find_map(|action| match action {
-        ShellAction::Endpoint { request, .. }
+    if let Some(context) = reverse_actions.into_iter().find_map(|action| match action {
+        ShellAction::Endpoint(request)
             if matches!(request.action, crate::actions::Action::PaneScroll(_)) =>
         {
-            Some(request.id.clone())
+            Some(request.context)
         }
         _ => None,
     }) {
-        state.handle_endpoint_result("boot-1", &scroll_id, Ok(pane_scroll_result(15)));
+        state.handle_endpoint_result(context, Ok(pane_scroll_result(15)));
     }
 
     state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
@@ -1108,7 +1054,7 @@ fn copy_search_owns_prompt_repeat_highlights_selection_and_restore() {
     assert_eq!(state.mode, ShellMode::Terminal);
     assert!(exit.actions.iter().any(|action| matches!(
         action,
-        ShellAction::Endpoint { request, .. }
+        ShellAction::Endpoint(request)
             if matches!(
                 &request.action,
                 crate::actions::Action::PaneScroll(params)
@@ -1336,7 +1282,7 @@ fn navigator_keeps_split_agents_individually_actionable() {
         modifiers: KeyModifiers::empty(),
     })]);
     assert!(
-        matches!(outcome.actions.as_slice(), [ShellAction::Endpoint { request, .. }]
+        matches!(outcome.actions.as_slice(), [ShellAction::Endpoint(request)]
         if matches!(&request.action, crate::actions::Action::PaneFocus(target) if target.pane_id == "pane_2"))
     );
 }
@@ -1784,9 +1730,7 @@ fn navigator_owns_mouse_selection_and_stable_target_focus() {
         row: pane_rect.y,
         modifiers: KeyModifiers::empty(),
     })]);
-    let [ShellAction::Endpoint { request, .. }] = &accept.actions[..] else {
-        panic!("navigator pane click should use endpoint API");
-    };
+    let request = endpoint_request(accept.actions);
     assert!(matches!(
         &request.action,
         crate::actions::Action::PaneFocus(target) if target.pane_id == "pane_1"
@@ -1921,17 +1865,13 @@ fn rapid_copy_motions_are_chained_from_the_previous_result() {
     let second = state.handle_input_bytes(b"w");
     assert_eq!(first.actions.len(), 1);
     assert!(second.actions.is_empty());
-    let first_id = match &first.actions[0] {
-        ShellAction::Endpoint { request, .. } => request.id.clone(),
-        _ => unreachable!(),
-    };
+    let context = endpoint_request(first.actions).context;
     let intermediate = crate::actions::PaneTextPoint {
         row: origin.row,
         col: 2,
     };
     let (_, follow_up) = state.handle_endpoint_result(
-        "boot-1",
-        &first_id,
+        context,
         Ok(crate::actions::ActionResult::PaneCopyMotion {
             pane_id: "pane_1".into(),
             cursor: intermediate,
@@ -1940,7 +1880,7 @@ fn rapid_copy_motions_are_chained_from_the_previous_result() {
     );
     assert!(matches!(
         &follow_up[..],
-        [ShellAction::Endpoint { request, .. }]
+        [ShellAction::Endpoint(request)]
             if matches!(
                 &request.action,
                 crate::actions::Action::PaneCopyMotion(params)
@@ -1970,13 +1910,9 @@ fn queued_copy_keys_preserve_prefix_order() {
         prefix_key,
         prefix_modifiers,
     ))]);
-    let motion_id = match &motion.actions[0] {
-        ShellAction::Endpoint { request, .. } => request.id.clone(),
-        _ => unreachable!(),
-    };
+    let context = endpoint_request(motion.actions).context;
     let (_, actions) = state.handle_endpoint_result(
-        "boot-1",
-        &motion_id,
+        context,
         Ok(crate::actions::ActionResult::PaneCopyMotion {
             pane_id: "pane_1".into(),
             cursor: origin,
@@ -1984,7 +1920,7 @@ fn queued_copy_keys_preserve_prefix_order() {
         }),
     );
     assert_eq!(state.mode, ShellMode::Copy);
-    finish_copy_right(&mut state, &actions, origin.col + 1);
+    finish_copy_right(&mut state, actions, origin.col + 1);
     assert_eq!(state.mode, ShellMode::Prefix);
     assert_eq!(
         state
@@ -2043,17 +1979,13 @@ fn copy_waits_for_endpoint_motion_before_copying_selection() {
     let motion = state.handle_input_bytes(b"w");
     let queued_copy = state.handle_input_bytes(b"y");
     assert!(queued_copy.actions.is_empty());
-    let motion_id = match &motion.actions[0] {
-        ShellAction::Endpoint { request, .. } => request.id.clone(),
-        _ => unreachable!(),
-    };
+    let context = endpoint_request(motion.actions).context;
     let target = crate::actions::PaneTextPoint {
         row: origin.row,
         col: 2,
     };
     let (_, actions) = state.handle_endpoint_result(
-        "boot-1",
-        &motion_id,
+        context,
         Ok(crate::actions::ActionResult::PaneCopyMotion {
             pane_id: "pane_1".into(),
             cursor: target,
@@ -2063,7 +1995,7 @@ fn copy_waits_for_endpoint_motion_before_copying_selection() {
     assert_eq!(state.mode, ShellMode::Terminal);
     assert!(actions.iter().any(|action| matches!(
         action,
-        ShellAction::Endpoint { request, .. }
+        ShellAction::Endpoint(request)
             if matches!(
                 &request.action,
                 crate::actions::Action::PaneSelectionRead(params)
@@ -2113,17 +2045,13 @@ fn word_selection_result_survives_focus_snapshot_lag() {
     let hit = state.hits.panes[0].clone();
     let mut request = InputOutcome::default();
     state.request_word_selection(&hit, 0, 1, &mut request);
-    let request_id = match &request.actions[0] {
-        ShellAction::Endpoint { request, .. } => request.id.clone(),
-        _ => unreachable!(),
-    };
+    let context = endpoint_request(request.actions).context;
     let mut lagging = snapshot();
     lagging.focused_pane_id = None;
     lagging.panes[0].focused = false;
     state.set_snapshot(Box::new(lagging));
     let (repaint, _) = state.handle_endpoint_result(
-        "boot-1",
-        &request_id,
+        context,
         Ok(crate::actions::ActionResult::PaneSelection {
             pane_id: "pane_1".into(),
             text: "hello world".into(),
@@ -2189,7 +2117,7 @@ fn copy_mode_repeat_during_projection_gap_stays_active() {
         )]);
         assert!(moved.actions.iter().any(|action| matches!(
             action,
-            ShellAction::Endpoint { request, .. }
+            ShellAction::Endpoint(request)
                 if matches!(&request.action, crate::actions::Action::PaneScroll(params)
                     if params.pane_id == "pane_1" && params.offset_from_bottom == 1)
         )));

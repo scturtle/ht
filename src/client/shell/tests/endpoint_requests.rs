@@ -23,13 +23,6 @@ fn a_new_projection_epoch_accepts_restarted_revisions_but_its_stale_updates_do_n
     assert_eq!(state.endpoint.snapshot.as_ref().unwrap().revision, 1);
 }
 
-fn request_id(actions: &[ShellAction]) -> &str {
-    let [ShellAction::Endpoint { request, .. }] = actions else {
-        panic!("expected one endpoint request");
-    };
-    &request.id
-}
-
 #[test]
 fn scroll_reply_and_surface_can_arrive_in_either_order_without_losing_the_queued_offset() {
     let paint_at = |offset, max| {
@@ -56,19 +49,16 @@ fn scroll_reply_and_surface_can_arrive_in_either_order_without_losing_the_queued
             assert!(!state.pane_scroll.has_target("pane_1"));
         }
         let (_, next) = state.handle_endpoint_result(
-            "boot-1",
-            request_id(&first.actions),
+            endpoint_request(first.actions).context,
             Ok(pane_scroll_result(10)),
         );
-        assert!(
-            matches!(next.as_slice(), [ShellAction::Endpoint { request, .. }]
-            if matches!(&request.action, crate::actions::Action::PaneScroll(p) if p.offset_from_bottom == 40))
-        );
+        assert!(matches!(next.as_slice(), [ShellAction::Endpoint(request)]
+            if matches!(&request.action, crate::actions::Action::PaneScroll(p) if p.offset_from_bottom == 40)));
         if surface_first {
             state.set_surface(paint_at(40, 50));
         }
-        let (_, more) =
-            state.handle_endpoint_result("boot-1", request_id(&next), Ok(pane_scroll_result(40)));
+        let (_, more) = state
+            .handle_endpoint_result(endpoint_request(next).context, Ok(pane_scroll_result(40)));
         assert!(more.is_empty());
         assert_eq!(state.pane_scroll.has_target("pane_1"), !surface_first);
         if !surface_first {
@@ -79,35 +69,60 @@ fn scroll_reply_and_surface_can_arrive_in_either_order_without_losing_the_queued
 }
 
 #[test]
-fn a_new_revision_on_the_same_boot_preserves_pending_request_fences() {
+fn queued_selection_retains_its_context_across_snapshot_revisions() {
+    use crate::client::connection::EndpointConnection;
+    use crate::client::endpoint_commands::EndpointCommands;
+    use crate::client::events::CoreActionResponse;
+
     let mut state = state_with_snapshot(snapshot());
     state.set_surface(surface());
-    let boot_id = state.endpoint.snapshot.as_ref().unwrap().boot_id.clone();
-    let mut outcome = InputOutcome::default();
-    state.push_endpoint_method(
-        crate::actions::Action::PaneFocus(crate::actions::PaneTarget {
+    state.selection.range = Some(crate::selection::Selection::absolute_range(
+        "pane_1".into(),
+        (0, 0),
+        (0, 2),
+    ));
+    let mut copy = InputOutcome::default();
+    state.request_selection_copy(&mut copy, false);
+    let mut commands = EndpointCommands::default();
+    commands.enqueue(endpoint_request(workspace_focus_actions(
+        &mut state, "ws_1",
+    )));
+    commands.enqueue(endpoint_request(copy.actions));
+    let (handle, probe) = crate::client::core::test_support::endpoint();
+    let mut connection = EndpointConnection::new(handle);
+    for result in [
+        crate::actions::ActionResult::Ok {},
+        crate::actions::ActionResult::PaneSelection {
             pane_id: "pane_1".into(),
-        }),
-        &mut outcome,
-    );
-    let pending_id = request_id(&outcome.actions).to_owned();
-
-    let mut next = snapshot();
-    next.revision += 1;
-    state.set_snapshot(Box::new(next));
-
-    let pending = state.pending_requests.get(&pending_id).expect("fence kept");
-    assert_eq!(pending.boot_id, boot_id);
-    assert_eq!(pending.method_name, "pane.focus");
-
-    // The fence still completes the request it was issued against.
-    let (repaint, actions) = state.handle_endpoint_result(
-        &boot_id,
-        &pending_id,
-        Ok(crate::actions::ActionResult::Ok {}),
-    );
-    assert!(!repaint && actions.is_empty());
-    assert!(!state.pending_requests.contains_key(&pending_id));
+            text: "abc".into(),
+        },
+    ] {
+        assert!(commands.send_next(&mut connection).is_empty());
+        let sent = probe.drain();
+        let [CoreCommand::Action { boot_id, request }] = sent.as_slice() else {
+            panic!("only one request should be sent at a time");
+        };
+        let mut next = snapshot();
+        next.revision += 1;
+        commands.observe_snapshot(&next.boot_id);
+        state.set_snapshot(Box::new(next));
+        let response = CoreActionResponse {
+            boot_id: boot_id.clone(),
+            request_id: request.id.clone(),
+            result: Ok(result),
+        };
+        let context = commands.complete(&response).expect("same boot");
+        let (_, actions) = state.handle_endpoint_result(context, response.result);
+        match request.action {
+            crate::actions::Action::WorkspaceFocus(_) => assert!(actions.is_empty()),
+            crate::actions::Action::PaneSelectionRead(_) => assert!(matches!(
+                actions.as_slice(), [ShellAction::ClipboardWrite(bytes)] if bytes == b"abc"
+            )),
+            _ => panic!("unexpected request"),
+        }
+    }
+    assert!(commands.is_idle());
+    drop(probe);
 }
 
 #[test]
@@ -130,7 +145,7 @@ fn pane_context_menu_always_offers_rename_and_can_clear_an_existing_label() {
         if let Some(clear) = clear {
             let mut outcome = InputOutcome::default();
             state.activate_context_menu_item(clear, &mut outcome);
-            let [ShellAction::Endpoint { request, .. }] = &outcome.actions[..] else {
+            let [ShellAction::Endpoint(request)] = &outcome.actions[..] else {
                 panic!("clear must enqueue a pane rename");
             };
             assert!(
@@ -210,7 +225,6 @@ fn dispatcher_cancels_requests_when_the_endpoint_queue_closes() {
             &mut Vec::new(),
         );
         assert!(repaint);
-        assert!(state.pending_requests.is_empty());
         assert!(state
             .visible_notice
             .as_ref()
@@ -226,32 +240,27 @@ fn old_boot_queued_request_is_cancelled_without_blocking_the_current_boot() {
 
     let mut state = state_with_snapshot(snapshot());
     state.set_surface(surface());
-    let actions = workspace_focus_actions(&mut state, "ws_stale");
-    let stale_id = request_id(&actions).to_owned();
+    let mut commands = EndpointCommands::default();
+    commands.enqueue(endpoint_request(workspace_focus_actions(
+        &mut state, "ws_stale",
+    )));
     let mut replacement = snapshot();
     replacement.boot_id = "replacement".into();
     state.set_snapshot(Box::new(replacement));
-    let current = workspace_focus_actions(&mut state, "ws_1");
-    let current_id = request_id(&current).to_owned();
-    let mut commands = EndpointCommands::default();
-    for action in actions.into_iter().chain(current) {
-        let ShellAction::Endpoint { boot_id, request } = action else {
-            panic!("expected endpoint request");
-        };
-        commands.enqueue(boot_id, request);
-    }
+    commands.enqueue(endpoint_request(workspace_focus_actions(
+        &mut state, "ws_1",
+    )));
+
     let (handle, probe) = crate::client::core::test_support::endpoint();
     let mut endpoints = EndpointConnection::new(handle);
-    assert_eq!(
-        commands.observe_snapshot("replacement").as_slice(),
-        std::slice::from_ref(&stale_id)
-    );
-    state.cancel_endpoint_request(&stale_id);
+    commands.observe_snapshot("replacement");
     assert!(commands.send_next(&mut endpoints).is_empty());
-    assert!(!commands.accepts_response("boot-1", &stale_id));
-    assert!(commands.accepts_response("replacement", &current_id));
-    assert!(state.pending_requests.contains_key(&current_id));
-    assert_eq!(probe.drain().len(), 1, "only the current request is queued");
+    assert!(matches!(
+        probe.drain().as_slice(),
+        [CoreCommand::Action { boot_id, request }]
+            if boot_id == "replacement" && matches!(&request.action,
+                crate::actions::Action::WorkspaceFocus(p) if p.workspace_id == "ws_1")
+    ));
     drop(probe);
 }
 
@@ -268,8 +277,7 @@ fn unexpected_selection_reply_shows_a_notice_until_its_deadline() {
     let mut outcome = InputOutcome::default();
     state.request_selection_copy(&mut outcome, false);
     let (repaint, actions) = state.handle_endpoint_result(
-        "boot-1",
-        request_id(&outcome.actions),
+        endpoint_request(outcome.actions).context,
         Ok(crate::actions::ActionResult::Ok {}),
     );
     assert!(repaint && actions.is_empty());
@@ -308,9 +316,8 @@ fn failed_selection_copy_does_not_send_terminal_input() {
         let mut outcome = InputOutcome::default();
         state.request_selection_copy(&mut outcome, false);
         let (_, actions) =
-            state.handle_endpoint_result("boot-1", request_id(&outcome.actions), result);
+            state.handle_endpoint_result(endpoint_request(outcome.actions).context, result);
         assert!(actions.is_empty());
-        assert!(state.pending_requests.is_empty());
     }
 }
 
