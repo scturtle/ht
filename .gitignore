@@ -16,9 +16,6 @@ __pycache__/
 /.local/
 /backlog
 
-/.pi/todos
-/.pi/issues
-/.pi/cache
 /result
 /result-*
 
