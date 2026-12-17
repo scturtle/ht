@@ -53,6 +53,7 @@ pub(super) struct FrozenPane {
     pub channel: u32,
     pub revision: u64,
     pub scroll: Option<SurfaceScrollMetrics>,
+    pub scroll_serial: u64,
     cells: Buffer,
     cursor: Option<CursorState>,
     links: Vec<((u16, u16), String, String)>,
@@ -72,6 +73,7 @@ impl FrozenPane {
             channel,
             revision: 0,
             scroll: None,
+            scroll_serial: 0,
             cells: Buffer::empty(Rect::default()),
             cursor: None,
             links: Vec::new(),
@@ -86,6 +88,7 @@ impl FrozenPane {
         let area = Rect::new(r.x, r.y, r.width, r.height);
         frozen.revision = pane.content_revision;
         frozen.scroll = pane.scroll;
+        frozen.scroll_serial = pane.scroll_serial;
         frozen.cells = Buffer::empty(Rect::new(0, 0, area.width, area.height));
         for y in 0..area.height {
             for x in 0..area.width {

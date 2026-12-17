@@ -340,6 +340,8 @@ pub struct SnapshotAgent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SurfacePane {
     pub pane_id: String,
+    /// Last viewport operation committed with these cells (client-local).
+    pub scroll_serial: u64,
     pub content_revision: u64,
     pub rect: SurfaceRect,
     pub inner_rect: SurfaceRect,

@@ -1,7 +1,23 @@
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollTarget {
+    /// Positive rows scroll towards live output.
+    Delta(isize),
+    Top,
+    Bottom,
+    FromBottom(usize),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaneScrollParams {
     pub pane_id: String,
-    pub offset_from_bottom: u64,
+    pub target: ScrollTarget,
+    pub serial: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaneCopyExitParams {
+    pub pane_id: String,
+    pub serial: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

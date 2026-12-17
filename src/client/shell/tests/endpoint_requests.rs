@@ -25,8 +25,9 @@ fn a_new_projection_epoch_accepts_restarted_revisions_but_its_stale_updates_do_n
 
 #[test]
 fn scroll_reply_and_surface_can_arrive_in_either_order_without_losing_the_queued_offset() {
-    let paint_at = |offset, max| {
+    let paint_at = |serial, offset, max| {
         let mut paint = surface();
+        paint.panes[0].scroll_serial = serial;
         paint.panes[0].scroll = Some(crate::protocol::SurfaceScrollMetrics {
             offset_from_bottom: offset,
             max_offset_from_bottom: max,
@@ -44,25 +45,27 @@ fn scroll_reply_and_surface_can_arrive_in_either_order_without_losing_the_queued
         }
         assert!(queued.actions.is_empty());
         if surface_first {
-            // Even the latest target is satisfied at the current history limit.
-            state.set_surface(paint_at(10, 10));
-            assert!(!state.pane_scroll.has_target("pane_1"));
+            // Offset equality (including clamping) cannot confirm queued work.
+            state.set_surface(paint_at(1, 10, 10));
+            assert!(state.pane_scroll.has_target("pane_1"));
         }
         let (_, next) = state.handle_endpoint_result(
             endpoint_request(first.actions).context,
-            Ok(pane_scroll_result(10)),
+            Ok(pane_scroll_result()),
         );
         assert!(matches!(next.as_slice(), [ShellAction::Endpoint(request)]
-            if matches!(&request.action, crate::actions::Action::PaneScroll(p) if p.offset_from_bottom == 40)));
+            if matches!(&request.action, crate::actions::Action::PaneScroll(p) if p.target == crate::actions::ScrollTarget::FromBottom(40))));
+        state.set_surface(paint_at(1, 40, 50));
+        assert!(state.pane_scroll.has_target("pane_1"));
         if surface_first {
-            state.set_surface(paint_at(40, 50));
+            state.set_surface(paint_at(2, 47, 57));
         }
-        let (_, more) = state
-            .handle_endpoint_result(endpoint_request(next).context, Ok(pane_scroll_result(40)));
+        let (_, more) =
+            state.handle_endpoint_result(endpoint_request(next).context, Ok(pane_scroll_result()));
         assert!(more.is_empty());
         assert_eq!(state.pane_scroll.has_target("pane_1"), !surface_first);
         if !surface_first {
-            state.set_surface(paint_at(40, 50));
+            state.set_surface(paint_at(2, 47, 57));
             assert!(!state.pane_scroll.has_target("pane_1"));
         }
     }

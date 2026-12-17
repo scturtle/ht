@@ -143,6 +143,46 @@ detach = "f10"
                 UI.until(lambda: "LIVE_AFTER_ENTER" in screen(), f"{name} returns to the latest output")
                 assert " COPY " not in screen(), f"{name} exits copy mode"
 
+            # Enter at the live tail, let more than a page pass, then pin history
+            # while another burst crosses the scrollback pruning threshold.
+            viewer.send(
+                b"for ((i=0;i<5000;i++)); do "
+                b"if ((i==1200 || i==1275)); then "
+                b"while [ ! -e burst-$i ]; do sleep 0.02; done; fi; "
+                b"printf 'stream_%04d\\n' \"$i\"; done; : > stream-done\r"
+            )
+            UI.until(lambda: "stream_1199" in screen(), "initial stream")
+            viewer.send(b"\x01[")
+            UI.until(lambda: " COPY " in screen(), "copy while following the live tail")
+            (project / "burst-1200").touch()
+            UI.until(lambda: "stream_1274" in screen(), "live tail advances in copy mode")
+            viewer.send(b"\x1b[5~")
+            UI.until(lambda: "stream_1274" not in screen(), "pin the previous page")
+
+            def first_stream_row():
+                return int(re.search(r"stream_(\d+)", screen()).group(1))
+
+            top = first_stream_row()
+            (project / "burst-1275").touch()
+            UI.until(lambda: (project / "stream-done").exists(), "history grows while paged up")
+            for step in range(1, 6):
+                viewer.send(b"j")
+                UI.until(lambda: first_stream_row() == top + step, f"j advances one row: {step}")
+            # This row would be long gone under the normal 1000-row limit.
+            viewer.send(b"HVy")
+            expected = f"stream_{top + 5:04d}".encode()
+            UI.until(lambda: any(expected in data for data in copied()), "copy before pruning")
+            UI.until(lambda: "stream_4999" in screen(), "return to the stream tail")
+            viewer.send(b"\x01[g")
+            UI.until(lambda: "stream_4999" not in screen(), "oldest retained page after exit")
+            assert first_stream_row() > top + 5, "copy exit must restore the configured limit"
+            # Re-enter in the same input batch as exit. H must see the live
+            # top, not the oldest retained row we are currently looking at.
+            viewer.send(b"q\x01[HVy")
+            UI.until(lambda: "stream_4999" in screen(), "leave the retained page")
+            expected = f"stream_{first_stream_row():04d}".encode()
+            UI.until(lambda: any(expected in data for data in copied()), "copy from fresh reentry")
+
             assert hc("get", address)["pid"] == pid
             assert not (home / "forbidden-old.sock").exists()
             assert not (home / "forbidden-client.sock").exists()
@@ -152,6 +192,7 @@ detach = "f10"
                 "search_match_copy": True, "word_selection_pipeline": True,
                 "wide_character_motion": True, "scrollback_endpoint_result": True,
                 "exit_restores_terminal_input": True, "exit_follows_live_output": True,
+                "streaming_copy_single_row_steps": True, "copy_retention_until_exit": True,
                 "same_program_pid": True,
                 "clipboard": "captured OSC52 only", "no_old_sockets": True,
                 "full_migration_acceptance": False,

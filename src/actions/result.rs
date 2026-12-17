@@ -6,7 +6,6 @@ use super::panes::{PaneTextPoint, PaneTextRange};
 pub(crate) enum ActionResult {
     PaneScrolled {
         pane_id: String,
-        offset_from_bottom: Option<usize>,
     },
     PaneSelection {
         pane_id: String,

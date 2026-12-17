@@ -441,7 +441,7 @@ async fn run_client_loop(
                         host_sgr_pixels_active.store(next_sgr_pixels, Ordering::Release);
                     }
                 }
-                None
+                state.shell.resume_copy_after_paint()
             }
             LoopEvent::CoreStopped(result) => {
                 return result.map_err(|error| {

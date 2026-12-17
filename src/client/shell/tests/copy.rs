@@ -1,4 +1,5 @@
 use super::*;
+use crate::actions::ScrollTarget;
 use crate::client::shell::local_scroll::LocalScrollTarget;
 
 #[test]
@@ -22,11 +23,8 @@ fn pasted_help_and_copy_queries_normalize_single_line_text() {
     state.copy_mode = Some(CopyModeState {
         pane_id: "pane_1".into(),
         content_revision: 0,
-        geometry: (80, 24),
+        viewport: copy_mode::CopyViewport::new(80, 24, 0, 0, (0, 0)),
         alternate_screen_active: false,
-        cursor: crate::actions::PaneTextPoint { row: 0, col: 0 },
-        offset_from_bottom: 0,
-        max_offset_from_bottom: 0,
         selection: None,
         search_prompt: Some(CopySearchPrompt {
             direction: crate::actions::PaneCopySearchDirection::Forward,
@@ -246,7 +244,7 @@ fn selection_edge_drag_requests_scroll_and_timer_continues_it() {
             if matches!(
                 &request.action,
                 crate::actions::Action::PaneScroll(params)
-                    if params.offset_from_bottom == 3
+                    if params.target == ScrollTarget::FromBottom(3)
             )
     ));
     let context = endpoint_request(drag.actions).context;
@@ -254,14 +252,14 @@ fn selection_edge_drag_requests_scroll_and_timer_continues_it() {
     state.selection.autoscroll_deadline = Some(now);
     let tick = state.tick_selection(now);
     assert!(tick.actions.is_empty());
-    let (_, next_scroll) = state.handle_endpoint_result(context, Ok(pane_scroll_result(3)));
+    let (_, next_scroll) = state.handle_endpoint_result(context, Ok(pane_scroll_result()));
     assert!(matches!(
         &next_scroll[..],
         [ShellAction::Endpoint(request)]
             if matches!(
                 &request.action,
                 crate::actions::Action::PaneScroll(params)
-                    if params.offset_from_bottom == 4
+                    if params.target == ScrollTarget::FromBottom(4)
             )
     ));
 }
@@ -282,10 +280,16 @@ fn keyboard_copy_mode_owns_cursor_selection_copy_and_scroll_to_bottom() {
     state.handle_action(UiAction::CopyMode, &mut enter);
     assert_eq!(state.mode, ShellMode::Copy);
     assert_eq!(
-        state.copy_mode.as_ref().map(|mode| mode.cursor.row),
+        state
+            .copy_mode
+            .as_ref()
+            .map(|mode| mode.viewport.cursor.row),
         Some(21)
     );
-    assert!(enter.actions.is_empty());
+    assert!(matches!(
+        endpoint_request(enter.actions).action,
+        crate::actions::Action::PaneCopyEnter(p) if p.pane_id == "pane_1"
+    ));
 
     state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
         KeyCode::Char('a'),
@@ -303,7 +307,10 @@ fn keyboard_copy_mode_owns_cursor_selection_copy_and_scroll_to_bottom() {
         KeyModifiers::empty(),
     ))]);
     assert_eq!(
-        state.copy_mode.as_ref().map(|mode| mode.cursor.row),
+        state
+            .copy_mode
+            .as_ref()
+            .map(|mode| mode.viewport.cursor.row),
         Some(20)
     );
     assert!(matches!(
@@ -312,7 +319,7 @@ fn keyboard_copy_mode_owns_cursor_selection_copy_and_scroll_to_bottom() {
             if matches!(
                 &request.action,
                 crate::actions::Action::PaneScroll(params)
-                    if params.offset_from_bottom == 1
+                    if params.target == ScrollTarget::Delta(-1)
             )
     ));
     let context = endpoint_request(page.actions).context;
@@ -323,17 +330,20 @@ fn keyboard_copy_mode_owns_cursor_selection_copy_and_scroll_to_bottom() {
     ))]);
     assert!(top.actions.is_empty());
     assert_eq!(
-        state.copy_mode.as_ref().map(|mode| mode.cursor.row),
+        state
+            .copy_mode
+            .as_ref()
+            .map(|mode| mode.viewport.cursor.row),
         Some(0)
     );
-    let (_, top_actions) = state.handle_endpoint_result(context, Ok(pane_scroll_result(1)));
+    let (_, top_actions) = state.handle_endpoint_result(context, Ok(pane_scroll_result()));
     let request = endpoint_request(top_actions);
     assert!(matches!(
         &request.action,
         crate::actions::Action::PaneScroll(params)
-            if params.pane_id == "pane_1" && params.offset_from_bottom == 20
+            if params.pane_id == "pane_1" && params.target == ScrollTarget::Top
     ));
-    state.handle_endpoint_result(request.context, Ok(pane_scroll_result(20)));
+    state.handle_endpoint_result(request.context, Ok(pane_scroll_result()));
 
     state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
         KeyCode::Char('v'),
@@ -354,22 +364,17 @@ fn keyboard_copy_mode_owns_cursor_selection_copy_and_scroll_to_bottom() {
     assert_eq!(state.mode, ShellMode::Terminal);
     assert!(state.copy_mode.is_none());
     assert!(state.selection.range.is_none());
-    assert_eq!(copy.actions.len(), 2);
-    assert!(copy.actions.iter().any(|action| matches!(
-        action,
-        ShellAction::Endpoint(request)
-            if matches!(&request.action, crate::actions::Action::PaneSelectionRead(params)
-                if params.content_revision.is_none())
-    )));
-    assert!(copy.actions.iter().any(|action| matches!(
-        action,
-        ShellAction::Endpoint(request)
-            if matches!(
-                &request.action,
-                crate::actions::Action::PaneScroll(params)
-                    if params.offset_from_bottom == 0
-            )
-    )));
+    let [ShellAction::Endpoint(read), ShellAction::Endpoint(exit)] = &copy.actions[..] else {
+        panic!("selection read must precede history cleanup")
+    };
+    assert!(
+        matches!(&read.action, crate::actions::Action::PaneSelectionRead(params)
+        if params.content_revision.is_none())
+    );
+    assert!(
+        matches!(&exit.action, crate::actions::Action::PaneCopyExit(p)
+        if p.pane_id == "pane_1")
+    );
 }
 
 fn copy_viewport_state(position: TabBarPositionConfig, offset: u64, cursor_y: u16) -> ShellState {
@@ -403,8 +408,11 @@ fn copy_viewport_state(position: TabBarPositionConfig, offset: u64, cursor_y: u1
 
 fn assert_copy_cursor(state: &ShellState, row: u32, col: u16, offset: u64) {
     let copy_mode = state.copy_mode.as_ref().expect("copy mode");
-    assert_eq!(copy_mode.cursor, crate::actions::PaneTextPoint { row, col });
-    assert_eq!(copy_mode.offset_from_bottom as u64, offset);
+    assert_eq!(
+        copy_mode.viewport.cursor,
+        crate::actions::PaneTextPoint { row, col }
+    );
+    assert_eq!(copy_mode.viewport.offset() as u64, offset);
 }
 
 fn finish_copy_right(state: &mut ShellState, actions: Vec<ShellAction>, col: u16) {
@@ -414,13 +422,16 @@ fn finish_copy_right(state: &mut ShellState, actions: Vec<ShellAction>, col: u16
         &request.action,
         crate::actions::Action::PaneCopyMotion(params)
             if params.motion == crate::actions::PaneCopyMotion::Right
-                && params.cursor == mode.cursor
+                && params.cursor == mode.viewport.cursor
     ));
     let (repaint, actions) = state.handle_endpoint_result(
         request.context,
         Ok(crate::actions::ActionResult::PaneCopyMotion {
             pane_id: mode.pane_id.clone(),
-            cursor: crate::actions::PaneTextPoint { col, ..mode.cursor },
+            cursor: crate::actions::PaneTextPoint {
+                col,
+                ..mode.viewport.cursor
+            },
             content_revision: mode.content_revision,
         }),
     );
@@ -429,14 +440,153 @@ fn finish_copy_right(state: &mut ShellState, actions: Vec<ShellAction>, col: u16
 }
 
 fn press_copy_scroll(state: &mut ShellState, key: &[u8], offset: u64) {
+    let before = state.copy_mode.as_ref().unwrap().viewport.offset();
     let outcome = state.handle_input_bytes(key);
     assert!(outcome.repaint);
     let request = endpoint_request(outcome.actions);
     assert!(
         matches!(&request.action, crate::actions::Action::PaneScroll(params)
-        if params.pane_id == "pane_1" && params.offset_from_bottom == offset)
+        if params.pane_id == "pane_1" && params.target == ScrollTarget::Delta(before as isize - offset as isize))
     );
-    state.handle_endpoint_result(request.context, Ok(pane_scroll_result(offset)));
+    state.handle_endpoint_result(request.context, Ok(pane_scroll_result()));
+}
+
+fn paint_copy_output(state: &mut ShellState, max: u64, offset: u64, serial: u64) {
+    let mut frame = state.surface.clone().unwrap();
+    frame.surface_revision += 1;
+    frame.panes[0].content_revision += 2;
+    frame.panes[0].scroll_serial = serial;
+    frame.panes[0].scroll = Some(crate::protocol::SurfaceScrollMetrics {
+        offset_from_bottom: offset,
+        max_offset_from_bottom: max,
+        viewport_rows: 10,
+    });
+    state.set_surface(frame);
+    state.compose(106, 11).expect("copy viewport");
+}
+
+#[test]
+fn rapid_reentry_uses_the_paint_that_committed_exit_not_the_old_history() {
+    let mut state = copy_viewport_state(TabBarPositionConfig::Bottom, 8, 9);
+    let commands = state.handle_input_bytes(b"q\x01[HVy");
+    let [ShellAction::Endpoint(exit), ShellAction::Endpoint(enter)] = &commands.actions[..] else {
+        panic!("the selection must wait for the exit paint");
+    };
+    assert!(matches!(
+        exit.action,
+        crate::actions::Action::PaneCopyExit(_)
+    ));
+    assert!(matches!(
+        enter.action,
+        crate::actions::Action::PaneCopyEnter(_)
+    ));
+    paint_copy_output(&mut state, 25, 13, 0);
+    assert!(state.resume_copy_after_paint().is_none());
+    paint_copy_output(&mut state, 15, 0, 1);
+    let resumed = state.resume_copy_after_paint().unwrap();
+    assert!(matches!(&resumed.actions[0], ShellAction::Endpoint(read)
+        if matches!(&read.action, crate::actions::Action::PaneSelectionRead(p)
+            if p.anchor.row == 15 && p.cursor.row == 15)));
+    assert_eq!(state.mode, ShellMode::Terminal);
+}
+
+#[test]
+fn copy_j_after_live_output_and_page_up_advances_one_row() {
+    let mut state = copy_viewport_state(TabBarPositionConfig::Bottom, 0, 9);
+    paint_copy_output(&mut state, 80, 0, 0);
+    press_copy_scroll(&mut state, b"\x1b[5~", 8);
+    paint_copy_output(&mut state, 80, 8, 1);
+    paint_copy_output(&mut state, 170, 98, 1);
+    press_copy_scroll(&mut state, b"j", 97);
+    assert_copy_cursor(&state, 82, 1, 97);
+}
+
+#[test]
+fn copy_j_coalesces_relative_steps_across_output_before_and_after_the_reply() {
+    let mut state = copy_viewport_state(TabBarPositionConfig::Bottom, 10, 9);
+    let first = endpoint_request(state.handle_input_bytes(b"jjj").actions);
+    assert!(matches!(first.action, crate::actions::Action::PaneScroll(p)
+        if p.target == ScrollTarget::Delta(1)));
+
+    // Output overtakes the first request. Keep the projection for all three keys.
+    paint_copy_output(&mut state, 60, 50, 0);
+    assert_copy_cursor(&state, 22, 1, 7);
+    let (_, actions) = state.handle_endpoint_result(first.context, Ok(pane_scroll_result()));
+    let queued = endpoint_request(actions);
+    assert!(
+        matches!(queued.action, crate::actions::Action::PaneScroll(p)
+        if p.target == ScrollTarget::Delta(2))
+    );
+    state.handle_endpoint_result(queued.context, Ok(pane_scroll_result()));
+
+    // More output before the first paint means offset 47 is never observed.
+    paint_copy_output(&mut state, 160, 147, 2);
+    assert!(!state.pane_scroll.has_target("pane_1"));
+    assert_copy_cursor(&state, 22, 1, 147);
+    press_copy_scroll(&mut state, b"j", 146);
+    assert_copy_cursor(&state, 23, 1, 146);
+}
+
+#[test]
+fn copy_live_output_does_not_silently_extend_an_active_selection() {
+    let mut state = copy_viewport_state(TabBarPositionConfig::Bottom, 0, 9);
+    state.handle_input_bytes(b"Vk");
+    let before = state.selection.range.as_ref().unwrap().ordered_cells();
+    paint_copy_output(&mut state, 80, 0, 0);
+    assert_eq!(
+        state.selection.range.as_ref().unwrap().ordered_cells(),
+        before
+    );
+    assert!(state.handle_input_bytes(b"j").actions.is_empty());
+    assert_copy_cursor(&state, 29, 1, 0);
+    let range = state.selection.range.as_ref().unwrap().ordered_cells();
+    assert_eq!(range, ((29, 0), (29, 3)));
+}
+
+#[test]
+fn restoring_copy_selection_distinguishes_an_anchor_from_a_single_cell_range() {
+    let mut state = copy_viewport_state(TabBarPositionConfig::Bottom, 0, 9);
+    state.handle_input_bytes(b"v");
+    // Focus changes drop the shared highlight, not the keyboard selection.
+    state.selection.discard_range();
+    state.set_snapshot(Box::new(snapshot()));
+    assert!(!state.selection.range.as_ref().unwrap().is_visible());
+
+    // Moving against the bottom edge activates the anchor without changing cells.
+    state.handle_input_bytes(b"j");
+    state.selection.discard_range();
+    state.set_snapshot(Box::new(snapshot()));
+    let range = state.selection.range.as_ref().unwrap();
+    assert!(range.is_visible());
+    assert_eq!(range.ordered_cells(), ((29, 1), (29, 1)));
+}
+
+#[test]
+fn copy_wheel_preserves_both_keyboard_selection_endpoints() {
+    for kind in [MouseEventKind::ScrollUp, MouseEventKind::ScrollDown] {
+        let mut state = copy_viewport_state(TabBarPositionConfig::Bottom, 10, 4);
+        state.handle_input_bytes(b"MV");
+        let before = state.selection.range.as_ref().unwrap().ordered_cells();
+        let rect = state.hits.panes[0].inner_rect;
+        let wheel = state.handle_input(vec![InputEvent::Mouse(MouseEvent {
+            kind,
+            column: rect.x,
+            row: rect.y,
+            modifiers: KeyModifiers::NONE,
+        })]);
+        let offset = state.copy_mode.as_ref().unwrap().viewport.offset() as u64;
+        assert_ne!(offset, 10);
+        state.handle_endpoint_result(
+            endpoint_request(wheel.actions).context,
+            Ok(pane_scroll_result()),
+        );
+        paint_copy_output(&mut state, 20, offset, 1);
+        assert_eq!(
+            state.selection.range.as_ref().unwrap().ordered_cells(),
+            before
+        );
+        assert_copy_cursor(&state, 14, 0, offset);
+    }
 }
 
 #[test]
@@ -473,7 +623,7 @@ fn host_focus_cleanup_preserves_copy_viewport_while_output_continues() {
     state.compose(106, 11).expect("composed viewport");
     state.handle_input_bytes(b"\x01[");
     assert_eq!(state.mode, ShellMode::Copy);
-    let cursor = state.copy_mode.as_ref().unwrap().cursor;
+    let cursor = state.copy_mode.as_ref().unwrap().viewport.cursor;
 
     let blur = state.handle_input_bytes(b"\x1b[O");
     let mut releases = 0;
@@ -515,8 +665,8 @@ fn host_focus_cleanup_preserves_copy_viewport_while_output_continues() {
     state.handle_input_bytes(b"\x1b[I");
     assert_eq!(state.mode, ShellMode::Copy);
     let copy = state.copy_mode.as_ref().unwrap();
-    assert_eq!(copy.cursor, cursor);
-    assert_eq!(copy.offset_from_bottom, after.offset_from_bottom);
+    assert_eq!(copy.viewport.cursor, cursor);
+    assert_eq!(copy.viewport.offset() as usize, after.offset_from_bottom);
     // A second blur has no release left to forward.
     let blur = state.handle_input_bytes(b"\x1b[O");
     assert!(!blur
@@ -537,33 +687,21 @@ fn copy_exit_overrides_queued_page_scroll_to_return_to_live_output() {
         let mut state = copy_viewport_state(TabBarPositionConfig::Bottom, entry_offset, 4);
         let pages = state.handle_input_bytes(b"\x1b[5~\x1b[5~");
         let request = endpoint_request(pages.actions);
-        let first_offset = entry_offset + 8;
         assert!(matches!(
             &request.action,
-            crate::actions::Action::PaneScroll(params) if params.offset_from_bottom == first_offset
+            crate::actions::Action::PaneScroll(params) if params.target == ScrollTarget::Delta(-8)
         ));
 
         let exit = state.handle_input_bytes(key);
         assert_eq!(state.mode, ShellMode::Terminal);
         assert!(state.copy_mode.is_none());
-        assert!(
-            exit.actions.is_empty(),
-            "exit should wait for the in-flight scroll"
-        );
+        assert!(matches!(
+            endpoint_request(exit.actions).action,
+            crate::actions::Action::PaneCopyExit(p) if p.pane_id == "pane_1"
+        ));
 
-        let (_, actions) =
-            state.handle_endpoint_result(request.context, Ok(pane_scroll_result(first_offset)));
-        assert!(
-            matches!(
-                &actions[..],
-                [ShellAction::Endpoint(request)] if matches!(
-                    &request.action,
-                    crate::actions::Action::PaneScroll(params)
-                        if params.pane_id == "pane_1" && params.offset_from_bottom == 0
-                )
-            ),
-            "exit key {key:?} should return to the live viewport"
-        );
+        let (_, actions) = state.handle_endpoint_result(request.context, Ok(pane_scroll_result()));
+        assert!(actions.is_empty(), "late scroll after exit key {key:?}");
     }
 }
 
@@ -801,7 +939,7 @@ fn keyboard_selection_does_not_return_after_resize_or_screen_switch() {
         assert!(state.selection.range.is_none());
         assert!(state.copy_mode.as_ref().unwrap().selection.is_none());
         state.compose(106, 20).expect("changed frame");
-        let col = state.copy_mode.as_ref().unwrap().cursor.col + 1;
+        let col = state.copy_mode.as_ref().unwrap().viewport.cursor.col + 1;
         let motion = state.handle_input_bytes(b"l");
         finish_copy_right(&mut state, motion.actions, col);
         assert!(
@@ -824,7 +962,7 @@ fn keyboard_copy_mode_content_motion_is_endpoint_backed_and_stale_safe() {
     state.compose(106, 20).expect("composed frame");
     let mut enter = InputOutcome::default();
     state.handle_action(UiAction::CopyMode, &mut enter);
-    let origin = state.copy_mode.as_ref().expect("copy mode").cursor;
+    let origin = state.copy_mode.as_ref().expect("copy mode").viewport.cursor;
 
     let motion = state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
         KeyCode::Char('w'),
@@ -851,7 +989,10 @@ fn keyboard_copy_mode_content_motion_is_endpoint_backed_and_stale_safe() {
     assert!(repaint);
     assert!(actions.is_empty());
     assert_eq!(
-        state.copy_mode.as_ref().map(|mode| mode.cursor.col),
+        state
+            .copy_mode
+            .as_ref()
+            .map(|mode| mode.viewport.cursor.col),
         Some(3)
     );
 }
@@ -869,7 +1010,7 @@ fn copy_search_owns_prompt_repeat_highlights_selection_and_restore() {
     state.compose(106, 20).expect("composed frame");
     let mut enter = InputOutcome::default();
     state.handle_action(UiAction::CopyMode, &mut enter);
-    let origin = state.copy_mode.as_ref().expect("copy mode").cursor;
+    let origin = state.copy_mode.as_ref().expect("copy mode").viewport.cursor;
 
     state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
         KeyCode::Char('?'),
@@ -943,7 +1084,10 @@ fn copy_search_owns_prompt_repeat_highlights_selection_and_restore() {
     );
     assert!(repaint);
     assert_eq!(
-        state.copy_mode.as_ref().map(|mode| mode.cursor.row),
+        state
+            .copy_mode
+            .as_ref()
+            .map(|mode| mode.viewport.cursor.row),
         Some(5)
     );
     assert!(actions.iter().any(|action| matches!(
@@ -952,12 +1096,13 @@ fn copy_search_owns_prompt_repeat_highlights_selection_and_restore() {
             if matches!(
                 &request.action,
                 crate::actions::Action::PaneScroll(params)
-                    if params.offset_from_bottom == 15
+                    if params.target == ScrollTarget::Delta(-15)
             )
     )));
     let scroll = endpoint_request(actions);
-    state.handle_endpoint_result(scroll.context, Ok(pane_scroll_result(15)));
+    state.handle_endpoint_result(scroll.context, Ok(pane_scroll_result()));
     let mut scrolled_surface = state.surface.clone().expect("pane surface");
+    scrolled_surface.panes[0].scroll_serial = 1;
     scrolled_surface.panes[0]
         .scroll
         .as_mut()
@@ -1000,10 +1145,13 @@ fn copy_search_owns_prompt_repeat_highlights_selection_and_restore() {
         }
         _ => None,
     }) {
-        state.handle_endpoint_result(context, Ok(pane_scroll_result(6)));
+        state.handle_endpoint_result(context, Ok(pane_scroll_result()));
     }
     assert_eq!(
-        state.copy_mode.as_ref().map(|mode| mode.cursor.row),
+        state
+            .copy_mode
+            .as_ref()
+            .map(|mode| mode.viewport.cursor.row),
         Some(15)
     );
     assert!(state
@@ -1035,7 +1183,7 @@ fn copy_search_owns_prompt_repeat_highlights_selection_and_restore() {
         }
         _ => None,
     }) {
-        state.handle_endpoint_result(context, Ok(pane_scroll_result(15)));
+        state.handle_endpoint_result(context, Ok(pane_scroll_result()));
     }
 
     state.handle_input(vec![InputEvent::Key(crate::input::TerminalKey::new(
@@ -1052,15 +1200,10 @@ fn copy_search_owns_prompt_repeat_highlights_selection_and_restore() {
         KeyModifiers::empty(),
     ))]);
     assert_eq!(state.mode, ShellMode::Terminal);
-    assert!(exit.actions.iter().any(|action| matches!(
-        action,
-        ShellAction::Endpoint(request)
-            if matches!(
-                &request.action,
-                crate::actions::Action::PaneScroll(params)
-                    if params.offset_from_bottom == 0
-            )
-    )));
+    assert!(matches!(
+        endpoint_request(exit.actions).action,
+        crate::actions::Action::PaneCopyExit(_)
+    ));
 }
 
 #[test]
@@ -1859,7 +2002,7 @@ fn rapid_copy_motions_are_chained_from_the_previous_result() {
     state.compose(106, 20).expect("composed frame");
     let mut enter = InputOutcome::default();
     state.handle_action(UiAction::CopyMode, &mut enter);
-    let origin = state.copy_mode.as_ref().expect("copy mode").cursor;
+    let origin = state.copy_mode.as_ref().expect("copy mode").viewport.cursor;
 
     let first = state.handle_input_bytes(b"w");
     let second = state.handle_input_bytes(b"w");
@@ -1902,7 +2045,7 @@ fn queued_copy_keys_preserve_prefix_order() {
     state.compose(106, 20).expect("composed frame");
     let mut enter = InputOutcome::default();
     state.handle_action(UiAction::CopyMode, &mut enter);
-    let origin = state.copy_mode.as_ref().expect("copy mode").cursor;
+    let origin = state.copy_mode.as_ref().expect("copy mode").viewport.cursor;
     let motion = state.handle_input_bytes(b"w");
     state.handle_input_bytes(b"l");
     let (prefix_key, prefix_modifiers) = state.config.keybinds.prefix[0];
@@ -1926,7 +2069,7 @@ fn queued_copy_keys_preserve_prefix_order() {
         state
             .copy_mode
             .as_ref()
-            .map(|copy_mode| copy_mode.cursor.col),
+            .map(|copy_mode| copy_mode.viewport.cursor.col),
         Some(origin.col.saturating_add(1))
     );
 }
@@ -1944,11 +2087,7 @@ fn reentering_copy_mode_on_the_same_pane_is_a_no_op() {
     state.compose(106, 20).expect("composed frame");
     let mut first = InputOutcome::default();
     assert!(state.enter_copy_mode(&mut first));
-    state
-        .copy_mode
-        .as_mut()
-        .expect("copy mode")
-        .offset_from_bottom = 10;
+    state.copy_mode.as_mut().expect("copy mode").viewport.top = 0;
     let mut reenter = InputOutcome::default();
     assert!(state.enter_copy_mode(&mut reenter));
     assert!(reenter.actions.is_empty());
@@ -1956,7 +2095,7 @@ fn reentering_copy_mode_on_the_same_pane_is_a_no_op() {
         state
             .copy_mode
             .as_ref()
-            .map(|copy_mode| copy_mode.offset_from_bottom),
+            .map(|copy_mode| copy_mode.viewport.offset()),
         Some(10)
     );
 }
@@ -1975,7 +2114,7 @@ fn copy_waits_for_endpoint_motion_before_copying_selection() {
     let mut enter = InputOutcome::default();
     state.handle_action(UiAction::CopyMode, &mut enter);
     state.handle_input_bytes(b"v");
-    let origin = state.copy_mode.as_ref().expect("copy mode").cursor;
+    let origin = state.copy_mode.as_ref().expect("copy mode").viewport.cursor;
     let motion = state.handle_input_bytes(b"w");
     let queued_copy = state.handle_input_bytes(b"y");
     assert!(queued_copy.actions.is_empty());
@@ -2087,7 +2226,7 @@ fn copy_mode_repeat_during_projection_gap_stays_active() {
             KeyModifiers::empty(),
         ))]);
 
-        let end_col = state.copy_mode.as_ref().expect("copy mode").geometry.0 - 1;
+        let end_col = state.copy_mode.as_ref().expect("copy mode").viewport.width - 1;
         let mut next = snapshot();
         next.revision += 1;
         state.set_snapshot(Box::new(next));
@@ -2119,7 +2258,7 @@ fn copy_mode_repeat_during_projection_gap_stays_active() {
             action,
             ShellAction::Endpoint(request)
                 if matches!(&request.action, crate::actions::Action::PaneScroll(params)
-                    if params.pane_id == "pane_1" && params.offset_from_bottom == 1)
+                    if params.pane_id == "pane_1" && params.target == ScrollTarget::Delta(-1))
         )));
         if selection_before_gap.is_some() {
             assert_eq!(
@@ -2149,7 +2288,7 @@ fn copy_mode_repeat_during_projection_gap_stays_active() {
             state
                 .copy_mode
                 .as_ref()
-                .map(|copy_mode| copy_mode.cursor.row),
+                .map(|copy_mode| copy_mode.viewport.cursor.row),
             Some(19)
         );
     }

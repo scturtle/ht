@@ -59,6 +59,7 @@ fn surface() -> Surface {
             &[],
         ),
         panes: vec![SurfacePane {
+            scroll_serial: 0,
             pane_id: "pane_1".into(),
             content_revision: 0,
             rect: SurfaceRect {
@@ -162,10 +163,9 @@ fn cell_symbol_position(frame: &FrameData, area: Rect, needle: &str) -> (u16, u1
     panic!("symbol {needle:?} not found in {area:?}: {visible:?}");
 }
 
-fn pane_scroll_result(offset_from_bottom: u64) -> crate::actions::ActionResult {
+fn pane_scroll_result() -> crate::actions::ActionResult {
     crate::actions::ActionResult::PaneScrolled {
         pane_id: "pane_1".into(),
-        offset_from_bottom: Some(offset_from_bottom.try_into().unwrap()),
     }
 }
 

@@ -352,6 +352,7 @@ type InputLeases = crate::input::InputLeaseTable<InputContext, String>;
 pub(super) enum CopySelection {
     Character {
         anchor: crate::actions::PaneTextPoint,
+        extended: bool,
     },
     Linewise {
         anchor_row: u32,
@@ -376,11 +377,8 @@ pub(super) struct CopySearchResult {
 pub(super) struct CopyModeState {
     pub(super) pane_id: String,
     pub(super) content_revision: u64,
-    pub(super) geometry: (u16, u16),
+    pub(super) viewport: copy_mode::CopyViewport,
     pub(super) alternate_screen_active: bool,
-    pub(super) cursor: crate::actions::PaneTextPoint,
-    pub(super) offset_from_bottom: usize,
-    pub(super) max_offset_from_bottom: usize,
     pub(super) selection: Option<CopySelection>,
     pub(super) search_prompt: Option<CopySearchPrompt>,
     pub(super) search_query: String,
@@ -603,6 +601,9 @@ impl ShellState {
                     self.sync_copy_selection();
                 }
             } else {
+                if self.copy_pipeline.busy() {
+                    self.copy_pipeline.input.clear();
+                }
                 if !pane_exists {
                     self.copy_mode = None;
                     self.copy_pipeline.reset();
@@ -671,11 +672,15 @@ impl ShellState {
                 .find(|pane| pane.pane_id == copy_mode.pane_id)
             {
                 let geometry = (pane.inner_rect.width, pane.inner_rect.height);
-                let coordinates_changed = copy_mode.geometry != geometry
-                    || copy_mode.alternate_screen_active != pane.alternate_screen_active;
+                let coordinates_changed = (copy_mode.viewport.width, copy_mode.viewport.height)
+                    != geometry
+                    || copy_mode.alternate_screen_active != pane.alternate_screen_active
+                    || pane.scroll.is_some_and(|s| {
+                        s.max_offset_from_bottom < u64::from(copy_mode.viewport.history_rows)
+                    });
                 if copy_mode.content_revision != pane.content_revision || coordinates_changed {
                     copy_mode.content_revision = pane.content_revision;
-                    copy_mode.geometry = geometry;
+                    (copy_mode.viewport.width, copy_mode.viewport.height) = geometry;
                     copy_mode.alternate_screen_active = pane.alternate_screen_active;
                     if coordinates_changed {
                         copy_mode.selection = None;
@@ -683,14 +688,16 @@ impl ShellState {
                     }
                     copy_mode.invalidate_search_results();
                 }
-                if let Some(scroll) = pane.scroll {
-                    let actual_offset =
-                        usize::try_from(scroll.offset_from_bottom).unwrap_or(usize::MAX);
-                    if !self.pane_scroll.has_target(&pane.pane_id) {
-                        copy_mode.offset_from_bottom = actual_offset;
-                    }
-                    copy_mode.max_offset_from_bottom =
-                        usize::try_from(scroll.max_offset_from_bottom).unwrap_or(usize::MAX);
+                // Don't mix a projected offset with an older paint's history size.
+                if let Some(scroll) = pane
+                    .scroll
+                    .filter(|_| !self.pane_scroll.has_target(&pane.pane_id))
+                {
+                    copy_mode.viewport.observe(
+                        scroll.max_offset_from_bottom,
+                        scroll.offset_from_bottom,
+                        copy_mode.selection.is_some(),
+                    );
                 }
             }
         }

@@ -55,6 +55,8 @@ actions! {
     TabMove(TabMoveParams) => "tab.move";
     PaneScroll(PaneScrollParams) => "pane.scroll";
     PaneSelectionRead(PaneSelectionReadParams) => "pane.selection.read";
+    PaneCopyEnter(PaneTarget) => "pane.copy_enter";
+    PaneCopyExit(PaneCopyExitParams) => "pane.copy_exit";
     PaneCopyMotion(PaneCopyMotionParams) => "pane.copy_motion";
     PaneCopySearch(PaneCopySearchParams) => "pane.copy_search";
     PaneFocus(PaneTarget) => "pane.focus";

@@ -739,6 +739,43 @@ impl ShellState {
             return;
         }
 
+        if self.mode == ShellMode::Copy {
+            if matches!(
+                mouse.kind,
+                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+            ) && self.copy_mode.as_ref().is_some_and(|mode| {
+                self.hits
+                    .panes
+                    .iter()
+                    .any(|hit| hit.pane_id == mode.pane_id && super::contains(hit.rect, point))
+            }) {
+                let lines = self.config.mouse_scroll_lines.min(u16::MAX as usize) as i32;
+                if self.copy_pipeline.awaiting_viewport() {
+                    return;
+                }
+                self.scroll_copy_wheel(
+                    if mouse.kind == MouseEventKind::ScrollUp {
+                        -lines
+                    } else {
+                        lines
+                    },
+                    outcome,
+                );
+                return;
+            }
+            // A keyboard range isn't a mouse drag, even if it uses the same highlight.
+            if self
+                .copy_mode
+                .as_ref()
+                .is_some_and(|mode| mode.selection.is_some())
+                && matches!(
+                    mouse.kind,
+                    MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left)
+                )
+            {
+                return;
+            }
+        }
         if mouse.kind == MouseEventKind::Drag(MouseButton::Left) {
             let selection_hit = self.active_selection_pane();
             if let Some(hit) = selection_hit {
@@ -914,6 +951,14 @@ impl ShellState {
                     .find(|hit| super::contains(hit.rect, point))
                     .cloned();
                 if let Some(hit) = pane_hit {
+                    if let Some(mode) = self
+                        .copy_mode
+                        .as_mut()
+                        .filter(|mode| mode.pane_id == hit.pane_id)
+                    {
+                        mode.selection = None;
+                        mode.viewport.clamp_cursor();
+                    }
                     if hit.mouse_reporting && super::contains(hit.inner_rect, point) {
                         self.forward_pane_press(
                             hit.clone(),

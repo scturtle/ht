@@ -88,15 +88,38 @@ impl GhosttyPaneTerminal {
         }
     }
 
+    /// Returns whether restoring the row limit actually renumbered history.
+    pub fn set_scrollback_limit_lines(&self, lines: usize) -> std::io::Result<bool> {
+        let mut core = self
+            .core
+            .lock()
+            .map_err(|_| std::io::Error::other("terminal lock poisoned"))?;
+        let before = core
+            .terminal
+            .scrollback_rows()
+            .map_err(std::io::Error::other)?;
+        core.terminal
+            .set_scrollback_limit_lines(lines)
+            .map_err(std::io::Error::other)?;
+        Ok(before > lines
+            && core
+                .terminal
+                .scrollback_rows()
+                .map_err(std::io::Error::other)?
+                < before)
+    }
+
     pub fn scroll_up(&self, lines: usize) {
-        if let Ok(mut core) = self.core.lock() {
-            core.terminal.scroll_viewport_delta(-(lines as isize));
-        }
+        self.scroll_by(-(lines as isize));
     }
 
     pub fn scroll_down(&self, lines: usize) {
+        self.scroll_by(lines as isize);
+    }
+
+    pub fn scroll_by(&self, rows: isize) {
         if let Ok(mut core) = self.core.lock() {
-            core.terminal.scroll_viewport_delta(lines as isize);
+            core.terminal.scroll_viewport_delta(rows);
         }
     }
 

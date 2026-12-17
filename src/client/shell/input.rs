@@ -143,7 +143,7 @@ impl ShellState {
     ) {
         outcome.repaint |= self.clear_link_hover();
         // Preserve key order across asynchronous copy motions and searches.
-        if self.copy_pipeline.in_flight {
+        if self.mode == ShellMode::Copy && self.copy_pipeline.busy() {
             self.copy_pipeline.input.push_back(key);
             return;
         }
