@@ -309,17 +309,25 @@ impl ShellState {
         self.render_link_hover(&mut frame, &mut occlusion);
         if self.mode == ShellMode::Copy {
             frame.cursor = None;
-            if let Some(copy_mode) = self.copy_mode.as_ref() {
-                if let Some(hit) = self.hits.panes.iter().find(|hit| {
-                    hit.pane_id == copy_mode.pane_id
-                        && client_copy_surface_coherent(Some(copy_mode), hit)
+            if let Some(copy_mode) = self
+                .copy_mode
+                .as_ref()
+                .filter(|_| !self.copy_pipeline.awaiting_viewport())
+            {
+                let viewport = &copy_mode.viewport;
+                if let Some((row, hit)) = viewport.screen_row().and_then(|row| {
+                    self.hits
+                        .panes
+                        .iter()
+                        .find(|hit| {
+                            hit.pane_id == copy_mode.pane_id
+                                && client_copy_surface_coherent(Some(copy_mode), hit)
+                        })
+                        .map(|hit| (row, hit))
                 }) {
-                    let viewport_top = copy_mode.viewport_top();
-                    let viewport_row = copy_mode.cursor.row.saturating_sub(viewport_top);
-                    let x = hit.inner_rect.x.saturating_add(copy_mode.cursor.col);
-                    let y = hit.inner_rect.y.saturating_add(viewport_row as u16);
-                    if viewport_row < u32::from(hit.inner_rect.height)
-                        && copy_mode.cursor.col < hit.inner_rect.width
+                    let x = hit.inner_rect.x.saturating_add(viewport.cursor.col);
+                    let y = hit.inner_rect.y.saturating_add(row);
+                    if viewport.cursor.col < hit.inner_rect.width
                         && x < frame.width
                         && y < frame.height
                     {
@@ -335,8 +343,6 @@ impl ShellState {
                                 .add_modifier(Modifier::BOLD),
                         );
                         frame.replace_from_ratatui_buffer_preserving_effects(&composed, None);
-                    } else {
-                        frame.cursor = None;
                     }
                 }
             }
@@ -444,10 +450,11 @@ fn client_copy_surface_coherent(copy_mode: Option<&CopyModeState>, hit: &PaneHit
     copy_mode
         .filter(|copy_mode| copy_mode.pane_id == hit.pane_id)
         .is_none_or(|copy_mode| {
-            copy_mode.geometry == (hit.inner_rect.width, hit.inner_rect.height)
+            (copy_mode.viewport.width, copy_mode.viewport.height)
+                == (hit.inner_rect.width, hit.inner_rect.height)
                 && hit.scroll.is_some_and(|scroll| {
-                    scroll.offset_from_bottom == copy_mode.offset_from_bottom
-                        && scroll.max_offset_from_bottom == copy_mode.max_offset_from_bottom
+                    scroll.offset_from_bottom == copy_mode.viewport.offset() as usize
+                        && scroll.max_offset_from_bottom == copy_mode.viewport.history_rows as usize
                 })
         })
 }
@@ -466,7 +473,7 @@ fn render_client_copy_search_highlights(
     if hit.inner_rect.is_empty() {
         return;
     }
-    let top = copy_mode.viewport_top();
+    let top = copy_mode.viewport.top;
     let bottom = top.saturating_add(u32::from(hit.inner_rect.height.saturating_sub(1)));
     let style = if current_only {
         Style::default()

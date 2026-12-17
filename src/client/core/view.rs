@@ -23,6 +23,8 @@ pub(in crate::client) struct View {
     pub requested: (u16, u16, u32, u32),
     pub closed: bool,
     pub visible: bool,
+    pub(super) copy_mode: bool,
+    pub(super) scroll_serial: u64,
     synchronized: synchronized::Update,
 }
 
@@ -82,6 +84,32 @@ impl View {
         result
     }
 
+    pub(super) fn set_copy_mode(
+        &mut self,
+        active: bool,
+        config: &crate::config::AdvancedConfig,
+    ) -> io::Result<()> {
+        if !active {
+            self.terminal.scroll_reset();
+        }
+        // Only this client's primary screen is affected. SIZE_MAX removes the
+        // row limit; never enable history when the user disabled it at startup.
+        let limit = config.scrollback_limit_lines as usize;
+        if limit != 0 && active != self.copy_mode {
+            let pruned = self.terminal.set_scrollback_limit_lines(if active {
+                usize::MAX
+            } else {
+                limit
+            })?;
+            if pruned {
+                // Lowering the limit immediately prunes eligible whole pages.
+                self.revision = self.revision.saturating_add(2);
+            }
+        }
+        self.copy_mode = active;
+        Ok(())
+    }
+
     pub fn synchronized_deadline(&self) -> Option<Instant> {
         (!self.closed)
             .then(|| self.synchronized.deadline())
@@ -137,6 +165,8 @@ impl View {
             requested: (cols, rows, 0, 0),
             closed: false,
             visible: true,
+            copy_mode: false,
+            scroll_serial: 0,
             synchronized: Default::default(),
         })
     }
@@ -366,6 +396,7 @@ impl Renderer {
                 pane: SurfacePane {
                     pane_id: record.address.clone(),
                     content_revision: frozen.map_or(view.revision, |f| f.revision),
+                    scroll_serial: frozen.map_or(view.scroll_serial, |f| f.scroll_serial),
                     rect: area.into(),
                     inner_rect: area.into(),
                     scrollbar_rect: None,

@@ -372,6 +372,10 @@ impl Session {
         view.visible = visible;
         if let Some(old) = self.views.get(&id) {
             view.revision = old.revision.saturating_add(2);
+            view.scroll_serial = old.scroll_serial;
+            if old.copy_mode {
+                view.set_copy_mode(true, &self.scrollback)?;
+            }
         }
         view.terminal.apply_host_terminal_theme(self.theme);
         if let Some(old) = self.views.insert(id, view) {

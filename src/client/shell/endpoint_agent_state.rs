@@ -185,6 +185,7 @@ mod tests {
                 graphics: Vec::new(),
             },
             panes: vec![SurfacePane {
+                scroll_serial: 0,
                 pane_id: "agent-pane".into(),
                 content_revision: 1,
                 rect,

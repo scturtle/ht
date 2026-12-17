@@ -283,7 +283,8 @@ fn navigation_highlight_yields_to_new_intent() {
             pane_id: state.endpoint.snapshot.as_ref().unwrap().panes[0]
                 .pane_id
                 .clone(),
-            offset_from_bottom: 0,
+            target: crate::actions::ScrollTarget::Bottom,
+            serial: 1,
         }),
         &mut unrelated,
     );

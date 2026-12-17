@@ -85,18 +85,42 @@ impl Session {
                 Ok(R::Ok {})
             }
             M::PaneScroll(p) => {
-                let (id, view) = self.target_view(&p.pane_id)?;
-                view.terminal.set_scroll_offset_from_bottom(
-                    usize::try_from(p.offset_from_bottom).unwrap_or(usize::MAX),
-                );
+                let id = self.target(&p.pane_id)?;
                 self.model.require_pane_context(id)?;
-                Ok(R::PaneScrolled {
-                    pane_id: p.pane_id,
-                    offset_from_bottom: view
-                        .terminal
-                        .scroll_metrics()
-                        .map(|s| s.offset_from_bottom),
-                })
+                let view = self
+                    .views
+                    .get_mut(&id)
+                    .ok_or_else(|| invalid("Core view missing"))?;
+                use actions::ScrollTarget;
+                match p.target {
+                    ScrollTarget::Delta(rows) => view.terminal.scroll_by(rows),
+                    ScrollTarget::Top => view.terminal.set_scroll_offset_from_bottom(usize::MAX),
+                    ScrollTarget::Bottom => view.terminal.scroll_reset(),
+                    ScrollTarget::FromBottom(offset) => {
+                        view.terminal.set_scroll_offset_from_bottom(offset)
+                    }
+                }
+                view.scroll_serial = p.serial;
+                Ok(R::PaneScrolled { pane_id: p.pane_id })
+            }
+            M::PaneCopyEnter(p) => {
+                let id = self.target(&p.pane_id)?;
+                let view = self
+                    .views
+                    .get_mut(&id)
+                    .ok_or_else(|| invalid("Core view missing"))?;
+                view.set_copy_mode(true, &self.scrollback)?;
+                Ok(R::Ok {})
+            }
+            M::PaneCopyExit(p) => {
+                let id = self.target(&p.pane_id)?;
+                let view = self
+                    .views
+                    .get_mut(&id)
+                    .ok_or_else(|| invalid("Core view missing"))?;
+                view.set_copy_mode(false, &self.scrollback)?;
+                view.scroll_serial = p.serial;
+                Ok(R::PaneScrolled { pane_id: p.pane_id })
             }
             M::PaneCopyMotion(p) => {
                 let (id, view) = self.target_view(&p.pane_id)?;
@@ -176,9 +200,10 @@ impl Session {
                         | actions::Action::TabRename(_)
                         | actions::Action::TabMove(_)
                 );
-                let read_only = matches!(
+                let no_paint = matches!(
                     &request.action,
-                    actions::Action::PaneSelectionRead(_)
+                    actions::Action::PaneCopyEnter(_)
+                        | actions::Action::PaneSelectionRead(_)
                         | actions::Action::PaneCopyMotion(_)
                         | actions::Action::PaneCopySearch(_)
                 );
@@ -201,7 +226,7 @@ impl Session {
                 }
                 let response = match result {
                     Ok(result) => {
-                        self.dirty |= !read_only && !metadata_only;
+                        self.dirty |= !no_paint && !metadata_only;
                         Ok(result)
                     }
                     Err(error) => {

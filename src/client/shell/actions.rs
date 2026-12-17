@@ -262,6 +262,14 @@ impl ShellState {
         {
             return (false, Vec::new());
         }
+        if matches!(
+            &kind,
+            RequestKind::CopyMotion { session_generation, .. }
+                | RequestKind::CopySearch { session_generation, .. }
+                if *session_generation != self.copy_pipeline.generation
+        ) {
+            return (false, Vec::new());
+        }
         if result.is_ok() {
             let timeout_key = NoticeKey {
                 boot_id,
@@ -347,9 +355,7 @@ impl ShellState {
                 return self.complete_word_selection_row(pane_id, absolute_row, generation, result);
             }
             RequestKind::CopyMotion {
-                pane_id,
-                origin,
-                session_generation,
+                pane_id, origin, ..
             } => {
                 let mut outcome = InputOutcome::default();
                 let (repaint, continue_queue) = match result {
@@ -379,7 +385,7 @@ impl ShellState {
                     ),
                     Err(_) => (true, false),
                 };
-                self.complete_copy_operation(session_generation, continue_queue, &mut outcome);
+                self.complete_copy_operation(continue_queue, &mut outcome);
                 return (repaint || outcome.repaint, outcome.actions);
             }
             RequestKind::CopySearch {
@@ -389,7 +395,7 @@ impl ShellState {
                 direction,
                 repeat,
                 generation,
-                session_generation,
+                ..
             } => {
                 let mut outcome = InputOutcome::default();
                 let (repaint, continue_queue) = match result {
@@ -431,7 +437,7 @@ impl ShellState {
                     ),
                     Err(_) => (true, false),
                 };
-                self.complete_copy_operation(session_generation, continue_queue, &mut outcome);
+                self.complete_copy_operation(continue_queue, &mut outcome);
                 return (repaint || outcome.repaint, outcome.actions);
             }
         }

@@ -215,6 +215,20 @@ fn publish_orders_new_and_retained_surfaces_after_their_snapshot() {
 }
 
 #[test]
+fn synchronized_scroll_serial_advances_only_with_committed_cells() {
+    let (mut s, ids) = fixture(1);
+    let id = ids[0];
+    data(&mut s, id, b"committed");
+    surface(&mut s).unwrap();
+    data(&mut s, id, b"\x1b[?2026h");
+    s.views.get_mut(&id).unwrap().scroll_serial = 12;
+    s.dirty = true;
+    assert_eq!(surface(&mut s).unwrap().panes[0].scroll_serial, 0);
+    data(&mut s, id, b"new\x1b[?2026l");
+    assert_eq!(surface(&mut s).unwrap().panes[0].scroll_serial, 12);
+}
+
+#[test]
 fn pending_dirty_cannot_publish_synchronized_intermediate_clear() {
     for pending in [false, true] {
         let (mut s, ids) = fixture(1);
