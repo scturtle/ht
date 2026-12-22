@@ -73,7 +73,7 @@ const DEFAULT_CONFIG: &str = r##"# ~/.config/herdr/config.toml — uncomment set
 # clipboard_enabled = true    # copy-success notices only
 
 [advanced]
-# scrollback_limit_lines = 1000  # rows per pane at startup; 0 disables history
+# scrollback_limit_lines = 10000  # rows per pane at startup; 0 disables history
 "##;
 
 fn args_as_utf8<I>(args: I) -> Result<Vec<String>, String>

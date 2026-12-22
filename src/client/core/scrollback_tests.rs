@@ -27,12 +27,12 @@ fn history(view: &View) -> usize {
 }
 
 #[test]
-fn default_scrollback_retains_about_a_thousand_rows_at_narrow_and_wide_grids() {
+fn default_scrollback_retains_about_ten_thousand_rows_at_narrow_and_wide_grids() {
     for cols in [80, 195] {
         let view = populated(&AdvancedConfig::default(), cols);
         let kept = history(&view);
         assert!(
-            (1000..=2000).contains(&kept),
+            (10_000..=11_000).contains(&kept),
             "cols={cols}, retained={kept}"
         );
         assert!(view

@@ -164,7 +164,7 @@ pub struct UiConfig {
 #[serde(default)]
 pub struct AdvancedConfig {
     /// Physical history rows retained per client pane, approximately (whole-page pruning).
-    /// Default: 1000. Zero disables history. Applied when the client starts.
+    /// Default: 10000. Zero disables history. Applied when the client starts.
     pub scrollback_limit_lines: u32,
 }
 
