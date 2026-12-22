@@ -774,6 +774,22 @@ fn copy_exit_overrides_queued_page_scroll_to_return_to_live_output() {
 }
 
 #[test]
+fn copy_first_held_motion_keeps_extending_character_selection() {
+    let mut state = copy_viewport_state(TabBarPositionConfig::Bottom, 10, 4);
+    state.set_host_reports_key_releases(true);
+    state.handle_input_bytes(b"\x1b[118;1;118u\x1b[118;1:3u"); // v
+
+    let press = state.handle_input_bytes(b"\x1b[108;1;108u"); // l
+    finish_copy_right(&mut state, press.actions, 2);
+    let repeat = state.handle_input_bytes(b"\x1b[108;1:2;108u");
+    finish_copy_right(&mut state, repeat.actions, 3);
+    assert_eq!(
+        state.selection.range.as_ref().unwrap().ordered_cells(),
+        ((14, 1), (14, 3))
+    );
+}
+
+#[test]
 fn copy_line_scroll_keeps_content_cursor_until_the_viewport_edge() {
     let mut state = copy_viewport_state(TabBarPositionConfig::Bottom, 10, 4);
     for (key, offset) in [(b"\x05", 9), (b"J", 8), (b"\x19", 9), (b"K", 10)] {

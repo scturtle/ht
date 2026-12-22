@@ -466,11 +466,17 @@ impl ShellState {
         InputContext {
             mode: self.mode,
             overlay: self.overlay.as_ref().map(Overlay::kind),
+            // `v` starts selecting before the first motion makes the range visible.
+            // Showing the highlight must not cancel that motion's key repeats.
             retained_selection: self
-                .selection
-                .range
+                .copy_mode
                 .as_ref()
-                .is_some_and(crate::selection::Selection::is_visible),
+                .is_some_and(|mode| mode.selection.is_some())
+                || self
+                    .selection
+                    .range
+                    .as_ref()
+                    .is_some_and(crate::selection::Selection::is_visible),
         }
     }
 
