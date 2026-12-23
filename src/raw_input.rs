@@ -42,6 +42,8 @@ const DISAMBIGUATED_MOUSE_TAIL_FLUSH_TIMEOUT_MS: i32 = 500;
 pub(crate) const INCOMPLETE_SEQUENCE_FLUSH_TIMEOUT_MS: i32 = 500;
 const BRACKETED_PASTE_START: &[u8] = b"\x1b[200~";
 const BRACKETED_PASTE_END: &[u8] = b"\x1b[201~";
+pub(crate) const MAX_PASTE_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const PASTE_TOO_LARGE: &str = "text exceeds 64 MiB";
 
 #[derive(Debug)]
 pub enum InputEvent {
@@ -78,6 +80,9 @@ fn events_from_framed_chunks(chunks: Vec<Vec<u8>>) -> Vec<InputEvent> {
 #[derive(Default)]
 pub(crate) struct RawInputByteFramer {
     buffer: Vec<u8>,
+    paste_scan: usize,
+    discarding_paste: bool,
+    paste_error: Option<&'static str>,
     discard_until: Option<ControlStringFamily>,
     discarded_tail_bytes: usize,
     // Keep the discarded prefix separate from continuation bytes awaiting validation.
@@ -119,6 +124,10 @@ impl RawInputByteFramer {
                 starts_with_incomplete_default_color_response(&self.buffer).then(Instant::now);
         }
         chunks
+    }
+
+    pub(crate) fn take_paste_error(&mut self) -> Option<&'static str> {
+        self.paste_error.take()
     }
 
     fn push_bytes(&mut self, data: &[u8]) -> Vec<Vec<u8>> {
@@ -251,6 +260,10 @@ impl RawInputByteFramer {
     }
 
     pub(crate) fn flush_timeout(&mut self) -> Vec<Vec<u8>> {
+        // Only another read can finish a paste; don't rescan it on idle.
+        if self.buffer.starts_with(BRACKETED_PASTE_START) {
+            return Vec::new();
+        }
         let mut chunks = self.drain_available_chunks();
         self.expire_unanswered_host_queries();
 
@@ -319,16 +332,6 @@ impl RawInputByteFramer {
             );
             let prefix = std::mem::take(&mut self.buffer);
             self.retain_timed_out_mouse_prefix(prefix);
-            return chunks;
-        }
-
-        if self.buffer.starts_with(BRACKETED_PASTE_START)
-            && find_subsequence(&self.buffer, BRACKETED_PASTE_END).is_none()
-        {
-            tracing::trace!(
-                len = self.buffer.len(),
-                "waiting for bracketed paste terminator"
-            );
             return chunks;
         }
 
@@ -447,6 +450,35 @@ impl RawInputByteFramer {
         .then_some(prefix);
     }
 
+    /// A paste is one frame, however many reads it takes. On overflow keep
+    /// the opening marker and a possible split terminator, never the body.
+    fn drain_paste(&mut self, chunks: &mut Vec<Vec<u8>>) -> bool {
+        let from = self.paste_scan;
+        let limit = BRACKETED_PASTE_START.len() + MAX_PASTE_BYTES;
+        let Some(offset) = find_subsequence(&self.buffer[from..], BRACKETED_PASTE_END) else {
+            let overlap = BRACKETED_PASTE_END.len() - 1;
+            if self.discarding_paste || self.buffer.len() > limit + overlap {
+                self.discarding_paste = true;
+                self.buffer
+                    .drain(BRACKETED_PASTE_START.len()..self.buffer.len() - overlap);
+            }
+            self.paste_scan = self.buffer.len() - overlap;
+            return false;
+        };
+        self.paste_scan = 0;
+        let end = from + offset;
+        let tail = self.buffer.split_off(end + BRACKETED_PASTE_END.len());
+        let frame = std::mem::replace(&mut self.buffer, tail);
+        if std::mem::take(&mut self.discarding_paste) || end > limit {
+            self.paste_error = Some(PASTE_TOO_LARGE);
+        } else if std::str::from_utf8(&frame).is_err() {
+            self.paste_error = Some("invalid UTF-8");
+        } else {
+            chunks.push(frame);
+        }
+        true
+    }
+
     fn drain_available_chunks(&mut self) -> Vec<Vec<u8>> {
         let mut chunks = Vec::new();
         // Timeout recovery applies to the leading fragment only.
@@ -484,7 +516,18 @@ impl RawInputByteFramer {
         // Frame a whole read before moving the unconsumed suffix. The UI
         // decodes keys and paste; the reader only needs query bookkeeping.
         let mut consumed = 0;
-        while let Some(frame) = first_frame(&self.buffer[consumed..]) {
+        while consumed < self.buffer.len() {
+            if self.buffer[consumed..].starts_with(BRACKETED_PASTE_START) {
+                self.buffer.drain(..consumed);
+                consumed = 0;
+                if !self.drain_paste(&mut chunks) {
+                    break;
+                }
+                continue;
+            }
+            let Some(frame) = first_frame(&self.buffer[consumed..]) else {
+                break;
+            };
             if self.host_reply_activity_at.is_some() {
                 if let Some(reply) = host_reply(frame) {
                     match reply {

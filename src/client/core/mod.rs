@@ -25,10 +25,10 @@ mod writer;
 use super::events::{CoreCommand, CoreEvent, LoopEvent};
 #[cfg(test)]
 pub(in crate::client) use endpoint::test_support;
-pub(super) use endpoint::EndpointHandle;
 #[cfg(test)]
 use endpoint::InputBatch;
 use endpoint::WorkerCommand;
+pub(super) use endpoint::{EndpointHandle, SendError};
 pub(super) use session::Session;
 use std::{
     io,

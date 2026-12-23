@@ -117,17 +117,30 @@ def main():
         UI.until(lambda: "KEY_PHASE_0_READY" in screen(current), "replacement client full Kitty stack replay")
         assert not pending_preferences.exists()
         assert json.loads(preferences.read_bytes())["active_workspace"] == "keyboard"
-        for phase in range(1, 4):
+        for phase in range(1, 5):
             pending = control.with_suffix(".pending")
             pending.write_text(json.dumps({"phase": phase}))
             pending.replace(control)
-            UI.until(lambda: f"KEY_PHASE_{phase}_READY" in screen(current), f"stack pop to phase {phase}")
-            evidence.append(probe(phase))
+            UI.until(lambda: f"KEY_PHASE_{phase}_READY" in screen(current), f"keyboard phase {phase}")
+            if phase < 4:
+                evidence.append(probe(phase))
+
+        # Reject 64 MiB + 1 without sending even the opening bracket. Then
+        # accept exactly 64 MiB, including UTF-8 split across DATA frames.
+        start, end = b"\x1b[200~", b"\x1b[201~"
+        for block, tail in [(b"z" * 65536, b"!" + end), ("界".encode() * 21845 + b"a", end + b"x")]:
+            current.send(start)
+            for _ in range(1024):
+                assert os.write(current.fd, block) == 65536
+            current.send(tail)
+            marker = "Paste rejected" if tail.startswith(b"!") else "PASTE_64_MIB_OK"
+            UI.until(lambda: marker in screen(current), marker)
         assert facts(env, address)["pid"] == pid
         current.detach()
         result = {"default_tui": True, "same_program_pid_after_client_replacement": True,
                   "kitty_press_repeat_release": True, "nested_stack_pops_after_replacement": True,
                   "legacy_fallback_after_final_pop": True, "phase_input_hex": evidence,
+                  "paste_64_mib_boundary": True,
                   "server_restart_handoff_tested": False, "full_migration_acceptance": False}
     except Exception:
         for viewer in viewers:

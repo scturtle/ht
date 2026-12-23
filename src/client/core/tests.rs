@@ -182,6 +182,29 @@ fn queued_input_memory_is_bounded() {
 }
 
 #[test]
+fn large_paste_slot_lasts_until_worker_finishes_or_discards_the_batch() {
+    let (mut endpoint, receiver) = endpoint();
+    let paste = || CoreCommand::PaneInput {
+        pane_id: "terminal".into(),
+        events: vec![crate::protocol::PaneInput::Paste("a".repeat(2 << 20))],
+    };
+    assert!(endpoint.send(paste()).unwrap());
+    let WorkerCommand::Input(batch) = receiver.try_recv().unwrap() else {
+        panic!("input")
+    };
+    let input = std::mem::take(&mut *batch.lock().unwrap());
+    endpoint.queued.fetch_sub(input.bytes, Ordering::AcqRel);
+    assert!(matches!(
+        endpoint.send(paste()),
+        Err(SendError::Rejected(_))
+    ));
+    drop(batch);
+    assert!(endpoint.send(paste()).unwrap());
+    assert_eq!(drain_input(&receiver, &endpoint.queued), 1);
+    assert!(endpoint.send(paste()).unwrap());
+}
+
+#[test]
 fn client_presentation_identity_is_scoped_and_cannot_escape_its_directory() {
     let a = presentation_identity(None, Some("/dev/pts/4".into()))
         .unwrap()

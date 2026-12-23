@@ -1049,6 +1049,37 @@ fn chunked_kitty_sequence_waits_for_completion() {
 }
 
 #[test]
+fn split_paste_checks_only_body_bytes_and_preserves_following_keys() {
+    for split in 0..BRACKETED_PASTE_END.len() {
+        let mut framer = RawInputByteFramer::default();
+        assert_eq!(framer.push(b"k\x1b[200~a\xe7"), vec![b"k".to_vec()]);
+        assert!(framer.push(b"\x95\x8c").is_empty());
+        assert!(framer.push(&BRACKETED_PASTE_END[..split]).is_empty());
+        let tail = [&BRACKETED_PASTE_END[split..], b"x"].concat();
+        assert_eq!(
+            framer.push(&tail),
+            vec!["\x1b[200~a界\x1b[201~".as_bytes(), b"x"]
+        );
+    }
+}
+
+#[test]
+fn oversized_paste_discards_all_input_through_a_split_end_marker() {
+    let mut framer = RawInputByteFramer::default();
+    assert!(framer.push(BRACKETED_PASTE_START).is_empty());
+    framer
+        .buffer
+        .resize(BRACKETED_PASTE_START.len() + MAX_PASTE_BYTES, b'x');
+    assert!(framer.push(b"EXCESS\r").is_empty());
+    assert!(framer.buffer.len() < BRACKETED_PASTE_START.len() + BRACKETED_PASTE_END.len());
+    assert!(framer.push(b"ignored\x1b[20").is_empty());
+    assert!(framer.flush_timeout().is_empty());
+    assert_eq!(framer.push(b"1~k"), vec![b"k".to_vec()]);
+    assert_eq!(framer.take_paste_error(), Some(PASTE_TOO_LARGE));
+    assert_eq!(framer.take_paste_error(), None);
+}
+
+#[test]
 fn chunked_bracketed_paste_waits_for_terminator() {
     let mut framer = RawInputFramer::default();
 

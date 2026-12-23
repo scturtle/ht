@@ -1,15 +1,37 @@
 //! Typed, bounded input queue between the UI and the Core adapter worker.
-use super::wake;
-use super::CoreCommand;
+use super::{input, wake, CoreCommand, CoreEvent};
 use crate::client::events::LoopEvent;
+use crate::protocol::PaneInput;
 use std::{
     io,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        mpsc, Arc, Mutex,
+        mpsc, Arc, Mutex, Weak,
     },
     time::Instant,
 };
+
+const MAX_COMMAND_BYTES: usize = 1024 * 1024;
+const MAX_QUEUE_BYTES: usize = 4 * 1024 * 1024;
+const QUEUE_FULL: &str = "Core input queue full; try again";
+
+#[derive(Debug)]
+pub(in crate::client) enum SendError {
+    Rejected(Box<CoreEvent>),
+    Failed(io::Error),
+}
+
+impl SendError {
+    fn limit(message: &CoreCommand, reason: &'static str) -> Self {
+        match message {
+            CoreCommand::PaneInput { events, .. } => {
+                Self::Rejected(Box::new(input::rejection(events, reason)))
+            }
+            // Losing a resize, focus change or action would desynchronize the UI.
+            _ => Self::Failed(io::Error::other(reason)),
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct InputBatch {
@@ -25,6 +47,9 @@ pub(in crate::client) struct EndpointHandle {
     sender: mpsc::SyncSender<WorkerCommand>,
     pub(super) wake: Arc<wake::Wake>,
     pending: Option<Arc<Mutex<InputBatch>>>,
+    // The worker owns the only strong reference until this batch finishes
+    // or is discarded on reconnect. No separate queue or release protocol.
+    large_paste: Weak<Mutex<InputBatch>>,
     pub(super) queued: Arc<AtomicUsize>,
     pub(super) stopped: Arc<AtomicBool>,
 }
@@ -36,6 +61,7 @@ impl EndpointHandle {
                 sender,
                 wake,
                 pending: None,
+                large_paste: Weak::new(),
                 queued: Arc::new(AtomicUsize::new(0)),
                 stopped: Arc::new(AtomicBool::new(false)),
             },
@@ -45,37 +71,52 @@ impl EndpointHandle {
 
     /// Once the worker stops, its exit event carries the outcome. Late input
     /// is ignored, even if it raced with the worker closing the input queue.
-    pub(in crate::client) fn send(&mut self, message: CoreCommand) -> io::Result<bool> {
+    pub(in crate::client) fn send(&mut self, message: CoreCommand) -> Result<bool, SendError> {
         if self.stopped.load(Ordering::Acquire) {
             return Ok(false);
         }
         match self.enqueue(message) {
             Ok(()) => Ok(true),
-            Err(error) => {
-                if self.stop() {
-                    Err(error)
-                } else {
-                    Ok(false)
-                }
-            }
+            Err(SendError::Failed(_)) if !self.stop() => Ok(false),
+            Err(error) => Err(error),
         }
     }
 
-    fn enqueue(&mut self, message: CoreCommand) -> io::Result<()> {
-        let bytes = message.queue_cost();
-        if bytes > 1024 * 1024 {
-            return Err(io::Error::other("Core input exceeds 1 MiB"));
+    fn enqueue(&mut self, message: CoreCommand) -> Result<(), SendError> {
+        let mut bytes = message.queue_cost();
+        let large = bytes > MAX_COMMAND_BYTES;
+        if large {
+            let paste = match &message {
+                CoreCommand::PaneInput { events, .. } => events.as_slice(),
+                _ => &[],
+            };
+            let [PaneInput::Paste(text)] = paste else {
+                return Err(SendError::limit(&message, "Core input exceeds 1 MiB"));
+            };
+            if text.len() > crate::raw_input::MAX_PASTE_BYTES {
+                return Err(SendError::limit(
+                    &message,
+                    crate::raw_input::PASTE_TOO_LARGE,
+                ));
+            }
+            if self.large_paste.strong_count() != 0 {
+                return Err(SendError::limit(&message, "another large paste is pending"));
+            }
+            // Only the text has its own budget. Charge command metadata as usual.
+            bytes -= text.capacity();
         }
         self.queued
             .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                n.checked_add(bytes).filter(|n| *n <= 4 * 1024 * 1024)
+                n.checked_add(bytes).filter(|n| *n <= MAX_QUEUE_BYTES)
             })
-            .map_err(|_| io::Error::other("Core input queue exceeds 4 MiB"))?;
+            .map_err(|_| SendError::limit(&message, QUEUE_FULL))?;
+        let poisoned = |_| SendError::Failed(io::Error::other("Core input batch poisoned"));
         if let Some(pending) = &self.pending {
-            let mut batch = pending
-                .lock()
-                .map_err(|_| io::Error::other("Core input batch poisoned"))?;
-            if !batch.messages.is_empty() && batch.bytes.saturating_add(bytes) <= 64 * 1024 {
+            let mut batch = pending.lock().map_err(poisoned)?;
+            if !large
+                && !batch.messages.is_empty()
+                && batch.bytes.saturating_add(bytes) <= 64 * 1024
+            {
                 batch.messages.push(message);
                 batch.bytes += bytes;
                 drop(batch);
@@ -87,18 +128,24 @@ impl EndpointHandle {
             messages: vec![message],
             bytes,
         }));
-        if self
-            .sender
-            .try_send(WorkerCommand::Input(batch.clone()))
-            .is_err()
-        {
+        if let Err(error) = self.sender.try_send(WorkerCommand::Input(batch.clone())) {
             self.queued.fetch_sub(bytes, Ordering::AcqRel);
-            return Err(io::Error::new(
+            if matches!(error, mpsc::TrySendError::Full(_)) {
+                // The unpublished batch contains exactly the command above.
+                let batch = batch.lock().map_err(poisoned)?;
+                return Err(SendError::limit(&batch.messages[0], QUEUE_FULL));
+            }
+            return Err(SendError::Failed(io::Error::new(
                 io::ErrorKind::ConnectionAborted,
-                "Core endpoint input queue full or closed",
-            ));
+                "Core endpoint input queue closed",
+            )));
         }
-        self.pending = Some(batch);
+        if large {
+            self.pending = None;
+            self.large_paste = Arc::downgrade(&batch);
+        } else {
+            self.pending = Some(batch);
+        }
         self.wake.notify();
         Ok(())
     }

@@ -1,17 +1,14 @@
 //! The UI's endpoint lifecycle. Core relay I/O and recovery live in `client::core`.
 use super::{
-    core::EndpointHandle,
+    core::{EndpointHandle, SendError},
     events::{CoreCommand, LoopEvent},
 };
-use std::{
-    io,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
-/// Owns the UI endpoint and revokes it on a send failure.
+/// Owns the UI endpoint. Only fatal send failures revoke it.
 pub(crate) struct EndpointConnection {
     endpoint: Option<EndpointHandle>,
-    send_failure: Option<io::Error>,
+    send_failure: Option<LoopEvent>,
 }
 impl EndpointConnection {
     pub(super) fn new(endpoint: EndpointHandle) -> Self {
@@ -29,9 +26,13 @@ impl EndpointConnection {
         };
         match endpoint.send(command) {
             Ok(sent) => sent,
-            Err(error) => {
+            Err(SendError::Rejected(notice)) => {
+                self.send_failure = Some(LoopEvent::Core(notice));
+                false
+            }
+            Err(SendError::Failed(error)) => {
                 self.endpoint = None;
-                self.send_failure = Some(error);
+                self.send_failure = Some(LoopEvent::CoreStopped(Err(error)));
                 false
             }
         }
@@ -39,9 +40,7 @@ impl EndpointConnection {
     /// Handle a synchronous failure before waiting for more events. The UI
     /// cannot send into its own bounded event queue without risking deadlock.
     pub(super) fn take_send_failure(&mut self) -> Option<LoopEvent> {
-        self.send_failure
-            .take()
-            .map(|error| LoopEvent::CoreStopped(Err(error)))
+        self.send_failure.take()
     }
 }
 impl Drop for EndpointConnection {
@@ -56,6 +55,7 @@ impl Drop for EndpointConnection {
 mod tests {
     use super::*;
     use crate::client::{core::test_support::endpoint, events::CoreEvent};
+    use std::io;
 
     #[test]
     fn clean_worker_stop_does_not_turn_late_input_into_failure() {
@@ -100,13 +100,66 @@ mod tests {
         assert!(probe.drain().is_empty());
     }
 
+    fn paste(bytes: usize) -> CoreCommand {
+        CoreCommand::PaneInput {
+            pane_id: "terminal".into(),
+            events: vec![crate::protocol::PaneInput::Paste("a".repeat(bytes))],
+        }
+    }
+
+    #[test]
+    fn paste_limits_reject_whole_commands_without_stopping_the_worker() {
+        let (endpoint, probe) = endpoint();
+        let mut connection = EndpointConnection::new(endpoint);
+        let mib = 1024 * 1024;
+        assert!(connection.send(paste(1)));
+        assert!(connection.send(paste(5 * mib)));
+        for (bytes, reason) in [(2 * mib, "pending"), (64 * mib + 1, "64 MiB")] {
+            assert!(!connection.send(paste(bytes)));
+            let Some(LoopEvent::Core(event)) = connection.take_send_failure() else {
+                panic!("expected a nonfatal rejection");
+            };
+            assert!(
+                matches!(*event, CoreEvent::Error { message } if message.starts_with("Paste rejected:") && message.contains(reason))
+            );
+            assert!(connection.is_connected());
+            assert!(!probe.is_stopped());
+        }
+        assert!(connection.send(paste(2)));
+        assert_eq!(probe.drain(), vec![paste(1), paste(5 * mib), paste(2)]);
+        assert!(connection.send(paste(64 * mib)));
+        assert_eq!(probe.drain().len(), 1);
+        drop(probe);
+    }
+
+    #[test]
+    fn full_batch_channel_rejects_paste_and_releases_its_byte_reservation() {
+        let (endpoint, probe) = endpoint();
+        let mut connection = EndpointConnection::new(endpoint);
+        // Two of these won't coalesce, but 64 fit within the byte budget.
+        for _ in 0..64 {
+            assert!(connection.send(paste(40 * 1024)));
+        }
+        assert!(!connection.send(paste(40 * 1024)));
+        assert!(matches!(
+            connection.take_send_failure(),
+            Some(LoopEvent::Core(_))
+        ));
+        assert_eq!(probe.drain().len(), 64);
+        assert!(connection.send(paste(40 * 1024)));
+        drop(probe);
+    }
+
     #[test]
     fn send_failure_revokes_input_and_cannot_be_replaced_by_a_clean_worker_exit() {
         let (endpoint, probe) = endpoint();
         let mut connection = EndpointConnection::new(endpoint);
-        assert!(!connection.send(CoreCommand::PaneInput {
-            pane_id: "terminal".into(),
-            events: vec![crate::protocol::PaneInput::Paste("a".repeat(1024 * 1024))],
+        assert!(!connection.send(CoreCommand::Action {
+            boot_id: "a".repeat(1024 * 1024),
+            request: Box::new(crate::actions::ActionRequest {
+                id: "test".into(),
+                action: crate::actions::Action::PaneFocusPrevious(()),
+            }),
         }));
         assert!(!connection.is_connected());
         assert!(!connection.send(CoreCommand::Focus { focused: false }));

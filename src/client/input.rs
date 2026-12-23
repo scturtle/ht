@@ -112,8 +112,20 @@ pub fn stdin_reader_loop(
                 crate::client::host_terminal::HostGeometry::current(),
             );
         }
+        let chunks = framer.push(data);
+        if let Some(reason) = framer.take_paste_error() {
+            let notice = super::CoreEvent::Error {
+                message: format!("Paste rejected: {reason}"),
+            };
+            if event_tx
+                .blocking_send(LoopEvent::Core(Box::new(notice)))
+                .is_err()
+            {
+                break;
+            }
+        }
         if !send_unix_input_chunks(
-            framer.push(data),
+            chunks,
             &event_tx,
             &mut pending_palette,
             sgr_pixels,

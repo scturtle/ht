@@ -174,7 +174,12 @@ impl Session {
                     if let Some((channel, data)) =
                         input::for_target(&self.model, &self.views, &pane_id, &events)?
                     {
-                        self.core.send(channel, DATA, &data)?;
+                        // Encode once so even a multi-frame paste has just one
+                        // bracket pair. Each synchronous write bounds in-flight
+                        // bytes and finishes before any later command can run.
+                        for chunk in data.chunks(64 * 1024) {
+                            self.core.send(channel, DATA, chunk)?;
+                        }
                     }
                     Ok(())
                 })();

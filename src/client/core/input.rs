@@ -138,6 +138,7 @@ pub(in crate::client) fn encode(view: &View, events: &[PaneInput]) -> Vec<u8> {
                 terminal.scroll_reset();
                 let bracketed = terminal.bracketed_paste_enabled();
                 if bracketed {
+                    output.reserve(text.len() + 12);
                     output.extend_from_slice(b"\x1b[200~");
                 }
                 output.extend_from_slice(text.as_bytes());
