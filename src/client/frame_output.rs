@@ -2,6 +2,9 @@ use std::collections::HashSet;
 use std::io::{self, Write as _};
 use std::sync::{Mutex, OnceLock};
 
+use crossterm::cursor::{RestorePosition, SavePosition};
+use crossterm::queue;
+
 use crate::kitty_graphics::{GraphicsOperation, GraphicsOutput};
 use crate::protocol::{render_ansi, FrameData};
 
@@ -40,7 +43,7 @@ pub(super) fn write_composed_frame(
     let mut writer = io::BufWriter::with_capacity(64 * 1024, writer);
     let insertion = render_ansi::final_sync_output_end(encoded).unwrap_or(encoded.len());
     writer.write_all(&encoded[..insertion])?;
-    writer.write_all(b"\x1b7")?;
+    queue!(writer, SavePosition)?;
     for operation in &graphics.operations {
         match operation {
             GraphicsOperation::Bytes(bytes) => {
@@ -54,7 +57,7 @@ pub(super) fn write_composed_frame(
             }
         }
     }
-    writer.write_all(b"\x1b8")?;
+    queue!(writer, RestorePosition)?;
     writer.write_all(&encoded[insertion..])?;
     io::Write::flush(&mut writer)
 }
@@ -72,9 +75,9 @@ pub(super) fn write_encoded_frame_with_graphics(
 
     writer.write_all(&encoded[..insertion])?;
     record_received_kitty_graphics(graphics);
-    writer.write_all(b"\x1b7")?;
+    queue!(writer, SavePosition)?;
     writer.write_all(graphics)?;
-    writer.write_all(b"\x1b8")?;
+    queue!(writer, RestorePosition)?;
     writer.write_all(&encoded[insertion..])
 }
 

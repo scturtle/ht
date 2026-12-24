@@ -334,47 +334,36 @@ fn blit_frame_repeats_final_cursor_state_after_synchronized_output() {
 
 #[test]
 fn blit_frame_emits_cursor_shape_before_visibility_without_touching_ime_anchor() {
-    let frame = FrameData {
-        cells: vec![make_cell("A", 0, 0, 0)],
-        width: 1,
-        height: 1,
-        cursor: Some(CursorState {
+    let mut frame = make_frame(1, 1, vec![make_cell("A", 0, 0, 0)]);
+    let mut last_visible_cursor = None;
+    let mut last_cursor_shape = 0;
+    for shape in [1, 2, 3, 4, 5, 6, 0, 7] {
+        frame.cursor = Some(CursorState {
             x: 0,
             y: 0,
             visible: true,
-            shape: 6,
-        }),
-        hyperlinks: Vec::new(),
-        graphics: Vec::new(),
-    };
+            shape,
+        });
+        let mut output = Vec::new();
+        blit_frame_to_with_cursor_memory(
+            &mut output,
+            &frame,
+            None,
+            &mut last_visible_cursor,
+            &mut last_cursor_shape,
+        );
 
-    let mut last_visible_cursor = None;
-    let mut last_cursor_shape = 0;
-    let mut output = Vec::new();
-    blit_frame_to_with_cursor_memory(
-        &mut output,
-        &frame,
-        None,
-        &mut last_visible_cursor,
-        &mut last_cursor_shape,
-    );
-
-    let output_str = String::from_utf8(output).unwrap();
-    let final_cursor = output_str
-        .find("\x1b[1;1H\x1b[6 q\x1b[?25h")
-        .expect("should set cursor shape before showing cursor");
-    let sync_end = output_str
-        .find("\x1b[?2026l")
-        .expect("should end synchronized output");
-    assert!(
-        final_cursor < sync_end,
-        "shape should be part of the synchronized final cursor state"
-    );
-    let trailing_cursor = &output_str[sync_end + "\x1b[?2026l".len()..];
-    assert_eq!(
-        trailing_cursor, "\x1b[1;1H\x1b[?25h",
-        "IME anchor update should preserve the existing position/visibility-only contract"
-    );
+        let sync_end = final_sync_output_end(&output).expect("graphics insertion point");
+        let (paint, anchor) = output.split_at(sync_end);
+        if shape <= 6 {
+            let expected = format!("\x1b[1;1H\x1b[{shape} q\x1b[?25h");
+            assert!(paint.ends_with(expected.as_bytes()), "shape {shape}");
+        } else {
+            // Unsupported shapes normalize to the already active default.
+            assert!(paint.ends_with(b"\x1b[1;1H\x1b[?25h"));
+        }
+        assert_eq!(anchor, b"\x1b[?2026l\x1b[1;1H\x1b[?25h");
+    }
 }
 
 #[test]

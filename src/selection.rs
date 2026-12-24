@@ -12,8 +12,10 @@
 //! Rows are stored in screen-buffer coordinates instead of viewport-relative
 //! coordinates. That keeps selection stable while the pane scrolls.
 
+use std::io::{self, Write};
+
+use crossterm::{clipboard::CopyToClipboard, execute};
 use ratatui::layout::Rect;
-use std::io::Write;
 
 use crate::{layout::PaneId, pane::ScrollMetrics};
 
@@ -299,25 +301,16 @@ fn clamp_to_pane(screen_col: u16, screen_row: u16, pane_inner: Rect) -> (u16, u1
     (clamped_row - pane_inner.y, clamped_col - pane_inner.x)
 }
 
-fn osc52_sequence(bytes: &[u8]) -> String {
-    use base64::Engine;
-    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
-    format!("\x1b]52;c;{encoded}\x07")
+fn write_osc52(writer: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
+    execute!(writer, CopyToClipboard::to_clipboard_from(bytes))
 }
 
 /// Write clipboard bytes to the host terminal via OSC 52.
 ///
-/// OSC 52 format: `ESC ] 52 ; c ; <base64> BEL`
-///
-/// Some terminals still only honor BEL-terminated OSC 52 writes, so herdr
-/// emits BEL here even though ST works in newer emulators.
-///
 /// Returns true when the sequence was written and flushed, not confirmation
 /// that the host terminal accepted the clipboard update.
 pub fn write_osc52_bytes(bytes: &[u8]) -> bool {
-    let sequence = osc52_sequence(bytes);
-    let mut stdout = std::io::stdout();
-    stdout.write_all(sequence.as_bytes()).is_ok() && stdout.flush().is_ok()
+    write_osc52(&mut io::stdout().lock(), bytes).is_ok()
 }
 
 #[cfg(test)]
@@ -366,8 +359,10 @@ mod tests {
     }
 
     #[test]
-    fn osc52_sequence_uses_bel_terminator() {
-        assert_eq!(osc52_sequence(b"hello"), "\x1b]52;c;aGVsbG8=\x07");
+    fn osc52_writes_binary_clipboard_data_with_st_terminator() {
+        let mut output = Vec::new();
+        write_osc52(&mut output, b"\x00\xff\x1b").unwrap();
+        assert_eq!(output, b"\x1b]52;c;AP8b\x1b\\");
     }
 
     #[test]

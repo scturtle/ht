@@ -3,10 +3,10 @@
 use std::io::{self, Write};
 
 use crossterm::event::{
-    DisableMouseCapture, EnableMouseCapture, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
-    PushKeyboardEnhancementFlags,
+    DisableMouseCapture, EnableBracketedPaste, EnableFocusChange, EnableMouseCapture,
+    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
-use crossterm::execute;
+use crossterm::{execute, queue};
 
 fn host_keyboard_enhancement_flags() -> KeyboardEnhancementFlags {
     KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
@@ -81,14 +81,14 @@ pub(super) fn write_host_keyboard_protocol_refresh(
     focus_reporting: bool,
 ) -> io::Result<()> {
     // Replace Herdr's stack entry. Repeated refreshes must not grow the stack.
-    execute!(
+    queue!(
         writer,
         PopKeyboardEnhancementFlags,
-        PushKeyboardEnhancementFlags(host_keyboard_enhancement_flags())
+        PushKeyboardEnhancementFlags(host_keyboard_enhancement_flags()),
+        EnableBracketedPaste
     )?;
-    writer.write_all(b"\x1b[?2004h")?;
     if focus_reporting {
-        writer.write_all(b"\x1b[?1004h")?;
+        queue!(writer, EnableFocusChange)?;
     }
     writer.flush()
 }

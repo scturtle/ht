@@ -18,7 +18,7 @@
 //! - `CSI m` (SGR) — set graphic rendition (colors, bold, etc.)
 //! - `CSI ? 2026 h/l` — begin/end synchronized output
 //! - `CSI Ps SP q` — DECSCUSR cursor shape
-//! - `ESC ] 52 ; c ; <base64> BEL` — OSC 52 clipboard write
+//! - `OSC 8` — hyperlinks
 //!
 //! The goal is minimal output: skip unchanged cells, batch adjacent changes,
 //! and minimize cursor movement.
@@ -26,6 +26,9 @@
 use std::cmp;
 use std::io::Write;
 
+use crossterm::cursor::{Hide, MoveTo, SetCursorStyle, Show};
+use crossterm::queue;
+use crossterm::terminal::{BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate};
 use unicode_width::UnicodeWidthStr;
 
 use crate::protocol::{underline_style_from_modifier, CellData, FrameData};
@@ -251,11 +254,11 @@ fn write_frame(
     // Ask terminals that support synchronized output to apply the whole frame
     // atomically. This keeps IMEs and cursor trackers from observing the
     // intermediate CUP positions used while painting changed cells.
-    let _ = writer.write_all(b"\x1b[?2026h");
+    let _ = queue!(writer, BeginSynchronizedUpdate);
 
     // Hide cursor before any cell writes to avoid stray cursor artifacts
     // on terminals that render the hardware cursor at intermediate CUP positions.
-    let _ = writer.write_all(b"\x1b[?25l");
+    let _ = queue!(writer, Hide);
 
     // Start each frame from a known OSC 8 state. If a previous write was
     // interrupted or the outer terminal had an active hyperlink, unlinked cells
@@ -266,7 +269,7 @@ fn write_frame(
         write_changed_cells(&mut writer, frame, prev);
     } else {
         if clear_before_full_redraw {
-            let _ = writer.write_all(b"\x1b[2J");
+            let _ = queue!(writer, Clear(ClearType::All));
         }
         write_all_cells(&mut writer, frame);
     }
@@ -278,15 +281,17 @@ fn write_frame(
     // hides its cursor, still park the host cursor intentionally so IMEs do not
     // anchor to whichever cell happened to be painted last.
     let host_cursor = resolve_host_cursor_state(frame, last_visible_cursor);
-    write_host_cursor_state(&mut writer, host_cursor, last_cursor_shape);
+    let shape_changed = host_cursor.shape != *last_cursor_shape;
+    write_host_cursor_state(&mut writer, host_cursor, shape_changed);
+    *last_cursor_shape = host_cursor.shape;
 
     // End the synchronized output block immediately after the final cursor
     // state is emitted so supporting terminals can present the frame atomically.
-    let _ = writer.write_all(b"\x1b[?2026l");
+    let _ = queue!(writer, EndSynchronizedUpdate);
 
     // IMEs may miss cursor moves inside synchronized output. Repeat only
     // the final anchor, not the cursor shape or intermediate paint positions.
-    write_ime_anchor_cursor_state(&mut writer, host_cursor);
+    write_host_cursor_state(&mut writer, host_cursor, false);
     let _ = writer.flush();
 }
 
@@ -376,26 +381,25 @@ fn write_cursor_position(writer: &mut impl Write, (x, y): (u16, u16)) {
     let _ = write!(writer, "\x1b[{};{}H", y + 1, x + 1);
 }
 
-fn write_host_cursor_state(writer: &mut impl Write, cursor: HostCursorState, last_shape: &mut u8) {
-    write_cursor_position(writer, cursor.position);
-    if cursor.shape != *last_shape {
-        let _ = write!(writer, "\x1b[{} q", cursor.shape);
-        *last_shape = cursor.shape;
+fn write_host_cursor_state(writer: &mut impl Write, cursor: HostCursorState, set_shape: bool) {
+    let (x, y) = cursor.position;
+    let _ = queue!(writer, MoveTo(x, y));
+    if set_shape {
+        let style = match cursor.shape {
+            1 => SetCursorStyle::BlinkingBlock,
+            2 => SetCursorStyle::SteadyBlock,
+            3 => SetCursorStyle::BlinkingUnderScore,
+            4 => SetCursorStyle::SteadyUnderScore,
+            5 => SetCursorStyle::BlinkingBar,
+            6 => SetCursorStyle::SteadyBar,
+            _ => SetCursorStyle::DefaultUserShape,
+        };
+        let _ = queue!(writer, style);
     }
     if cursor.visible {
-        // Show cursor only after it is already at the final position.
-        let _ = writer.write_all(b"\x1b[?25h");
+        let _ = queue!(writer, Show);
     } else {
-        let _ = writer.write_all(b"\x1b[?25l");
-    }
-}
-
-fn write_ime_anchor_cursor_state(writer: &mut impl Write, cursor: HostCursorState) {
-    write_cursor_position(writer, cursor.position);
-    if cursor.visible {
-        let _ = writer.write_all(b"\x1b[?25h");
-    } else {
-        let _ = writer.write_all(b"\x1b[?25l");
+        let _ = queue!(writer, Hide);
     }
 }
 

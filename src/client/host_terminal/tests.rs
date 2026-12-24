@@ -863,14 +863,19 @@ mod restore {
     fn early_cleanup_failures_do_not_skip_raw_restore_or_postlude() {
         let mut complete = FaultWriter::default();
         restore_terminal_state_with(&mut complete, true, |_| Ok(()), || Ok(())).unwrap();
-        // The last write is the cursor postlude, whose error is propagated.
-        for failed_write in 1..complete.attempts.len() {
+        // The postlude starts with Show; failures from either cursor command propagate.
+        let cleanup_writes = complete
+            .attempts
+            .iter()
+            .position(|bytes| bytes == b"\x1b[?25h")
+            .unwrap();
+        for failed_write in 1..=complete.attempts.len() {
             let mut writer = FaultWriter {
                 fail_write_call: Some(failed_write),
                 ..FaultWriter::default()
             };
             let raw_calls = Cell::new(0);
-            restore_terminal_state_with(
+            let result = restore_terminal_state_with(
                 &mut writer,
                 true,
                 |_| Err(io::Error::other("injected graphics cleanup failure")),
@@ -878,9 +883,13 @@ mod restore {
                     raw_calls.set(raw_calls.get() + 1);
                     Ok(())
                 },
-            )
-            .unwrap();
+            );
             assert_eq!(raw_calls.get(), 1);
+            if failed_write > cleanup_writes {
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+                continue;
+            }
+            result.unwrap();
             assert!(
                 writer.bytes.ends_with(POSTLUDE),
                 "failed write {failed_write}"
@@ -922,7 +931,7 @@ mod restore {
                     result.unwrap();
                 }
                 if writer_fails {
-                    assert_eq!(writer.attempts.last().unwrap(), b"\x1b[?25h\x1b[0 q");
+                    assert_eq!(writer.attempts.last().unwrap(), b"\x1b[?25h");
                 } else {
                     assert!(writer.bytes.ends_with(POSTLUDE));
                 }

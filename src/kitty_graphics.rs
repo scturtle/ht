@@ -5,6 +5,7 @@ use std::hash::{Hash, Hasher};
 use std::io::Write;
 
 use base64::Engine;
+use crossterm::{cursor, queue};
 use ratatui::layout::Rect;
 
 use crate::ghostty::{KittyImageDescriptor, KittyImageFormat, KittyImagePlacement};
@@ -365,10 +366,10 @@ fn host_placement_id(source_key: &HostSourceKey, placement: &KittyImagePlacement
 #[cfg(test)]
 fn encode_kitty_regular_file(out: &mut Vec<u8>, leading: &[u8], control: &str, path: &str) {
     let payload = base64::engine::general_purpose::STANDARD.encode(path.as_bytes());
-    out.extend_from_slice(b"\x1b7");
+    let _ = queue!(out, cursor::SavePosition);
     out.extend_from_slice(leading);
     let _ = write!(out, "\x1b_G{control},t=f;{payload}\x1b\\");
-    out.extend_from_slice(b"\x1b8");
+    let _ = queue!(out, cursor::RestorePosition);
 }
 
 pub(crate) fn encode_delete_image(out: &mut Vec<u8>, id: u32) {
@@ -396,7 +397,7 @@ fn encode_display_placement(
     host_placement_id: u32,
     z: i32,
 ) {
-    let _ = write!(out, "\x1b[{};{}H", clipped.y + 1, clipped.x + 1);
+    let _ = queue!(out, cursor::MoveTo(clipped.x, clipped.y));
     let mut control = format!(
         "a=p,i={host_id},p={host_placement_id},c={},r={},z={z},C=1,q=2",
         clipped.cols, clipped.rows,
