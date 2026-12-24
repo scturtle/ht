@@ -40,6 +40,9 @@ def main():
         )
         (home / "config.toml").write_text('''[keys]
 detach = "f10"
+
+[advanced]
+scrollback_limit_lines = 1000
 ''')
         UI.configure_bash_prompt(home, core, "copy$ ")
         if not ORACLE.is_file():
@@ -168,7 +171,7 @@ detach = "f10"
             for step in range(1, 6):
                 viewer.send(b"j")
                 UI.until(lambda: first_stream_row() == top + step, f"j advances one row: {step}")
-            # This row would be long gone under the normal 1000-row limit.
+            # This row would be long gone under the configured 1000-row limit.
             viewer.send(b"HVy")
             expected = f"stream_{top + 5:04d}".encode()
             UI.until(lambda: any(expected in data for data in copied()), "copy before pruning")
