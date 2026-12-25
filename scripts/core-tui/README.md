@@ -12,13 +12,14 @@ App 与 `ht` 使用同一个 Linux 用户和 Core endpoint（通常是
 空布局可直接用 `prefix+c` 创建第一个 Tab。
 
 - `HERDR_CORE_BIN` 指定 Core 可执行文件，默认从 `PATH` 查找 `herdr-core`。
-- `HC_SOCKET=/path/to/core.sock` 只连接该处**已运行**的 Core，不自动启动。
+- `HC_SOCKET=/path/to/core.sock` 指定 Core 的 socket，未运行时也会尝试启动。
 - `--core-session <name>` 选择私有会话，不可与 `HC_SOCKET` 同用；
   `--core-home <dir>` 指定客户端状态目录，单独使用不会隔离 Core。
 
-建议使用 `just build-core` 构建仓库固定的 Core。`ht` 要求 `terminal.attach_ordered`、
-`keyboard_stacks_v1` 等能力，不会降级到旧 attach。构建新二进制不会替换、重启或迁移
-正在运行的 Core；遇到能力不匹配，可先用下文的隔离启动器验证。
+建议使用 `just build-core` 构建仓库固定的 Core。`ht` 在 `terminal.attach` 中请求
+`resize_notifications: true`，并检查响应是否确认尺寸通知和自动输入。
+构建新二进制不会替换、重启或迁移正在运行的 Core；遇到能力不匹配，
+可先用下文的隔离启动器验证。
 
 ## 隔离试用
 
@@ -47,7 +48,7 @@ CORE_UI_CONFIG="$PWD/scripts/core-tui/try-config.toml" bash scripts/core-tui/run
 ```
 
 试用配置用 **Ctrl+b** 或 **F12** 作前缀，以 `prefix+q` 或 **F10** detach。
-普通 detach 只退出客户端，程序继续运行。要停止试用 Core **及其中的程序**，才运行：
+普通 detach 只退出客户端，程序继续运行。要停止试用 Core **及其中的程序**，请先退出所有连接该会话的 `ht`，再运行：
 
 ```sh
 bash scripts/core-tui/run.sh --stop
@@ -105,8 +106,8 @@ UI 默认使用宿主终端的默认色和 ANSI 色，`[theme.custom]` 只覆盖
 - Core 持有 PTY、程序和共享布局；客户端各自保留焦点、滚动和选择。布局修改使用
   `herdr-app` 文档的局部 CAS 更新，不覆盖无关字段。App 的插件项保留在文档中，
   但不显示在 TUI。
-- 每个客户端使用一条 `hc connect` relay。断线时用 `hc connect --existing` 恢复，
-  不启动或复活已停止的 Core，也不重放投递结果不明的输入。换客户端不需要重启 Core。
+- 首次连接和断线重连都使用 `hc connect`，必要时自动启动 Core。执行 `hc server stop`
+  前请先退出连接该 Core 的所有 `ht`，以免被重新拉起。重连不会重放投递结果不明的输入。
 - PTY 大小按 `latest` 仲裁：最后操作该 Pane 的客户端决定网格，其他客户端跟随；
   后台 Pane 不抢尺寸。Ordered attach 在每次首帧和替换重绘前发送权威尺寸。
 - 默认按 TTY 派生客户端身份，焦点偏好保存在 `clients/<identity>/app-preferences.json`。

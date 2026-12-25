@@ -76,7 +76,7 @@ pub fn command(binary: &Path, home: &Path, socket: Option<&Path>, isolate: bool)
     cmd
 }
 
-fn negotiate(input: &mut impl Write, output: &mut impl Read, existing: bool) -> io::Result<Value> {
+fn negotiate(input: &mut impl Write, output: &mut impl Read) -> io::Result<Value> {
     writeln!(
         input,
         "{}",
@@ -112,19 +112,10 @@ fn negotiate(input: &mut impl Write, output: &mut impl Read, existing: bool) -> 
         "status",
         "resize_notifications",
         "automatic_input",
-        "ordered_attach",
-        "keyboard_stacks_v1",
     ] {
         if !features.iter().any(|v| v == feature) {
             return Err(io::Error::other(format!("Core lacks {feature}; build the pinned runtime with just build-core and set HERDR_CORE_BIN to its binary. Running servers are never replaced automatically; use a separate --core-home with --core-session, or plan an explicit upgrade")));
         }
-    }
-    if existing && !features.iter().any(|v| v == "existing_connect") {
-        // A probe without this capability could auto-start a stopped runtime.
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "Core lacks existing_connect; refusing a recovery probe that might start a stopped runtime",
-        ));
     }
 
     let methods = result["methods"]
@@ -133,7 +124,7 @@ fn negotiate(input: &mut impl Write, output: &mut impl Read, existing: bool) -> 
     for method in [
         "events.subscribe",
         "terminal.run",
-        "terminal.attach_ordered",
+        "terminal.attach",
         "terminal.kill",
         "terminal.get",
         "terminal.read",
@@ -152,62 +143,18 @@ fn negotiate(input: &mut impl Write, output: &mut impl Read, existing: bool) -> 
 }
 
 impl CoreRelay {
-    /// Explicit launch: may start a Core that is not running yet.
     pub fn connect(
         binary: &Path,
         home: &Path,
         socket: Option<&Path>,
         isolate: bool,
     ) -> io::Result<Self> {
-        Self::open(
-            binary,
-            home,
-            socket,
-            isolate,
-            false,
-            Duration::from_secs(20),
-            Stdio::inherit(),
-        )
-    }
-
-    /// Recovery probe: reaches only a running Core. A probe must never undo an
-    /// explicit `server stop` by auto-starting a replacement runtime.
-    pub fn connect_existing(
-        binary: &Path,
-        home: &Path,
-        socket: Option<&Path>,
-        isolate: bool,
-    ) -> io::Result<Self> {
-        Self::open(
-            binary,
-            home,
-            socket,
-            isolate,
-            true,
-            Duration::from_secs(20),
-            Stdio::inherit(),
-        )
-    }
-
-    fn open(
-        binary: &Path,
-        home: &Path,
-        socket: Option<&Path>,
-        isolate: bool,
-        existing: bool,
-        handshake_timeout: Duration,
-        stderr: Stdio,
-    ) -> io::Result<Self> {
         std::fs::create_dir_all(home.join("run"))?;
-        let mut command = command(binary, home, socket, isolate);
-        command.arg("connect");
-        if existing {
-            command.arg("--existing");
-        }
-        let mut child = command
+        let mut child = command(binary, home, socket, isolate)
+            .arg("connect")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(stderr)
+            .stderr(Stdio::inherit())
             .spawn()?;
         let handshake = (|| -> io::Result<_> {
             let mut input = child
@@ -222,12 +169,12 @@ impl CoreRelay {
             std::thread::Builder::new()
                 .name("core-handshake".into())
                 .spawn(move || {
-                    let reply = negotiate(&mut input, &mut output, existing)
-                        .map(|hello| (input, output, hello));
+                    let reply =
+                        negotiate(&mut input, &mut output).map(|hello| (input, output, hello));
                     let _ = handshake_tx.send(reply);
                 })?;
             handshake_rx
-                .recv_timeout(handshake_timeout)
+                .recv_timeout(Duration::from_secs(20))
                 .map_err(|error| io::Error::other(format!("Core handshake failed: {error}")))?
         })();
         let (input, mut output, hello) = match handshake {
@@ -239,18 +186,13 @@ impl CoreRelay {
                     err.kind(),
                     io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe
                 ) {
-                    let hint = if existing {
-                        "check that HC_SOCKET points to a running Core; connect --existing does not start it"
-                    } else {
-                        "check the Core socket and the relay's stderr"
-                    };
                     let target = socket.map_or_else(
                         || "the default Core endpoint".into(),
                         |path| path.display().to_string(),
                     );
                     return Err(io::Error::new(
                         io::ErrorKind::UnexpectedEof,
-                        format!("Core relay closed before the handshake on {target}: {hint}"),
+                        format!("Core relay closed before the handshake on {target}: check the Core socket and the relay's stderr"),
                     ));
                 }
                 return Err(err);
@@ -491,43 +433,26 @@ mod tests {
             "generation": 1,
             "framed": true,
             "features": ["attach", "events", "status", "resize_notifications",
-                         "automatic_input", "ordered_attach", "keyboard_stacks_v1"],
-            "methods": ["events.subscribe", "terminal.run", "terminal.attach_ordered",
+                         "automatic_input"],
+            "methods": ["events.subscribe", "terminal.run", "terminal.attach",
                         "terminal.kill", "terminal.get", "terminal.read", "terminal.label",
                         "doc.get", "doc.set"],
         })
     }
 
-    fn check_with(result: Value, existing: bool) -> io::Result<Value> {
+    fn check(result: Value) -> io::Result<Value> {
         let mut bytes =
             serde_json::to_vec(&json!({"jsonrpc":"2.0","id":0,"result":result})).unwrap();
         bytes.push(b'\n');
         let mut sent = Vec::new();
-        let answer = negotiate(&mut sent, &mut bytes.as_slice(), existing);
+        let answer = negotiate(&mut sent, &mut bytes.as_slice());
         assert!(String::from_utf8(sent).unwrap().contains("hello"));
         answer
     }
 
     #[test]
-    fn a_recovery_probe_requires_existing_connect_and_launches_do_not() {
-        let result = compatible_hello();
-        assert!(check_with(result.clone(), false).is_ok());
-        let error = check_with(result.clone(), true).expect_err("probe must be refused");
-        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
-        assert!(error.to_string().contains("existing_connect"), "{error}");
-
-        let mut probe = result;
-        probe["features"]
-            .as_array_mut()
-            .unwrap()
-            .push("existing_connect".into());
-        assert!(check_with(probe, true).is_ok());
-    }
-
-    #[test]
     fn hello_rejects_missing_features_and_required_methods() {
         let result = compatible_hello();
-        let check = |result: Value| check_with(result, false);
         assert!(check(result.clone()).is_ok());
         for field in ["features", "methods"] {
             for value in result[field].as_array().unwrap() {
@@ -546,24 +471,15 @@ mod tests {
     }
 
     #[test]
-    fn missing_terminal_label_rejects_initial_attach_and_recovery() {
+    fn missing_terminal_label_is_unsupported() {
         let mut result = compatible_hello();
-        result["features"]
-            .as_array_mut()
-            .unwrap()
-            .push("existing_connect".into());
-        assert!(check_with(result.clone(), false).is_ok());
-        assert!(check_with(result.clone(), true).is_ok());
-
         result["methods"]
             .as_array_mut()
             .unwrap()
             .retain(|method| method != "terminal.label");
-        for existing in [false, true] {
-            let err = check_with(result.clone(), existing).unwrap_err();
-            assert_eq!(err.kind(), io::ErrorKind::Unsupported);
-            assert_eq!(err.to_string(), "Core lacks required method terminal.label");
-        }
+        let err = check(result).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+        assert_eq!(err.to_string(), "Core lacks required method terminal.label");
     }
 
     #[test]

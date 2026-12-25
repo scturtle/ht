@@ -93,10 +93,10 @@ index 2fb6421..b076de6 100644
              && let Err(e) = write_atomic(&self.snapshot_path(id), &snapshot)
          {
 diff --git a/crates/herdr-core/src/viewers.rs b/crates/herdr-core/src/viewers.rs
-index 55f4c2b..7d79a42 100644
+index 4f43d9f..baa9698 100644
 --- a/crates/herdr-core/src/viewers.rs
 +++ b/crates/herdr-core/src/viewers.rs
-@@ -381,14 +381,14 @@ impl Core {
+@@ -370,14 +370,14 @@ impl Core {
          v.display.bg = display.bg.or(v.display.bg.take());
          v.display.cursor = display.cursor.or(v.display.cursor.take());
          v.display.cell = display.cell.or(v.display.cell);
@@ -116,7 +116,7 @@ index 55f4c2b..7d79a42 100644
          }
      }
  
-@@ -441,16 +441,25 @@ impl Core {
+@@ -430,16 +430,25 @@ impl Core {
              return;
          }
          self.apply_display(st, id, display.as_ref());
@@ -148,10 +148,10 @@ index 55f4c2b..7d79a42 100644
              v.repaint_pending = true;
 diff --git a/crates/herdr-core/tests/pty_pixels.rs b/crates/herdr-core/tests/pty_pixels.rs
 new file mode 100644
-index 0000000..f5e3b23
+index 0000000..e246330
 --- /dev/null
 +++ b/crates/herdr-core/tests/pty_pixels.rs
-@@ -0,0 +1,69 @@
+@@ -0,0 +1,56 @@
 +#![cfg(target_os = "linux")]
 +mod common;
 +
@@ -163,29 +163,18 @@ index 0000000..f5e3b23
 +#[test]
 +fn pty_ioctl_pixels_follow_only_the_size_leader() {
 +    let s = Session::new();
-+    let log = s.root.join("winsize.json");
-+    let program = executable(
-+        &s,
-+        &format!(
-+            r#"#!/usr/bin/env python3
-+import fcntl,json,os,struct,termios,time
-+from pathlib import Path
-+out=Path({log:?})
-+tmp=out.with_suffix('.pending')
-+os.write(1,b'PIXELS_READY')
-+while True:
-+    size=struct.unpack('HHHH',fcntl.ioctl(0,termios.TIOCGWINSZ,b'\0'*8))
-+    tmp.write_text(json.dumps(size));tmp.replace(out)
-+    time.sleep(.01)
-+"#,
-+            log = log.to_str().unwrap()
-+        ),
-+    );
-+    let t = run(&s, &[&program]);
++    use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
++
++    let t = run(&s, &["sleep", "100"]);
++    let pid = get(&s, &t)["pid"].as_u64().unwrap();
++    let tty =
++        std::fs::File::options().read(true).custom_flags(libc::O_NOCTTY).open(format!("/proc/{pid}/fd/0")).unwrap();
 +    let expect = |rows, cols, width, height| {
 +        wait_until("PTY ioctl geometry", || {
-+            std::fs::read(&log).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-+                == Some(json!([rows, cols, width, height]))
++            let mut size = libc::winsize { ws_row: 0, ws_col: 0, ws_xpixel: 0, ws_ypixel: 0 };
++            // SAFETY: tty stays open and TIOCGWINSZ writes one winsize.
++            assert_eq!(unsafe { libc::ioctl(tty.as_raw_fd(), libc::TIOCGWINSZ, &mut size) }, 0);
++            (size.ws_row, size.ws_col, size.ws_xpixel, size.ws_ypixel) == (rows, cols, width, height)
 +        });
 +    };
 +    let facts = |viewer: &mut Viewer, cell| {
@@ -193,11 +182,9 @@ index 0000000..f5e3b23
 +        viewer.conn.call("terminal.get", json!({"terminal": t}));
 +    };
 +    let mut a = Viewer::attach(&s, &t, 80, 24, json!({"display":{"cell":[8,16]}}));
-+    a.shows("PIXELS_READY");
 +    expect(24, 80, 640, 384);
 +    // Same grid, different client/cell pixels must still update the PTY.
 +    let mut b = Viewer::attach(&s, &t, 80, 24, json!({"display":{"cell":[10,20]}}));
-+    b.shows("PIXELS_READY");
 +    expect(24, 80, 800, 480);
 +    facts(&mut a, [9, 18]);
 +    b.conn.send(b.channel, wire::AUTOMATIC_INPUT, b"\x1b[0n");

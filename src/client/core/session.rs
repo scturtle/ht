@@ -124,10 +124,7 @@ impl Session {
         ensure_private_directory(&options.home)?;
         ensure_private_directory(&options.home.join("run"))?;
         let preferences = client_preferences(&options.home, options.client_id.as_deref())?;
-        // Only an explicit external socket is attach-only on initial launch.
-        // Default and isolated sessions let the Core relay connect or start.
-        let attach_only = !options.isolate && options.socket.is_some();
-        let (mut core, subscription) = Self::open_core(&options, attach_only)?;
+        let (mut core, subscription) = Self::open_core(&options)?;
         let shell = configured_shell(config);
         let (mut model, document_version) = app_layout::bootstrap(&mut core, &subscription)?;
         if let Some((home, _)) = &preferences {
@@ -172,22 +169,13 @@ impl Session {
 
     /// Reach a Core for this session's homes. Never touches client-local state,
     /// so a failed attempt leaves this session exactly as it was.
-    fn open_core(options: &super::Options, existing: bool) -> io::Result<(CoreRelay, Value)> {
-        let mut core = if existing {
-            CoreRelay::connect_existing(
-                &options.binary,
-                &options.home,
-                options.socket.as_deref(),
-                options.isolate,
-            )?
-        } else {
-            CoreRelay::connect(
-                &options.binary,
-                &options.home,
-                options.socket.as_deref(),
-                options.isolate,
-            )?
-        };
+    fn open_core(options: &super::Options) -> io::Result<(CoreRelay, Value)> {
+        let mut core = CoreRelay::connect(
+            &options.binary,
+            &options.home,
+            options.socket.as_deref(),
+            options.isolate,
+        )?;
         let subscription = core.subscribe()?;
         Ok((core, subscription))
     }
@@ -226,16 +214,15 @@ impl Session {
 
     /// Reconnect this session to its Core and re-attach every pane.
     ///
-    /// A recovery probe never starts a stopped runtime. Everything the Core owns
-    /// is rebuilt from the new connection; everything the client owns (cell size,
-    /// theme, active workspace/tab/focus, delivered images) is preserved. Queued
-    /// input is the caller's business: it must be discarded, not replayed.
+    /// Rebuild Core state from the new connection, preserving client-local cell size,
+    /// theme, active workspace/tab/focus and delivered images. The caller must
+    /// discard queued input rather than replaying it.
     pub fn resume(&mut self) -> io::Result<()> {
         let options = self
             .options
             .clone()
             .ok_or_else(|| io::Error::other("Core session cannot resume without launch options"))?;
-        let (mut core, subscription) = Self::open_core(&options, true)?;
+        let (mut core, subscription) = Self::open_core(&options)?;
         let (mut model, document_version) = app_layout::bootstrap(&mut core, &subscription)?;
         // Presentation preferences are client-local, so they survive the Core
         // connection. `save` wrote them, and restoring them here is the same path
@@ -352,7 +339,18 @@ impl Session {
             self.update_synchronized_deadline();
             return Ok(());
         }
-        let result=self.core.request("terminal.attach_ordered",json!({"terminal":address,"cols":cols,"rows":rows,"history":self.scrollback.scrollback_limit_lines,"resize_notifications":true,"resumed":!visible,"display":self.display}))?;
+        let result = self.core.request(
+            "terminal.attach",
+            json!({
+                "terminal": address,
+                "cols": cols,
+                "rows": rows,
+                "history": self.scrollback.scrollback_limit_lines,
+                "resize_notifications": true,
+                "resumed": !visible,
+                "display": self.display,
+            }),
+        )?;
         let channel = result["channel"]
             .as_u64()
             .and_then(|v| u32::try_from(v).ok())

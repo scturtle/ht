@@ -1,9 +1,9 @@
 diff --git a/crates/ghostty-vt/src/keyboard_replay.rs b/crates/ghostty-vt/src/keyboard_replay.rs
 new file mode 100644
-index 0000000..49042be
+index 0000000..100ac62
 --- /dev/null
 +++ b/crates/ghostty-vt/src/keyboard_replay.rs
-@@ -0,0 +1,30 @@
+@@ -0,0 +1,83 @@
 +//! Bounded Kitty flag-ring replay, including entries retained after overflow.
 +fn number(out: &mut Vec<u8>, value: u8) {
 +    if value >= 10 {
@@ -34,89 +34,61 @@ index 0000000..49042be
 +        }
 +    }
 +}
-diff --git a/crates/ghostty-vt/src/keyboard_tests.rs b/crates/ghostty-vt/src/keyboard_tests.rs
-new file mode 100644
-index 0000000..bd1bf0c
---- /dev/null
-+++ b/crates/ghostty-vt/src/keyboard_tests.rs
-@@ -0,0 +1,75 @@
-+use super::*;
 +
-+fn flags(terminal: &mut Terminal) -> Vec<u8> {
-+    terminal.take_responses();
-+    terminal.write(b"\x1b[?u");
-+    terminal.take_responses()
-+}
++#[cfg(test)]
++mod tests {
++    use crate::Terminal;
 +
-+#[test]
-+fn kitty_keyboard_paint_preserves_stack_in_fresh_and_dirty_viewers_including_overflow() {
-+    for pushes in [0, 2, 7, 10] {
-+        let mut original = Terminal::new(40, 10, 0);
-+        original.write(b"\x1b[=1;1u");
-+        for n in 0..pushes {
-+            original.write(format!("\x1b[>{}u", (n * 3 + 5) % 32).as_bytes());
-+        }
-+        let snapshot = original.snapshot().unwrap();
-+        for dirty in [false, true] {
-+            let mut source = Terminal::restore(&snapshot, 0).unwrap();
-+            let mut viewer = Terminal::new(40, 10, 0);
-+            if dirty {
-+                viewer.write(b"\x1b[=31;1u\x1b[>7u\x1b[>3u\x1b[>9u");
-+            }
-+            viewer.write(&source.paint(0));
-+            for pop in 0..10 {
-+                assert_eq!(flags(&mut viewer), flags(&mut source), "pushes={pushes} dirty={dirty} after_pops={pop}");
-+                viewer.write(b"\x1b[<u");
-+                source.write(b"\x1b[<u");
-+            }
-+        }
++    fn flags(term: &mut Terminal) -> Vec<u8> {
++        term.take_responses();
++        term.write(b"\x1b[?u");
++        term.take_responses()
 +    }
-+}
 +
-+#[test]
-+fn kitty_keyboard_paint_preserves_inactive_screen_stack_across_later_screen_switches() {
-+    for active_alt in [false, true] {
-+        let mut source = Terminal::new(40, 10, 0);
-+        source.write(b"PRIMARY\x1b[=1;1u\x1b[>3u\x1b[>5u\x1b[?1049hALTERNATE\x1b[=7;1u\x1b[>9u\x1b[>17u");
-+        if !active_alt {
-+            source.write(b"\x1b[?1049l");
++    #[test]
++    fn paint_and_snapshot_preserve_both_stacks_through_overflow_and_pops() {
++        for pushes in [0, 2, 7, 10] {
++            for alt in [true, false] {
++                let mut source = Terminal::new(40, 10, 0);
++                source.write(b"PRIMARY\x1b[=1;1u");
++                for n in 0..pushes {
++                    source.write(format!("\x1b[>{}u", (n * 3 + 5) % 32).as_bytes());
++                }
++                source.write(b"\x1b[?1049hALTERNATE\x1b[=7;1u\x1b[>9u\x1b[>17u");
++                if !alt {
++                    source.write(b"\x1b[?1049l");
++                }
++                let mut restored = Terminal::restore(&source.snapshot().unwrap(), 0).unwrap();
++                let mut fresh = Terminal::new(40, 10, 0);
++                let mut dirty = Terminal::new(40, 10, 0);
++                dirty.write(b"\x1b[=31;1u\x1b[>15u\x1b[?1049h\x1b[=25;1u\x1b[>30u");
++                let paint = source.paint(0);
++                fresh.write(&paint);
++                dirty.write(&paint);
++                let mut check = |change: &[u8]| {
++                    source.write(change);
++                    let expected = flags(&mut source);
++                    for viewer in [&mut restored, &mut fresh, &mut dirty] {
++                        viewer.write(change);
++                        assert_eq!(viewer.alt_screen(), source.alt_screen());
++                        assert_eq!(flags(viewer), expected, "pushes={pushes} alt={alt} change={change:?}");
++                        assert_eq!(viewer.plain_text(), source.plain_text());
++                    }
++                };
++                check(b"");
++                check(b"\x1b[?1049l");
++                for _ in 0..10 {
++                    check(b"\x1b[<u");
++                }
++                check(b"\x1b[?1049h");
++                check(b"\x1b[<u");
++                check(b"\x1b[<2u");
++            }
 +        }
-+        let mut viewer = Terminal::new(40, 10, 0);
-+        viewer.write(b"\x1b[=31;1u\x1b[>15u\x1b[?1049h\x1b[=25;1u\x1b[>30u");
-+        viewer.write(&source.paint(0));
-+        assert_eq!(viewer.alt_screen(), source.alt_screen());
-+        for change in [
-+            b"".as_slice(),
-+            b"\x1b[<u",
-+            b"\x1b[?1049l",
-+            b"\x1b[<u",
-+            b"\x1b[<u",
-+            b"\x1b[?1049h",
-+            b"\x1b[<u",
-+            b"\x1b[<2u",
-+            b"\x1b[?1049l",
-+        ] {
-+            source.write(change);
-+            viewer.write(change);
-+            assert_eq!(flags(&mut source), flags(&mut viewer), "active_alt={active_alt} change={change:?}");
-+            assert_eq!(source.plain_text(), viewer.plain_text(), "both screen contents must survive with their stacks");
-+        }
-+    }
-+}
-+
-+#[test]
-+fn kitty_keyboard_binary_snapshot_retains_both_screen_stacks_and_future_pops() {
-+    let mut source = Terminal::new(40, 10, 0);
-+    source.write(b"\x1b[=1;1u\x1b[>3u\x1b[>5u\x1b[?1049h\x1b[=7;1u\x1b[>9u\x1b[>17u");
-+    let mut restored = Terminal::restore(&source.snapshot().unwrap(), 0).unwrap();
-+    for change in [b"".as_slice(), b"\x1b[<u", b"\x1b[?1049l", b"\x1b[<u", b"\x1b[<u", b"\x1b[?1049h", b"\x1b[<u"] {
-+        source.write(change);
-+        restored.write(change);
-+        assert_eq!(flags(&mut source), flags(&mut restored));
 +    }
 +}
 diff --git a/crates/ghostty-vt/src/lib.rs b/crates/ghostty-vt/src/lib.rs
-index 388de6c..952dbcb 100644
+index 388de6c..f8a1bb1 100644
 --- a/crates/ghostty-vt/src/lib.rs
 +++ b/crates/ghostty-vt/src/lib.rs
 @@ -3,6 +3,8 @@
@@ -159,42 +131,6 @@ index 388de6c..952dbcb 100644
          }
          if let Some(sel) = self.select(ffi::POINT_ACTIVE, (0, 0), last) {
              let screen = self.format(ffi::FORMAT_VT, Some(&sel), true);
-@@ -827,5 +843,7 @@ fn alloc_call(f: impl FnOnce(*mut *mut u8, *mut usize) -> i32) -> Option<Vec<u8>
-     Some(bytes)
- }
- 
-+#[cfg(test)]
-+mod keyboard_tests;
- #[cfg(test)]
- mod tests;
-diff --git a/crates/herdr-core/src/SKILL.md b/crates/herdr-core/src/SKILL.md
-index 78ff35a..5671003 100644
---- a/crates/herdr-core/src/SKILL.md
-+++ b/crates/herdr-core/src/SKILL.md
-@@ -160,7 +160,10 @@ leadership. An ordered attach with `resumed: true` passively reads the current
- grid without claiming leadership, including when it is the only viewer; later
- explicit focus, input or resize activates it. Remote ordered attach is explicitly
- rejected, not downgraded.
--This extension does not claim graphics or exact restart/snapshot fidelity.
-+`keyboard_stacks_v1` separately advertises complete bounded Kitty keyboard flag
-+stack replay, including inactive screen state, dirty viewers and overflow. Binary
-+snapshot round trips retain both stacks. These extensions do not claim graphics
-+replay or failure-safe exact server restart.
- 
- ```sh
- hc run cargo test                  # wait, stream output, return its exit code
-diff --git a/crates/herdr-core/src/api.rs b/crates/herdr-core/src/api.rs
-index 9246a49..31259a7 100644
---- a/crates/herdr-core/src/api.rs
-+++ b/crates/herdr-core/src/api.rs
-@@ -25,6 +25,7 @@ pub const FEATURES: &[&str] = &[
-     "restart_environment",
-     "put_chunks",
-     "ordered_attach",
-+    "keyboard_stacks_v1",
- ];
- pub const FINISHED_LINES: usize = 1000;
- /// Terminal identity variables replaced by the core's defaults unless explicitly overridden.
 diff --git a/vendor/ghostty/include/ghostty/vt/terminal.h b/vendor/ghostty/include/ghostty/vt/terminal.h
 index 482b970..12e3307 100644
 --- a/vendor/ghostty/include/ghostty/vt/terminal.h

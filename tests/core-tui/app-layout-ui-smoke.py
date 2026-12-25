@@ -31,13 +31,13 @@ def ht_first():
         Path(env["HERDR_CONFIG_PATH"]).write_text(f'[terminal]\ndefault_shell = "{shell}"\n[keys]\ndetach = "f10"\n')
         socket = UI.private_socket(env, shared=True)
         assert not socket.exists()
-        attach_only = UI.Viewer(dict(env, HC_SOCKET=str(socket)), shared=True)
+        explicit = UI.Viewer(dict(env, HC_SOCKET=str(socket)), shared=True)
         try:
-            attach_only.wait_exit(success=False)
-            assert bytes(socket) in attach_only.output, attach_only.output
-            assert not socket.exists(), "an explicit HC_SOCKET is still attach-only"
+            UI.until(socket.exists, "ht starts Core at an explicit HC_SOCKET")
+            UI.until(lambda: b"\x1b[?2026l" in explicit.read(), "explicit socket first paint")
+            explicit.detach()
         finally:
-            attach_only.cleanup()
+            explicit.cleanup()
             UI.stop_private_core(env, shared=True)
 
         viewer = UI.Viewer(env, shared=True)
@@ -53,7 +53,7 @@ def ht_first():
 
             # The App uses normal connect-or-start. It must see the existing
             # shell and document, not start a different Core.
-            app = ORG["Rpc"](env, existing=False, shared=True)
+            app = ORG["Rpc"](env, shared=True)
             document = app.doc(DOC)
             assert document["version"] == 1
             tab, = document["value"]["spaces"][0]["tabs"]
@@ -122,7 +122,7 @@ close_workspace = "f11"
 
         try:
             # App first: start Core through the same relay that an App uses.
-            rpc = ORG["Rpc"](env, existing=False, shared=True)
+            rpc = ORG["Rpc"](env, shared=True)
             absent = rpc.doc(DOC)
             assert absent["value"] is None
             a, b, c = [run(f"APP_SCREEN_{letter}") for letter in "ABC"]

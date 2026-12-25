@@ -19,9 +19,9 @@ DOCUMENT = "herdr-app"
 
 class Rpc:
     """An independent Core document writer, never a second interactive viewer."""
-    def __init__(self, env, existing=True, *, shared=False):
+    def __init__(self, env, *, shared=False):
         UI.private_socket(env, shared=shared)
-        self.child = subprocess.Popen([str(UI.HC), "connect"]+(["--existing"] if existing else []), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.child = subprocess.Popen([str(UI.HC), "connect"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.number = 0
         self.child.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 0, "method": "hello", "params": {"generation": 1, "framed": True}}).encode() + b"\n")
         self.child.stdin.flush()

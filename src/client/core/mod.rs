@@ -160,9 +160,6 @@ pub(super) fn prepare(
 
 /// How long a lost Core connection is retried before the TUI gives up.
 const RECONNECT_WINDOW: Duration = Duration::from_secs(30);
-/// A planned restart brings Core back in well under a second. A runtime that
-/// stays absent this long was stopped on purpose, not left recovering.
-const RECONNECT_ABSENT_WINDOW: Duration = Duration::from_secs(5);
 /// Bounded exponential backoff between recovery probes.
 fn reconnect_delay(attempt: u32) -> Duration {
     Duration::from_millis(100u64 << attempt.min(4))
@@ -277,7 +274,7 @@ fn run_connection(
     Ok(())
 }
 
-/// Recover only a running Core, discarding input addressed to the old connection.
+/// Reconnect through hc, discarding input addressed to the old connection.
 fn recover_connection(
     session: &mut Session,
     receiver: &mpsc::Receiver<WorkerCommand>,
@@ -289,15 +286,9 @@ fn recover_connection(
     let cause = error.to_string();
     let dropped = drain_input(receiver, queued);
     let started = Instant::now();
-    let mut absent_since: Option<Instant> = None;
     let mut attempt = 0;
     loop {
         if stopped.load(Ordering::Acquire) || started.elapsed() >= RECONNECT_WINDOW {
-            return Err(error);
-        }
-        // A planned restart normally answers quickly. Use the relay outcome
-        // rather than guessing which socket the shared Core resolved.
-        if absent_since.is_some_and(|since| since.elapsed() >= RECONNECT_ABSENT_WINDOW) {
             return Err(error);
         }
         let until = Instant::now() + reconnect_delay(attempt);
@@ -309,7 +300,6 @@ fn recover_connection(
             return Err(error);
         }
         attempt += 1;
-        // resume uses connect_existing: a stopped runtime is never started.
         match session.resume() {
             Ok(()) => {
                 tracing::info!(
@@ -322,11 +312,6 @@ fn recover_connection(
             }
             Err(resume) if !recoverable(&resume) => return Err(resume),
             Err(resume) => {
-                if resume.kind() == io::ErrorKind::UnexpectedEof {
-                    absent_since.get_or_insert_with(Instant::now);
-                } else {
-                    absent_since = None;
-                }
                 tracing::debug!(attempt, error = %resume, "Core recovery probe failed");
             }
         }
@@ -393,11 +378,7 @@ mod reconnect_tests {
         assert!(recoverable(&io::Error::from(io::ErrorKind::BrokenPipe)));
         assert!(recoverable(&io::Error::from(io::ErrorKind::UnexpectedEof)));
         assert!(recoverable(&io::Error::from(io::ErrorKind::TimedOut)));
-        // Retrying a Core that cannot refuse to start would risk resurrecting it.
-        assert!(!recoverable(&io::Error::new(
-            io::ErrorKind::Unsupported,
-            "Core lacks existing_connect"
-        )));
+        assert!(!recoverable(&io::Error::from(io::ErrorKind::Unsupported)));
         assert!(!recoverable(&io::Error::new(
             io::ErrorKind::InvalidInput,
             "bad identity"

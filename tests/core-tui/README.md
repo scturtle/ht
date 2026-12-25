@@ -41,11 +41,12 @@ The Unix tests use private HOME/config/runtime/socket/PTY directories and clean
 up only their own processes. Desktop clipboard access is disabled; OSC 52 is
 captured instead.
 
-The client attaches with `terminal.attach_ordered`: every first and replacement
-paint is preceded by an authoritative RESIZE. There is no paint-completion
-marker, so replay bytes and live bytes are not distinguished and semantic input
-is not gated on a boundary; unit coverage for the frame contract lives in
-`src/client/core` instead of a relay fixture.
+The client requests `resize_notifications: true` in `terminal.attach` and checks
+that the response confirms both resize notifications and automatic input.
+An authoritative RESIZE precedes the first paint and every replacement paint.
+Without a paint-completion marker, the client cannot distinguish replay bytes
+from live bytes and does not wait for replay to finish before sending input.
+Unit tests in `src/client/core` cover the frame contract.
 
 `terminal-restore-ui-smoke.py` checks real TUI handoff to an outer shell on a
 private PTY that never answers color queries. Detach, SIGINT/SIGTERM/SIGHUP, and
@@ -70,12 +71,10 @@ diagnostic rather than required to be empty. Owned processes/Core are stopped
 in `finally`; logs and captures stay in the printed `/var/tmp/ht-kitty-*`
 directory. This is loopback SSH under controlled latency.
 
-`reconnect-ui-smoke.py` is the reconnect gate. `server restart` must not end the
-TUI: the dead relay is replaced, panes re-attach, screens come back from Core's
-preserved state and typed input reaches the same program. `server stop` must
-never be undone: no socket reappears and no process is spawned. It uses the
-planned restart rather than SIGKILL because this environment has no holder
-(`holders: []`), so a crashed Core has nothing to adopt the programs.
+`reconnect-ui-smoke.py` checks that after `server restart` the TUI replaces its
+relay, restores the screen and delivers input to the same program. It then
+stops the private Core and checks that the TUI starts it again without help
+from another client.
 
 `program-resume-ui-smoke.py` launches a foreground OSC 7577 fixture from a pane
 created by `ht`. It stops the private Core, relaunches `ht`, and checks that the

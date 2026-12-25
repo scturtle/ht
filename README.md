@@ -80,10 +80,13 @@ endpoint (normally `$XDG_RUNTIME_DIR/herdr-core/default.sock`). Both use the
 `herdr-app` layout document. In an empty layout, press `Ctrl+a` then `c` to
 open the first shared tab.
 
-Set `HC_SOCKET` to attach to an already-running Core at a specific socket.
-Recovery after a disconnect never starts Core. When a kept pane loses its
-program, Core 0.1.23 can restore the program's session via OSC 7577 if the
-program registered a resume command (as Pi does); otherwise it opens a shell.
+Set `HC_SOCKET` to select a specific socket. Both launch and reconnect use
+`hc connect`, which can start Core if needed. Detach all `ht` clients before
+running `hc server stop` so they don't start it again.
+
+When a kept pane loses its program, Core 0.1.23 can restore the program's
+session via OSC 7577 if the program registered a resume command (as Pi does);
+otherwise it opens a shell.
 
 ### Core state and runtime directories
 

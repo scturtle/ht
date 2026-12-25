@@ -59,7 +59,7 @@ def main():
     control, records = private / "control.json", private / "records.jsonl"
     control.write_text('{"phase":0}')
     try:
-        rpc = ORG.Rpc(env, existing=False)  # Explicit private fixture bootstrap.
+        rpc = ORG.Rpc(env)
         reply = rpc.request("terminal.run", {"argv": [sys.executable, str(HERE / "keyboard-program.py"), str(control), str(records)],
                                                "cwd": str(private),
                                                "no_parent": True, "cols": 100, "rows": 27,

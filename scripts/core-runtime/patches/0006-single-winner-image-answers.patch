@@ -503,10 +503,49 @@ index 6f1134b..3eb0af9 100644
          }
          answered
 diff --git a/crates/herdr-core/src/runtime/tests.rs b/crates/herdr-core/src/runtime/tests.rs
-index 0dad8d9..9cf1a9c 100644
+index 0dad8d9..c0e6624 100644
 --- a/crates/herdr-core/src/runtime/tests.rs
 +++ b/crates/herdr-core/src/runtime/tests.rs
-@@ -72,7 +72,7 @@ async fn image_streams_share_one_timer_task_and_keep_the_latest_deadline() {
+@@ -16,10 +16,7 @@ async fn expiring_an_ended_terminals_image_wait_does_not_recreate_its_gate() {
+     assert!(!gate_recreated);
+ }
+
+-#[tokio::test(start_paused = true)]
+-async fn image_streams_share_one_timer_task_and_keep_the_latest_deadline() {
+-    use crate::viewers::{AttachRequest, Display};
+-    let (core, root) = test_core();
++fn image_terminal(core: &Core) -> (u32, mpsc::Receiver<Vec<u8>>) {
+     let (writer, frames) = mpsc::channel();
+     let (bye, _) = mpsc::channel();
+     let id = {
+@@ -31,6 +28,11 @@ async fn image_streams_share_one_timer_task_and_keep_the_latest_deadline() {
+         st.holders.push(Link { writer, pid: 0, instance: "fake".into(), current: true, bye, bye_rx: None });
+         id
+     };
++    (id, frames)
++}
++
++fn image_viewer(core: &Core, id: u32) -> (Arc<crate::wire::Conn>, u32) {
++    use crate::viewers::{AttachRequest, Display};
+     let viewer = Arc::new(crate::wire::Conn::default());
+     let channel = core
+         .attach(
+@@ -46,6 +48,14 @@ async fn image_streams_share_one_timer_task_and_keep_the_latest_deadline() {
+             },
+         )
+         .unwrap();
++    (viewer, channel)
++}
++
++#[tokio::test(start_paused = true)]
++async fn image_streams_share_one_timer_task_and_keep_the_latest_deadline() {
++    let (core, root) = test_core();
++    let (id, frames) = image_terminal(&core);
++    let (viewer, channel) = image_viewer(&core, id);
+     while frames.try_recv().is_ok() {}
+     let runtime = tokio::runtime::Handle::current();
+     let baseline = runtime.metrics().num_alive_tasks();
+@@ -72,7 +82,7 @@ async fn image_streams_share_one_timer_task_and_keep_the_latest_deadline() {
      assert_eq!(frames.try_recv().unwrap(), proto::frame(proto::INPUT, id, b"\x1b[?62;22c"));
      assert!(core.lock().image_deadlines.is_empty());
      core.viewer_input(&viewer, channel, b"\x1b_Gi=31;OK\x1b\\", true);
@@ -515,7 +554,7 @@ index 0dad8d9..9cf1a9c 100644
      // A complete answer received while input is gated owns its following DA1.
      for expire_before_release in [false, true] {
          core.lock().gates.entry(id).or_default().set_busy(true);
-@@ -107,12 +107,9 @@ async fn image_streams_share_one_timer_task_and_keep_the_latest_deadline() {
+@@ -107,12 +117,9 @@ async fn image_streams_share_one_timer_task_and_keep_the_latest_deadline() {
      assert_eq!(held, b"\x1b_Gi=31;OK\x1b\\\x1b[?62;22c\x1b[?62;22c");
      core.output(&mut core.lock(), id, probe);
      core.viewer_input(&viewer, channel, b"\x1b_Gi=31;OK\x1b\\\x1b_Gi=99;O", true);
@@ -530,163 +569,109 @@ index 0dad8d9..9cf1a9c 100644
      core.lock().gates.entry(id).or_default().set_busy(true);
      core.output(&mut core.lock(), id, probe);
      core.viewer_input(&viewer, channel, b"\x1b_Gi=31;OK\x1b\\", true);
-@@ -129,6 +126,165 @@ async fn image_streams_share_one_timer_task_and_keep_the_latest_deadline() {
+@@ -129,6 +136,111 @@ async fn image_streams_share_one_timer_task_and_keep_the_latest_deadline() {
      remove_root(&root);
  }
  
 +#[tokio::test(start_paused = true)]
 +async fn automatic_image_answers_are_single_winner_and_expired_probes_stay_retired() {
-+    use crate::viewers::{AttachRequest, Display};
 +    let (core, root) = test_core();
-+    let (writer, frames) = mpsc::channel();
-+    let (bye, _) = mpsc::channel();
-+    let id = {
-+        let mut st = core.lock();
-+        let id =
-+            st.reg.create(crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() }, 0).unwrap();
-+        st.reg.terminals.get_mut(&id).unwrap().holder = Some("fake".into());
-+        st.screens.insert(id, Screen::new(80, 24, 1 << 20));
-+        st.holders.push(Link { writer, pid: 0, instance: "fake".into(), current: true, bye, bye_rx: None });
-+        id
-+    };
-+    let viewers: Vec<_> = (0..2)
-+        .map(|_| {
-+            let conn = Arc::new(crate::wire::Conn::default());
-+            let channel = core
-+                .attach(
-+                    &conn,
-+                    id,
-+                    AttachRequest {
-+                        observe: false,
-+                        resize_notifications: false,
-+                        history: 0,
-+                        size: (80, 24),
-+                        display: Display::default(),
-+                        resumed: false,
-+                    },
-+                )
-+                .unwrap();
-+            (conn, channel)
-+        })
-+        .collect();
++    let (id, frames) = image_terminal(&core);
++    let viewers = [image_viewer(&core, id), image_viewer(&core, id)];
 +    while frames.try_recv().is_ok() {}
 +    let timer = tokio::spawn(core.clone().expire_image_answers());
-+    let query = b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c";
-+    let reply = b"\x1b_Gi=31;OK\x1b\\";
-+    let ordered = b"\x1b_Gi=31;OK\x1b\\\x1b[?62;22c";
-+    for first in [0, 1] {
-+        core.output(&mut core.lock(), id, query);
-+        let (conn, channel) = &viewers[first];
-+        core.viewer_input(conn, *channel, reply, true);
-+        assert_eq!(frames.try_recv().unwrap(), proto::frame(proto::INPUT, id, ordered));
-+        let (conn, channel) = &viewers[1 - first];
-+        core.viewer_input(conn, *channel, reply, true);
-+        assert!(frames.try_recv().is_err(), "a second viewer cannot answer the same query twice");
-+    }
-+    // Every split, including ESC/ST boundaries; human keys never wait for framing.
-+    for split in 1..reply.len() {
-+        core.output(&mut core.lock(), id, query);
-+        core.viewer_input(&viewers[0].0, viewers[0].1, &reply[..split], true);
-+        assert!(frames.try_recv().is_err(), "partial automatic replies cannot leak prefixes");
-+        core.viewer_input(&viewers[0].0, viewers[0].1, b"x", false);
-+        assert_eq!(frames.try_recv().unwrap(), proto::frame(proto::INPUT, id, b"x"));
-+        core.viewer_input(&viewers[0].0, viewers[0].1, &reply[split..], true);
-+        assert_eq!(frames.try_recv().unwrap(), proto::frame(proto::INPUT, id, ordered));
-+        core.viewer_input(&viewers[1].0, viewers[1].1, reply, true);
-+        assert!(frames.try_recv().is_err());
-+    }
-+    core.output(&mut core.lock(), id, query);
-+    tokio::task::yield_now().await;
-+    tokio::time::advance(crate::relay::image_answer_wait() * 2).await;
-+    tokio::task::yield_now().await;
-+    assert_eq!(frames.try_recv().unwrap(), proto::frame(proto::INPUT, id, b"\x1b[?62;22c"));
-+    // A newer probe may already reuse i=31 before either old answer arrives.
-+    core.output(&mut core.lock(), id, query);
-+    for (conn, channel) in &viewers {
-+        for byte in reply {
-+            core.viewer_input(conn, *channel, &[*byte], true);
-+            assert!(frames.try_recv().is_err(), "an expired probe's late answer must not become input");
++    let output = |bytes: &[u8]| core.output(&mut core.lock(), id, bytes);
++    let input = |i: usize, bytes: &[u8], automatic| {
++        let (conn, channel) = &viewers[i];
++        core.viewer_input(conn, *channel, bytes, automatic);
++    };
++    let expect = |bytes: &[u8]| {
++        if !bytes.is_empty() {
++            assert_eq!(frames.try_recv().unwrap(), proto::frame(proto::INPUT, id, bytes));
 +        }
-+    }
-+    // The old replies did not release the newer wait or permanently mute i=31.
-+    core.viewer_input(&viewers[0].0, viewers[0].1, reply, true);
-+    assert_eq!(frames.try_recv().unwrap(), proto::frame(proto::INPUT, id, ordered));
-+    core.viewer_input(&viewers[1].0, viewers[1].1, reply, true);
-+    assert!(frames.try_recv().is_err());
-+    // A real upload can need longer than the probe/DA deadline. Its first ACK
-+    // remains deliverable; only capability probes retire when DA1 is released.
-+    core.output(&mut core.lock(), id, b"\x1b_Gi=32,s=1,v=1,a=T,t=d,f=24;AAAA\x1b\\\x1b[c");
-+    tokio::task::yield_now().await;
-+    tokio::time::advance(crate::relay::image_answer_wait() * 2).await;
-+    tokio::task::yield_now().await;
-+    assert_eq!(frames.try_recv().unwrap(), proto::frame(proto::INPUT, id, b"\x1b[?62;22c"));
-+    let upload_reply = b"\x1b_Gi=32;OK\x1b\\";
-+    core.viewer_input(&viewers[0].0, viewers[0].1, upload_reply, true);
-+    assert_eq!(frames.try_recv().unwrap(), proto::frame(proto::INPUT, id, upload_reply));
-+    core.viewer_input(&viewers[1].0, viewers[1].1, upload_reply, true);
-+    assert!(frames.try_recv().is_err());
-+    // Unrelated automatic replies and pasted response-looking text are not filtered.
-+    let unrelated = b"\x1b[1;1R\x1b_Gi=99;OK\x1b\\";
-+    core.viewer_input(&viewers[0].0, viewers[0].1, unrelated, true);
-+    assert_eq!(frames.try_recv().unwrap(), proto::frame(proto::INPUT, id, unrelated));
-+    core.output(&mut core.lock(), id, query);
-+    let paste = b"\x1b[200~\x1b_Gi=31;OK\x1b\\\x1b[201~";
-+    core.viewer_input(&viewers[0].0, viewers[0].1, paste, false);
-+    assert_eq!(frames.try_recv().unwrap(), proto::frame(proto::INPUT, id, paste));
-+    core.viewer_input(&viewers[0].0, viewers[0].1, reply, true);
-+    assert_eq!(frames.try_recv().unwrap(), proto::frame(proto::INPUT, id, ordered));
-+    core.viewer_input(&viewers[1].0, viewers[1].1, reply, true);
-+    assert!(frames.try_recv().is_err());
-+    // The timer bounds DA1 waiting, not the lifetime of arbitrary a=q requests.
-+    // No DA1, or DA1 preceding this query, must leave a delayed probe answerable.
-+    let probe_only = &query[..query.len() - 3];
-+    for da_before in [false, true] {
-+        let mut output = Vec::new();
-+        if da_before {
-+            output.extend_from_slice(b"\x1b[c");
-+        }
-+        output.extend_from_slice(probe_only);
-+        core.output(&mut core.lock(), id, &output);
-+        if da_before {
-+            assert_eq!(frames.try_recv().unwrap(), proto::frame(proto::INPUT, id, b"\x1b[?62;22c"));
-+        }
++        assert!(frames.try_recv().is_err(), "unexpected extra PTY input");
++    };
++    let expire = || async {
 +        tokio::task::yield_now().await;
 +        tokio::time::advance(crate::relay::image_answer_wait() * 2).await;
 +        tokio::task::yield_now().await;
-+        assert!(frames.try_recv().is_err());
-+        core.viewer_input(&viewers[0].0, viewers[0].1, reply, true);
-+        assert_eq!(frames.try_recv().unwrap(), proto::frame(proto::INPUT, id, reply));
-+        core.viewer_input(&viewers[1].0, viewers[1].1, reply, true);
-+        assert!(frames.try_recv().is_err());
++    };
++    let answer = |reply: &[u8], expected: &[u8]| {
++        input(0, reply, true);
++        expect(expected);
++        input(1, reply, true);
++        expect(b"");
++    };
++    let probe = b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\";
++    let query = [probe.as_slice(), b"\x1b[c"].concat();
++    let reply = b"\x1b_Gi=31;OK\x1b\\";
++    let other = b"\x1b_Gi=32;OK\x1b\\";
++    let da1 = b"\x1b[?62;22c";
++    let ordered = [reply.as_slice(), da1].concat();
++
++    // Either viewer can win. A fragmented automatic answer never holds human input.
++    for split in 1..reply.len() {
++        output(&query);
++        let first = split % 2;
++        input(first, &reply[..split], true);
++        expect(b"");
++        input(first, b"x", false);
++        expect(b"x");
++        input(first, &reply[split..], true);
++        expect(&ordered);
++        input(1 - first, reply, true);
++        expect(b"");
 +    }
-+    // A DA1 sent after the wait expired still closes only preceding probes.
-+    core.output(&mut core.lock(), id, probe_only);
-+    tokio::task::yield_now().await;
-+    tokio::time::advance(crate::relay::image_answer_wait() * 2).await;
-+    tokio::task::yield_now().await;
-+    assert!(frames.try_recv().is_err());
-+    core.output(&mut core.lock(), id, b"\x1b[0c");
-+    assert_eq!(frames.try_recv().unwrap(), proto::frame(proto::INPUT, id, b"\x1b[?62;22c"));
-+    for (conn, channel) in &viewers {
-+        core.viewer_input(conn, *channel, reply, true);
-+        assert!(frames.try_recv().is_err());
++
++    // Both late replies must be consumed before the same image id can win again.
++    output(&query);
++    expire().await;
++    expect(da1);
++    output(&query);
++    for i in 0..2 {
++        for byte in reply {
++            input(i, &[*byte], true);
++            expect(b"");
++        }
 +    }
-+    // One output chunk may contain a probe on each side of a DA1 barrier.
-+    let mut output = query.to_vec();
-+    output.extend_from_slice(b"\x1b_Gi=32,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\");
-+    core.output(&mut core.lock(), id, &output);
-+    tokio::task::yield_now().await;
-+    tokio::time::advance(crate::relay::image_answer_wait() * 2).await;
-+    tokio::task::yield_now().await;
-+    assert_eq!(frames.try_recv().unwrap(), proto::frame(proto::INPUT, id, b"\x1b[?62;22c"));
-+    for (conn, channel) in &viewers {
-+        core.viewer_input(conn, *channel, reply, true);
-+        assert!(frames.try_recv().is_err());
++    answer(reply, &ordered);
++
++    // The barrier expires earlier probes, not uploads or later probes in the same chunk.
++    output(b"\x1b_Gi=32,s=1,v=1,a=T,t=d,f=24;AAAA\x1b\\\x1b[c");
++    expire().await;
++    expect(da1);
++    answer(other, other);
++    output(&[query.as_slice(), b"\x1b_Gi=32,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\"].concat());
++    expire().await;
++    expect(da1);
++    answer(reply, b"");
++    answer(other, other);
++
++    // Without a following DA1 the timeout alone does not retire a probe.
++    for prefix in [b"".as_slice(), b"\x1b[c"] {
++        output(&[prefix, probe].concat());
++        if !prefix.is_empty() {
++            expect(da1);
++        }
++        expire().await;
++        expect(b"");
++        answer(reply, reply);
 +    }
-+    core.viewer_input(&viewers[0].0, viewers[0].1, upload_reply, true);
-+    assert_eq!(frames.try_recv().unwrap(), proto::frame(proto::INPUT, id, upload_reply));
-+    core.viewer_input(&viewers[1].0, viewers[1].1, upload_reply, true);
-+    assert!(frames.try_recv().is_err());
++    output(probe);
++    expire().await;
++    expect(b"");
++    output(b"\x1b[0c");
++    expect(da1);
++    answer(reply, b"");
++
++    let unrelated = b"\x1b[1;1R\x1b_Gi=99;OK\x1b\\";
++    input(0, unrelated, true);
++    expect(unrelated);
++    output(&query);
++    let paste = b"\x1b[200~\x1b_Gi=31;OK\x1b\\\x1b[201~";
++    input(0, paste, false);
++    expect(paste);
++    answer(reply, &ordered);
 +    timer.abort();
 +    let _ = timer.await;
 +    drop(core);
@@ -697,10 +682,10 @@ index 0dad8d9..9cf1a9c 100644
  async fn handover_carries_held_replies_and_answers_including_final_holder_output() {
      use crate::viewers::{AttachRequest, Display};
 diff --git a/crates/herdr-core/src/viewers.rs b/crates/herdr-core/src/viewers.rs
-index 684afb4..55f4c2b 100644
+index 7354da2..4f43d9f 100644
 --- a/crates/herdr-core/src/viewers.rs
 +++ b/crates/herdr-core/src/viewers.rs
-@@ -326,19 +326,43 @@ impl Core {
+@@ -315,19 +315,43 @@ impl Core {
              self.touch(&mut st, conn, channel, |_| {})
          };
          if let Some(id) = id {
