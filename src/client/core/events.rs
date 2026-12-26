@@ -122,7 +122,7 @@ impl Session {
                             &mut messages,
                         );
                         for response in result.terminal_responses {
-                            self.core.send(view.channel, 6, &response)?;
+                            self.core.send(view.channel, AUTOMATIC_INPUT, &response)?;
                         }
                         self.dirty |= result.request_render;
                     }

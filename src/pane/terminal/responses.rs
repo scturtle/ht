@@ -86,10 +86,6 @@ impl GhosttyPaneTerminal {
             }
             terminal_responses.extend(libghostty_responses);
         }
-
-        if !core.theme.child_foreground_changed && !core.theme.child_background_changed {
-            core.theme.transient_owner_pgid = None;
-        }
     }
 
     pub(super) fn drain_pending_pty_responses(&self) -> Vec<Bytes> {

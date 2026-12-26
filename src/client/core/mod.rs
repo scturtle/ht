@@ -8,7 +8,6 @@ mod metadata;
 mod methods;
 mod model;
 mod organization;
-mod organization_actions;
 mod projection;
 #[cfg(test)]
 mod scrollback_tests;

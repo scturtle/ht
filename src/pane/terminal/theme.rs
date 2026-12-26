@@ -11,7 +11,6 @@ pub(super) struct ThemeState {
     pub(super) initial_foreground: Option<crate::ghostty::RgbColor>,
     pub(super) initial_background: Option<crate::ghostty::RgbColor>,
     pub(super) host: crate::terminal::TerminalTheme,
-    pub(super) transient_owner_pgid: Option<u32>,
     pub(super) child_foreground_changed: bool,
     pub(super) child_background_changed: bool,
 }
@@ -49,9 +48,6 @@ impl GhosttyPaneTerminal {
             let foreground_unowned = !core.theme.child_foreground_changed;
             let background_unowned = !core.theme.child_background_changed;
             core.theme.host = theme;
-            if foreground_unowned && background_unowned {
-                core.theme.transient_owner_pgid = None;
-            }
 
             let mut palette = crate::ghostty::default_palette();
             for (index, color) in theme.palette.iter().enumerate() {

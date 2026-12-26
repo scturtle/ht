@@ -11,7 +11,7 @@ use std::time::Instant;
 use super::{
     app_layout,
     model::{invalid, Model},
-    transport::{CoreRelay, Frame, CLOSE, RESIZE},
+    transport::{CoreRelay, Frame, AUTOMATIC_INPUT, CLOSE, FACTS, FOCUS, RESIZE},
     view::{self, Renderer, View},
     CoreEvent,
 };
@@ -322,7 +322,7 @@ impl Session {
         self.focus()
     }
 
-    pub fn attach(&mut self, id: PaneId, visible: bool) -> io::Result<()> {
+    fn attach(&mut self, id: PaneId, visible: bool) -> io::Result<()> {
         // Passive attaches follow Core's grid without changing it. When
         // revealed, every pane claims the same full client area.
         let (cols, rows) = self.desired_grid();
@@ -402,9 +402,9 @@ impl Session {
         }
         if visible && !self.focused {
             // A focus-out during reconnect has no previous channel to blur.
-            self.core.send(channel, 4, &[0])?;
+            self.core.send(channel, FOCUS, &[0])?;
         }
-        self.focus()
+        Ok(())
     }
 
     pub(super) fn close_view(&mut self, id: PaneId) -> io::Result<()> {
@@ -481,9 +481,9 @@ impl Session {
                 }
                 if display_changed {
                     self.core
-                        .send(view.channel, 5, &serde_json::to_vec(&self.display)?)?;
+                        .send(view.channel, FACTS, &serde_json::to_vec(&self.display)?)?;
                     for response in view.display_cells(width, height) {
-                        self.core.send(view.channel, 6, &response)?;
+                        self.core.send(view.channel, AUTOMATIC_INPUT, &response)?;
                     }
                 }
             }
@@ -504,10 +504,10 @@ impl Session {
                 .and_then(|id| self.views.get(&id))
                 .filter(|v| !v.closed)
             {
-                self.core.send(view.channel, 4, &[0])?;
+                self.core.send(view.channel, FOCUS, &[0])?;
             }
             if let Some(view) = target.and_then(|id| self.views.get(&id)) {
-                self.core.send(view.channel, 4, &[1])?;
+                self.core.send(view.channel, FOCUS, &[1])?;
                 // `latest` policy: taking focus claims this pane's geometry, so a
                 // client that was reading another client's grid (or a stale one)
                 // reclaims it instead of waiting for a layout change.
@@ -539,11 +539,11 @@ impl Session {
     }
 
     pub(super) fn sync_theme(&mut self) -> io::Result<()> {
+        let display = serde_json::to_vec(&self.display)?;
         for view in self.views.values() {
             view.terminal.apply_host_terminal_theme(self.theme);
             if !view.closed {
-                self.core
-                    .send(view.channel, 5, &serde_json::to_vec(&self.display)?)?;
+                self.core.send(view.channel, FACTS, &display)?;
             }
         }
         self.dirty = true;

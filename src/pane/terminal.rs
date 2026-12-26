@@ -2,7 +2,6 @@
 //! Stream, input, viewport, reads and rendering live in focused child modules.
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use bytes::Bytes;
 #[cfg(test)]
@@ -34,7 +33,7 @@ pub(crate) use tests::test_encode_key_for_app;
 
 use super::cursor::DecscusrTracker;
 use super::{
-    osc::{AgentOscStateTracker, DefaultColorEventTracker, OscDebugTracker},
+    osc::{DefaultColorEventTracker, OscDebugTracker},
     xtgettcap::C1XtgettcapQueryTracker,
 };
 
@@ -59,11 +58,8 @@ pub(crate) struct ProcessBytesResult {
     pub request_render: bool,
     /// Parser mode after this DATA chunk; presentation must also honor an open update.
     pub synchronized_output: bool,
-    pub render_delay: Option<Duration>,
-    pub terminal_title_changed: bool,
     pub terminal_bells: u16,
     pub clipboard_writes: Vec<Vec<u8>>,
-    pub reported_cwd: Option<std::path::PathBuf>,
     pub terminal_responses: Vec<Bytes>,
 }
 
@@ -87,13 +83,11 @@ pub(crate) struct GhosttyPaneCore {
     pub dirty_collection_hook: Option<Box<dyn FnOnce() + Send>>,
     pub terminal: crate::ghostty::Terminal,
     key_encoder: crate::ghostty::KeyEncoder,
-    synchronized_output_epoch: u64,
     pub render_state: crate::ghostty::RenderState,
     theme: ThemeState,
     pub default_color_event_tracker: DefaultColorEventTracker,
     c1_xtgettcap_tracker: C1XtgettcapQueryTracker,
     pub osc_debug_tracker: OscDebugTracker,
-    pub agent_osc_state: AgentOscStateTracker,
     decscusr_tracker: DecscusrTracker,
 }
 
@@ -132,7 +126,6 @@ impl GhosttyPaneTerminal {
                 dirty_collection_hook: None,
                 terminal,
                 key_encoder: crate::ghostty::KeyEncoder::new().map_err(std::io::Error::other)?,
-                synchronized_output_epoch: 0,
                 render_state,
                 theme: ThemeState {
                     initial_foreground: initial_default_foreground,
@@ -142,7 +135,6 @@ impl GhosttyPaneTerminal {
                 default_color_event_tracker: DefaultColorEventTracker::default(),
                 c1_xtgettcap_tracker: C1XtgettcapQueryTracker::default(),
                 osc_debug_tracker: OscDebugTracker::default(),
-                agent_osc_state: AgentOscStateTracker::default(),
                 decscusr_tracker: DecscusrTracker::default(),
             }),
             pending_pty_responses,

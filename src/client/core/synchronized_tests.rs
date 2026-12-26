@@ -124,6 +124,21 @@ fn only_agent_state_changes_advance_the_completion_sequence() {
 }
 
 #[test]
+fn presentation_bytes_do_not_override_core_metadata() {
+    let (mut session, ids) = fixture(1);
+    let id = ids[0];
+    let facts = &mut session.model.records.get_mut(&id).unwrap().facts;
+    facts["cwd"] = json!("/core");
+    facts["title"] = json!("from Core");
+    facts["status"] = json!({"state":"working"});
+    let before = session.model.records[&id].facts.clone();
+    data(&mut session, id, b"before\x1b]0;partial");
+    data(&mut session, id, b" title\x07\x1b]2;other\x07\x1b]7;file:///tmp\x07\x1b]9;4;3;\x07\x1b]7501;state=done\x07after");
+    assert_eq!(session.model.records[&id].facts, before);
+    assert!(text(&surface(&mut session).unwrap()).contains("beforeafter"));
+}
+
+#[test]
 fn turn_status_does_not_close_a_live_pane_or_corrupt_its_lifecycle() {
     for state in [
         json!("done"),
@@ -421,7 +436,7 @@ fn synchronized_timeout_wakes_and_releases_only_the_local_paint_hold() {
     s.expire_synchronized(until);
     assert!(s.dirty);
     assert!(s.synchronized_deadline.is_none());
-    assert!(!s.views[&id].terminal.synchronized_output_state().0);
+    assert!(!s.views[&id].terminal.synchronized_output_state());
     assert!(text(&surface(&mut s).unwrap()).contains("PARTIAL"));
     data(&mut s, id, b"_CONTINUED");
     assert!(s.synchronized_deadline.is_none());

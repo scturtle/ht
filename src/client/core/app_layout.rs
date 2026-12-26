@@ -18,13 +18,6 @@ use std::{
 
 pub(super) const DOCUMENT: &str = "herdr-app";
 
-pub(super) fn unsupported() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::Unsupported,
-        "this action is not implemented in ht",
-    )
-}
-
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Document {

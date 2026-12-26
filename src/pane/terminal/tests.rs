@@ -11,7 +11,6 @@ use super::render::{
     ghostty_cell_style, ghostty_color, ghostty_default_bg, ghostty_default_fg,
     ghostty_default_style, is_halfwidth_katakana_voiced_grapheme, PaletteOverrides,
 };
-use super::stream::KITTY_GRAPHICS_REDRAW_SETTLE;
 use super::text::{RetainedTextBuffer, TerminalTextMatch};
 use super::viewport::decscusr_cursor_shape;
 use super::*;
@@ -337,18 +336,6 @@ fn cell_data_from_style(symbol: String, style: Style) -> CellData {
     }
 }
 
-fn should_probe_host_terminal_theme_restore(core: &GhosttyPaneCore) -> bool {
-    if core.theme.transient_owner_pgid.is_none() || core.theme.host.is_empty() {
-        return false;
-    }
-
-    !core
-        .terminal
-        .active_screen()
-        .map(|screen| screen == crate::ghostty::ActiveScreen::Alternate)
-        .unwrap_or(false)
-}
-
 /// Encode one `key` for the live keyboard modes after the app wrote
 /// `app_output` (for example a Kitty keyboard push).
 pub(crate) fn test_encode_key_for_app(
@@ -362,20 +349,6 @@ pub(crate) fn test_encode_key_for_app(
 }
 
 impl GhosttyPaneTerminal {
-    pub fn has_transient_default_color_override(&self) -> bool {
-        self.core
-            .lock()
-            .map(|core| core.theme.transient_owner_pgid.is_some())
-            .unwrap_or(false)
-    }
-
-    pub fn terminal_title(&self) -> Option<String> {
-        self.core
-            .lock()
-            .ok()
-            .and_then(|core| core.agent_osc_state.terminal_title().map(str::to_string))
-    }
-
     pub fn seed_history_ansi(&self, ansi: &str) {
         if ansi.is_empty() {
             return;
@@ -470,18 +443,13 @@ impl GhosttyPaneTerminal {
         })
     }
 
-    pub(crate) fn synchronized_output_state(&self) -> (bool, u64) {
+    pub(crate) fn synchronized_output_state(&self) -> bool {
         self.core
             .lock()
-            .map(|core| {
-                (
-                    core.terminal
-                        .mode_get(crate::ghostty::MODE_SYNCHRONIZED_OUTPUT)
-                        .unwrap_or(false),
-                    core.synchronized_output_epoch,
-                )
-            })
-            .unwrap_or((true, 0))
+            .unwrap()
+            .terminal
+            .mode_get(crate::ghostty::MODE_SYNCHRONIZED_OUTPUT)
+            .unwrap()
     }
 
     pub(crate) fn screen_text_snapshot(
@@ -1387,31 +1355,6 @@ fn expected_osc_rgb_response(command: &str, color: crate::ghostty::RgbColor) -> 
 }
 
 #[test]
-fn process_pty_bytes_reports_latest_libghostty_pwd_callback() {
-    let terminal = crate::ghostty::Terminal::new(80, 24, 100).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
-    let pane_id = PaneId::from_raw(1);
-
-    let partial = pane.process_pty_bytes(pane_id, b"\x1b]7;file:///tmp/herdr%20");
-    assert_eq!(partial.reported_cwd, None);
-
-    let completed = pane.process_pty_bytes(pane_id, b"repo\x07");
-    assert_eq!(
-        completed.reported_cwd,
-        Some(std::path::PathBuf::from("/tmp/herdr repo"))
-    );
-
-    let latest = pane.process_pty_bytes(
-        pane_id,
-        b"\x1b]9;9;/tmp/conemu\x1b\\\x1b]1337;CurrentDir=/tmp/iterm2\x1b\\",
-    );
-    assert_eq!(
-        latest.reported_cwd,
-        Some(std::path::PathBuf::from("/tmp/iterm2"))
-    );
-}
-
-#[test]
 fn process_pty_bytes_surfaces_live_bells_only() {
     let terminal = crate::ghostty::Terminal::new(80, 24, 100).unwrap();
     let pane = GhosttyPaneTerminal::new(terminal).unwrap();
@@ -1426,32 +1369,6 @@ fn process_pty_bytes_surfaces_live_bells_only() {
 }
 
 #[test]
-fn process_pty_bytes_reports_only_completed_title_changes() {
-    let terminal = crate::ghostty::Terminal::new(80, 24, 100).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
-    let pane_id = PaneId::from_raw(1);
-
-    assert!(
-        !pane
-            .process_pty_bytes(pane_id, b"\x1b]0;buil")
-            .terminal_title_changed
-    );
-    assert!(
-        pane.process_pty_bytes(pane_id, b"ding\x07")
-            .terminal_title_changed
-    );
-    assert!(
-        !pane
-            .process_pty_bytes(pane_id, b"\x1b]2;building\x07")
-            .terminal_title_changed
-    );
-    assert!(
-        pane.process_pty_bytes(pane_id, b"\x1b]2;done\x07")
-            .terminal_title_changed
-    );
-}
-
-#[test]
 fn process_pty_bytes_surfaces_clipboard_writes_without_other_results() {
     let terminal = crate::ghostty::Terminal::new(80, 24, 100).unwrap();
     let pane = GhosttyPaneTerminal::new(terminal).unwrap();
@@ -1459,10 +1376,8 @@ fn process_pty_bytes_surfaces_clipboard_writes_without_other_results() {
     let result = pane.process_pty_bytes(PaneId::from_raw(1), b"output\x1b]52;c;Y2xpcGJvYXJk\x07");
 
     assert!(result.request_render);
-    assert_eq!(result.render_delay, None);
     assert_eq!(result.terminal_bells, 0);
     assert_eq!(result.clipboard_writes, vec![b"clipboard".to_vec()]);
-    assert_eq!(result.reported_cwd, None);
     assert!(result.terminal_responses.is_empty());
 }
 
@@ -1475,17 +1390,6 @@ fn seeded_history_clipboard_write_does_not_leak_into_live_output() {
     let result = pane.process_pty_bytes(PaneId::from_raw(1), b"live output");
 
     assert!(result.clipboard_writes.is_empty());
-}
-
-#[test]
-fn seeded_history_pwd_does_not_leak_into_live_output() {
-    let terminal = crate::ghostty::Terminal::new(80, 24, 100).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
-    pane.seed_history_ansi("\x1b]7;file:///tmp/restored\x07");
-
-    let result = pane.process_pty_bytes(PaneId::from_raw(1), b"live output");
-
-    assert_eq!(result.reported_cwd, None);
 }
 
 fn expected_xtgettcap_response(cap_hex: &str, value: Option<&[u8]>) -> Bytes {
@@ -1579,7 +1483,7 @@ fn cursor_shape_tracker_handles_split_decscusr_sequences() {
 }
 
 #[test]
-fn cursor_state_reports_live_position_and_visibility_without_render_delay() {
+fn cursor_state_reports_live_position_and_visibility() {
     let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
     let pane = GhosttyPaneTerminal::new(terminal).unwrap();
     let pane_id = PaneId::from_raw(1);
@@ -1587,7 +1491,7 @@ fn cursor_state_reports_live_position_and_visibility_without_render_delay() {
     pane.process_pty_bytes(pane_id, b"x");
     let result = pane.process_pty_bytes(pane_id, b"\x1b[6;21H");
 
-    assert_eq!(result.render_delay, None);
+    assert!(result.request_render);
     assert_eq!(
         pane.cursor_state()
             .map(|cursor| (cursor.x, cursor.y, cursor.visible)),
@@ -1595,83 +1499,8 @@ fn cursor_state_reports_live_position_and_visibility_without_render_delay() {
     );
 
     let hidden = pane.process_pty_bytes(pane_id, b"\x1b[?25l");
-    assert_eq!(hidden.render_delay, None);
+    assert!(hidden.request_render);
     assert!(!pane.cursor_state().unwrap().visible);
-}
-
-#[test]
-fn host_terminal_theme_restore_probe_skips_when_no_transient_override() {
-    let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
-    let core = pane.core.lock().unwrap();
-
-    assert!(!should_probe_host_terminal_theme_restore(&core));
-}
-
-#[test]
-fn host_terminal_theme_restore_probe_skips_when_host_theme_unknown() {
-    let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
-    {
-        let mut core = pane.core.lock().unwrap();
-        core.theme.transient_owner_pgid = Some(42);
-    }
-    let core = pane.core.lock().unwrap();
-
-    assert!(!should_probe_host_terminal_theme_restore(&core));
-}
-
-#[test]
-fn host_terminal_theme_restore_probe_skips_on_alternate_screen() {
-    let mut terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
-    terminal.write(b"\x1b[?1049h");
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
-    {
-        let mut core = pane.core.lock().unwrap();
-        core.theme.transient_owner_pgid = Some(42);
-        core.theme.host = crate::terminal::TerminalTheme {
-            foreground: Some(crate::terminal::RgbColor {
-                r: 0xaa,
-                g: 0xbb,
-                b: 0xcc,
-            }),
-            background: Some(crate::terminal::RgbColor {
-                r: 0x11,
-                g: 0x22,
-                b: 0x33,
-            }),
-            ..Default::default()
-        };
-    }
-    let core = pane.core.lock().unwrap();
-
-    assert!(!should_probe_host_terminal_theme_restore(&core));
-}
-
-#[test]
-fn host_terminal_theme_restore_probe_runs_when_restore_is_pending() {
-    let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
-    {
-        let mut core = pane.core.lock().unwrap();
-        core.theme.transient_owner_pgid = Some(42);
-        core.theme.host = crate::terminal::TerminalTheme {
-            foreground: Some(crate::terminal::RgbColor {
-                r: 0xaa,
-                g: 0xbb,
-                b: 0xcc,
-            }),
-            background: Some(crate::terminal::RgbColor {
-                r: 0x11,
-                g: 0x22,
-                b: 0x33,
-            }),
-            ..Default::default()
-        };
-    }
-    let core = pane.core.lock().unwrap();
-
-    assert!(should_probe_host_terminal_theme_restore(&core));
 }
 
 #[test]
@@ -3000,25 +2829,25 @@ fn synchronized_output_suppresses_intermediate_render_requests_until_batch_ends(
     let pane_terminal = GhosttyPaneTerminal::new(terminal).unwrap();
     let pane_id = PaneId::from_raw(1);
 
-    assert_eq!(pane_terminal.synchronized_output_state(), (false, 0));
-    pane_terminal.process_pty_bytes(pane_id, b"ordinary output");
-    assert_eq!(pane_terminal.synchronized_output_state(), (false, 0));
+    assert!(!pane_terminal.synchronized_output_state());
+    let ordinary = pane_terminal.process_pty_bytes(pane_id, b"ordinary output");
+    assert!(!ordinary.synchronized_output);
 
     let begin = pane_terminal.process_pty_bytes(pane_id, b"\x1b[?2026h");
     assert!(!begin.request_render);
-    assert_eq!(pane_terminal.synchronized_output_state(), (true, 1));
+    assert!(begin.synchronized_output);
 
     let body = pane_terminal.process_pty_bytes(pane_id, b"hello");
     assert!(!body.request_render);
-    assert_eq!(pane_terminal.synchronized_output_state(), (true, 1));
+    assert!(body.synchronized_output);
 
     let end = pane_terminal.process_pty_bytes(pane_id, b"\x1b[?2026l");
     assert!(end.request_render);
-    assert_eq!(pane_terminal.synchronized_output_state(), (false, 2));
+    assert!(!end.synchronized_output);
 }
 
 #[test]
-fn kitty_graphics_write_requests_render_with_settle_backstop() {
+fn kitty_graphics_write_respects_synchronized_output() {
     let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
     let pane_terminal = GhosttyPaneTerminal::new(terminal).unwrap();
     let pane_id = PaneId::from_raw(1);
@@ -3027,12 +2856,11 @@ fn kitty_graphics_write_requests_render_with_settle_backstop() {
     let result = pane_terminal.process_pty_bytes(pane_id, image);
 
     assert!(result.request_render);
-    assert_eq!(result.render_delay, Some(KITTY_GRAPHICS_REDRAW_SETTLE));
 
     pane_terminal.process_pty_bytes(pane_id, b"\x1b[?2026h");
     let synchronized = pane_terminal.process_pty_bytes(pane_id, image);
     assert!(!synchronized.request_render);
-    assert_eq!(synchronized.render_delay, None);
+    assert!(synchronized.synchronized_output);
 }
 
 #[test]
@@ -3378,14 +3206,9 @@ fn live_effects_discard_restored_callbacks_and_drain_once() {
     );
     assert_eq!(live.terminal_bells, 2);
     assert_eq!(live.clipboard_writes, vec![b"live".to_vec()]);
-    assert_eq!(
-        live.reported_cwd,
-        Some(std::path::PathBuf::from("/tmp/latest"))
-    );
     let drained = pane.process_pty_bytes(id, b"");
     assert_eq!(drained.terminal_bells, 0);
     assert!(drained.clipboard_writes.is_empty());
-    assert_eq!(drained.reported_cwd, None);
 }
 
 #[test]
@@ -3567,7 +3390,7 @@ fn child_default_color_reset_restores_cached_host_color() {
         ..Default::default()
     });
     pane.process_pty_bytes(pane_id, b"\x1b]111\x07");
-    assert!(!pane.has_transient_default_color_override());
+    assert!(!pane.core.lock().unwrap().theme.child_background_changed);
 
     let result = pane.process_pty_bytes(pane_id, b"\x1b]11;?\x07");
     assert_eq!(

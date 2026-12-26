@@ -522,7 +522,6 @@ const MAX_CLIPBOARD_BYTES: usize = 6 * 1024 * 1024;
 struct TerminalCallbackState {
     write_pty: Option<Box<WritePtyCallback>>,
     bell_count: u16,
-    pwd_changes: Vec<Vec<u8>>,
     clipboard_writes: Vec<Vec<u8>>,
     size_report: ffi::GhosttySizeReportSize,
     color_scheme: Option<ColorScheme>,
@@ -684,30 +683,6 @@ unsafe fn borrowed_bytes<'a>(value: ffi::GhosttyString) -> Option<&'a [u8]> {
         // SAFETY: the callback contract keeps pointer and length valid until return.
         Some(unsafe { slice::from_raw_parts(value.ptr, value.len) })
     }
-}
-
-unsafe extern "C" fn pwd_changed_trampoline(terminal: ffi::GhosttyTerminal, userdata: *mut c_void) {
-    if terminal.is_null() || userdata.is_null() {
-        return;
-    }
-    let mut pwd = ffi::GhosttyString::default();
-    let result = unsafe {
-        ffi::ghostty_terminal_get(
-            terminal,
-            ffi::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_PWD,
-            (&mut pwd as *mut ffi::GhosttyString).cast(),
-        )
-    };
-    if result != ffi::GhosttyResult_GHOSTTY_SUCCESS || (pwd.ptr.is_null() && pwd.len != 0) {
-        return;
-    }
-    let bytes = if pwd.len == 0 {
-        Vec::new()
-    } else {
-        unsafe { slice::from_raw_parts(pwd.ptr, pwd.len) }.to_vec()
-    };
-    let state = unsafe { &mut *(userdata.cast::<TerminalCallbackState>()) };
-    state.pwd_changes.push(bytes);
 }
 
 fn install_png_decoder_once() {
@@ -952,12 +927,6 @@ impl Terminal {
             .into_result()?;
             ffi::ghostty_terminal_set(
                 terminal.raw,
-                ffi::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_PWD_CHANGED,
-                (pwd_changed_trampoline as *const ()).cast(),
-            )
-            .into_result()?;
-            ffi::ghostty_terminal_set(
-                terminal.raw,
                 ffi::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE,
                 clipboard_callback.map_or(ptr::null(), |callback| (callback as *const ()).cast()),
             )
@@ -1175,10 +1144,6 @@ impl Terminal {
 
     pub fn take_bell_count(&mut self) -> u16 {
         mem::take(&mut self.callback_state.bell_count)
-    }
-
-    pub fn take_pwd_changes(&mut self) -> Vec<Vec<u8>> {
-        mem::take(&mut self.callback_state.pwd_changes)
     }
 
     pub fn take_clipboard_writes(&mut self) -> Vec<Vec<u8>> {
@@ -4277,7 +4242,7 @@ mod tests {
     }
 
     #[test]
-    fn terminal_callbacks_report_pty_responses_and_pwd_changes() {
+    fn terminal_callbacks_report_pty_responses() {
         let mut terminal = Terminal::new(8, 3, 100).unwrap();
         let responses = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
         let sink = responses.clone();
@@ -4290,7 +4255,6 @@ mod tests {
         let output = responses.lock().unwrap().clone();
         assert!(!output.is_empty());
         assert!(String::from_utf8_lossy(&output).contains("R"));
-        assert_eq!(terminal.take_pwd_changes(), [b"file:///tmp/herdr".to_vec()]);
     }
 
     #[test]

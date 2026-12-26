@@ -46,11 +46,6 @@ impl TerminalTheme {
         self.palette[usize::from(index)] = Some(color);
         self
     }
-
-    #[cfg(test)]
-    pub fn is_empty(self) -> bool {
-        self.foreground.is_none() && self.background.is_none()
-    }
 }
 
 pub const HOST_COLOR_QUERY_SEQUENCE: &str = "\x1b]10;?\x1b\\\x1b]11;?\x1b\\";

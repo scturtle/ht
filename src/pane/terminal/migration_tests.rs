@@ -16,7 +16,6 @@ struct Effects {
     replies: Vec<u8>,
     clipboard: Vec<Vec<u8>>,
     bells: u32,
-    cwd: Vec<std::path::PathBuf>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -30,7 +29,6 @@ struct Observation {
     visible: String,
     recent: TerminalReadSnapshot,
     detection: String,
-    title: Option<String>,
 }
 
 impl Harness {
@@ -45,17 +43,12 @@ impl Harness {
     }
 
     fn write(&mut self, bytes: &[u8]) {
-        self.write_from_process(0, bytes);
-    }
-
-    fn write_from_process(&mut self, _shell_pid: u32, bytes: &[u8]) {
         let result = self.pane.process_pty_bytes(PaneId::from_raw(1), bytes);
         for reply in result.terminal_responses {
             self.effects.replies.extend_from_slice(&reply);
         }
         self.effects.clipboard.extend(result.clipboard_writes);
         self.effects.bells += u32::from(result.terminal_bells);
-        self.effects.cwd.extend(result.reported_cwd);
     }
 
     fn resize(&mut self, width: u16, height: u16) {
@@ -106,16 +99,12 @@ impl Harness {
             visible: self.pane.visible_text(),
             recent: self.pane.recent_text_snapshot(32),
             detection: self.pane.detection_text(),
-            title: self.pane.terminal_title(),
         }
     }
 }
 
 #[test]
 fn primary_screen_replay_honors_ed3_for_droid_at_chunk_boundaries() {
-    // Replay is process-independent in the presentation-only terminal.
-    let pid = 0;
-
     for clear in ["\x1b[3J", "\x1b[?3J"] {
         let prefix = format!("\x1b[?2026h\x1b[2J{clear}\x1b[H");
         let frame = |label: &str| {
@@ -134,16 +123,16 @@ fn primary_screen_replay_honors_ed3_for_droid_at_chunk_boundaries() {
             for split in 0..=prefix.len() {
                 let mut harness = Harness::new(80, 24);
                 for bytes in old.as_bytes().chunks(chunk_size) {
-                    harness.write_from_process(pid, bytes);
+                    harness.write(bytes);
                 }
                 assert!(harness
                     .pane
                     .recent_text_snapshot(256)
                     .text
                     .contains("old-00"));
-                harness.write_from_process(pid, &new.as_bytes()[..split]);
+                harness.write(&new.as_bytes()[..split]);
                 for bytes in new.as_bytes()[split..].chunks(chunk_size) {
-                    harness.write_from_process(pid, bytes);
+                    harness.write(bytes);
                 }
                 let recent = harness.pane.recent_text_snapshot(256).text;
                 assert!(recent.contains("new-54"), "redraw must complete");

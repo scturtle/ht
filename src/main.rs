@@ -150,22 +150,19 @@ fn take_core_session(args: &mut Vec<String>) -> io::Result<Option<String>> {
 }
 
 fn main() -> io::Result<()> {
-    let args = args_as_utf8(std::env::args_os())
+    let mut args = args_as_utf8(std::env::args_os())
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-    let mut args = args;
     if let Some(home) = take_core_home(&mut args)? {
         session::set_data_dir(home);
     }
     if let Some(session_name) = take_core_session(&mut args)? {
         session::set_core_session(session_name);
     }
-    let args = args;
-    let tail = &args[1..];
-    match tail {
+    match &args[1..] {
         [] => {}
         [flag] if flag == "--core" => {}
         [flag] if flag == "--help" || flag == "-h" || flag == "help" => {
-            println!("ht — existing TUI, powered exclusively by herdr-core\n\nUsage: ht [--core] [--core-home <dir>] [--core-session <name>]\n       ht --version | --default-config\n       ht config check | config reset-keys\n\nCore executable: HERDR_CORE_BIN (default: herdr-core)\nCore home (client state): --core-home <dir>\nCore session: --core-session <name> (default: default, the session hc uses)\nThe default Core starts if needed. HC_SOCKET attaches only (cannot combine with --core-session).\nLayout: herdr-app\nState source: OSC 7501 only; unreported programs have no agent state.\n\nLegacy server, --remote, --machine, --session, direct attach, integration installers, and socket CLI commands are unavailable. There is no old-runtime fallback.");
+            println!("ht — existing TUI, powered exclusively by herdr-core\n\nUsage: ht [--core] [--core-home <dir>] [--core-session <name>]\n       ht --version | --default-config\n       ht config check | config reset-keys\n\nCore executable: HERDR_CORE_BIN (default: herdr-core)\nCore home (client state): --core-home <dir>\nCore session: --core-session <name> (default: default, the session hc uses)\nCore starts if needed. HC_SOCKET selects a socket (cannot combine with --core-session).\nLayout: herdr-app\nState source: OSC 7501 only; unreported programs have no agent state.\n\nLegacy server, --remote, --machine, --session, direct attach, integration installers, and socket CLI commands are unavailable. There is no old-runtime fallback.");
             return Ok(());
         }
         [flag] if flag == "--version" || flag == "-V" => {
@@ -193,9 +190,6 @@ fn main() -> io::Result<()> {
             std::process::exit(2)
         }
     }
-    // Loading here surfaces configuration diagnostics before the client starts;
-    // the client re-reads the live configuration itself.
-    let _ = config::Config::load();
     client::run_core_client()
 }
 

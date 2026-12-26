@@ -18,10 +18,6 @@ impl GhosttyPaneTerminal {
         cell_height_px: u32,
     ) -> Vec<Bytes> {
         if let Ok(mut core) = self.core.lock() {
-            let synchronized_output_before = core
-                .terminal
-                .mode_get(crate::ghostty::MODE_SYNCHRONIZED_OUTPUT)
-                .unwrap_or(false);
             let offset_from_bottom = core
                 .terminal
                 .scrollbar()
@@ -52,13 +48,6 @@ impl GhosttyPaneTerminal {
             let _ = core
                 .terminal
                 .resize(cols, rows, cell_width_px, cell_height_px);
-            let synchronized_output_after = core
-                .terminal
-                .mode_get(crate::ghostty::MODE_SYNCHRONIZED_OUTPUT)
-                .unwrap_or(false);
-            if synchronized_output_after != synchronized_output_before {
-                core.synchronized_output_epoch = core.synchronized_output_epoch.wrapping_add(1);
-            }
             let terminal_responses = self.drain_pending_pty_responses();
 
             let bottom_is_blank = ghostty_detection_text(&core.terminal)

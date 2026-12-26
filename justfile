@@ -14,7 +14,7 @@ vendor-libghostty:
 # Unit and contract tests (needs cargo-nextest, see README)
 test:
     {{python}} tests/core-tui/test-harness.py
-    cargo nextest run --locked --target {{musl_target}} --status-level fail --final-status-level fail --failure-output final --success-output never
+    cargo nextest run --locked --target {{musl_target}} --no-tests fail --status-level fail --final-status-level fail --failure-output final --success-output never
     just arch-test
     just vendor-test
 
@@ -26,9 +26,9 @@ arch-test:
 vendor-test:
     {{python}} -m unittest scripts.test_vendor_libghostty_vt
 
-# Run one nextest filter, e.g. `just test-one codex_stale_working`
+# Run one nextest filter, e.g. `just test-one only_agent_state_changes`
 test-one filter:
-    cargo nextest run --locked --target {{musl_target}} "{{filter}}" --status-level fail --final-status-level fail --failure-output final --success-output never
+    cargo nextest run --locked --target {{musl_target}} --no-tests fail "{{filter}}" --status-level fail --final-status-level fail --failure-output final --success-output never
 
 # Build the pinned local Core; never installs and never restarts a running Core.
 build-core:
@@ -78,17 +78,18 @@ install: build build-core
     @echo "herdr-core -> {{justfile_directory()}}/.local/hc/bin/herdr-core"
     @echo "hc         -> herdr-core (existing alias)"
 
+# Run ignored profiles serially and fail if a renamed filter no longer matches.
+_profile filter:
+    cargo nextest run --release --locked --target {{musl_target}} --bin ht --no-tests fail --run-ignored only --no-capture "{{filter}}"
+
 # Profile one visible pane as active-tab membership and background tabs scale
-bench-render-scale:
-    cargo test --release --locked --target {{musl_target}} --bin ht render_scale_profile -- --ignored --nocapture --test-threads=1
+bench-render-scale: (_profile "render_scale_profile")
 
 # Test-only stage clocks; no profiling checks or timers enter production rendering.
-bench-render-stages:
-    cargo test --release --locked --target {{musl_target}} --bin ht render_stage_profile -- --ignored --nocapture --test-threads=1
+bench-render-stages: (_profile "render_stage_profile")
 
-# Profile full and retained text, static-image, and unchanged-image updates.
-bench-retained-graphics:
-    cargo test --release --locked --target {{musl_target}} --bin ht render_scale_profile_retained_graphics -- --ignored --nocapture --test-threads=1
+# Profile full and retained text and static-image updates.
+bench-retained-graphics: (_profile "render_scale_profile_retained_graphics")
 
 # Print default config
 default-config:

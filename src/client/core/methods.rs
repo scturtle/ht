@@ -49,14 +49,20 @@ impl Session {
     fn execute(&mut self, method: actions::Action) -> io::Result<actions::ActionResult> {
         use actions::{Action as M, ActionResult as R};
         match method {
-            M::WorkspaceCreate(_)
-            | M::WorkspaceFocus(_)
-            | M::WorkspaceRename(_)
-            | M::WorkspaceClose(_)
-            | M::TabCreate(_)
-            | M::TabFocus(_)
-            | M::TabRename(_)
-            | M::TabMove(_) => self.organization_action(method),
+            M::WorkspaceCreate(p) => self.create_app_workspace(p),
+            M::WorkspaceFocus(p) => {
+                self.model.focus_workspace(&p.workspace_id)?;
+                Ok(R::Ok {})
+            }
+            M::WorkspaceRename(p) => self.rename_app_workspace(p),
+            M::WorkspaceClose(p) => self.close_app_workspace(p),
+            M::TabCreate(p) => self.create_app_tab(p),
+            M::TabFocus(p) => {
+                self.model.focus_tab(&p.tab_id)?;
+                Ok(R::Ok {})
+            }
+            M::TabRename(p) => self.rename_app_tab(p),
+            M::TabMove(p) => self.move_app_tab(p),
             M::PaneFocus(p) => {
                 let id = self.target(&p.pane_id)?;
                 self.model.focus(id)?;
@@ -214,11 +220,7 @@ impl Session {
                 };
                 if focus_change && self.model.revision != before {
                     self.snapshot_dirty = true;
-                    if let Err(error) = self
-                        .sync_views()
-                        .and_then(|()| self.focus())
-                        .and_then(|()| self.save())
-                    {
+                    if let Err(error) = self.sync_views().and_then(|()| self.save()) {
                         result = Err(io::Error::new(error.kind(), format!("layout/focus changed, but presentation synchronization failed: {error}")));
                     }
                 }

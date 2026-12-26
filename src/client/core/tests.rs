@@ -575,6 +575,7 @@ fn render_scale_profile_core() {
             }
         }
         let mut renderer = view::Renderer::new().unwrap();
+        renderer.set_cell_size((8, 16));
         let size = SurfaceSize {
             cols: 120,
             rows: 40,
@@ -599,11 +600,58 @@ fn render_scale_profile_core() {
 }
 
 #[test]
+#[ignore = "manual retained-image profile; run just bench-retained-graphics"]
+fn render_scale_profile_retained_graphics() {
+    let size = SurfaceSize {
+        cols: 120,
+        rows: 40,
+    };
+    for count in [1, 15] {
+        let (mut model, mut views) = fixture(count);
+        let id = model.focused().unwrap();
+        let mut renderer = view::Renderer::new().unwrap();
+        renderer.set_cell_size((8, 16));
+        for image in [false, true] {
+            if image {
+                views.get_mut(&id).unwrap().process_output(
+                    id,
+                    b"\x1b[H\x1b_Ga=T,f=32,i=1,p=1,s=1,v=1,c=8,r=4,q=2;/wAA/w==\x1b\\",
+                );
+            }
+            let first = renderer.compose(&model, &views, size).unwrap();
+            assert_eq!(first.graphics.assets.len(), usize::from(image));
+            let steady = renderer.compose(&model, &views, size).unwrap();
+            assert_eq!(steady.graphics.placements.len(), usize::from(image));
+            assert!(steady.graphics.assets.is_empty());
+            for retained in [false, true] {
+                let start = Instant::now();
+                for _ in 0..200 {
+                    let surface = if retained {
+                        model.revision += 1;
+                        renderer.retain_projection(&model).unwrap()
+                    } else {
+                        renderer.compose(&model, &views, size).unwrap()
+                    };
+                    assert_eq!(surface.graphics.placements, steady.graphics.placements);
+                    assert!(surface.graphics.assets.is_empty());
+                    std::hint::black_box(surface);
+                }
+                eprintln!(
+                    "core_graphics panes={count} image={image} retained={retained} mean_us={:.2}",
+                    start.elapsed().as_secs_f64() * 1e6 / 200.0
+                );
+            }
+        }
+    }
+}
+
+#[test]
 #[ignore = "explicit render-stage profiling, no production instrumentation"]
 fn render_stage_profile() {
     for count in [1, 15] {
         let (model, views) = fixture(count);
         let mut renderer = view::Renderer::new().unwrap();
+        renderer.set_cell_size((8, 16));
         let size = SurfaceSize {
             cols: 120,
             rows: 40,
