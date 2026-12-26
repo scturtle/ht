@@ -377,6 +377,8 @@ pub struct GraphicsAsset {
 pub struct GraphicsPlacement {
     pub asset: GraphicsAssetKey,
     pub logical_placement_id: u32,
+    /// Native-size images occupy cols/rows cells but need not fill them.
+    pub native_size: bool,
     pub x: u16,
     pub y: u16,
     pub cols: u32,

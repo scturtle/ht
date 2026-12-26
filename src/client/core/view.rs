@@ -452,7 +452,7 @@ impl Renderer {
                     &self.delivery,
                     limit,
                 );
-            frozen.graphics(area, &mut scene, &mut delivery);
+            frozen.graphics(area, self.cell_size, &mut scene, &mut delivery);
             (scene, delivery)
         } else {
             let (scene, delivery, _) = crate::kitty_graphics::surface::collect_scene(

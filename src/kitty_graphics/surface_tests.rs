@@ -42,6 +42,7 @@ fn scene(asset: GraphicsAsset, x: u16, y: u16) -> GraphicsScene {
         placements: vec![GraphicsPlacement {
             asset: asset.key.clone(),
             logical_placement_id: 3,
+            native_size: false,
             x,
             y,
             cols: 1,
@@ -302,7 +303,10 @@ fn placed_pieces(bytes: &[u8]) -> Vec<String> {
     pieces
 }
 
-fn encode_with_cover(graphics: GraphicsScene, covers: &[Rect]) -> (ClientState, Vec<String>) {
+pub(super) fn encode_with_cover(
+    graphics: GraphicsScene,
+    covers: &[Rect],
+) -> (ClientState, Vec<String>) {
     let mut state = ClientState::default();
     state.set_scope("crop");
     let _ = state.take_pending_cleanup();

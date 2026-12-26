@@ -266,6 +266,8 @@ struct KittyImageFingerprintEntry {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KittyPlacementRenderInfo {
+    /// Neither c nor r was requested: the cell grid only bounds the pixels.
+    pub native_size: bool,
     pub pixel_width: u32,
     pub pixel_height: u32,
     pub grid_cols: u32,
@@ -2143,6 +2145,8 @@ impl Terminal {
             data,
             source_file,
             render: KittyPlacementRenderInfo {
+                native_size: kitty_placement_u32(iterator, KITTY_PLACEMENT_DATA_COLUMNS)? == 0
+                    && kitty_placement_u32(iterator, KITTY_PLACEMENT_DATA_ROWS)? == 0,
                 pixel_width: raw_info.pixel_width,
                 pixel_height: raw_info.pixel_height,
                 grid_cols: raw_info.grid_cols,
@@ -2619,6 +2623,7 @@ fn kitty_virtual_placement_geometry(
         x_offset: 0,
         y_offset: 0,
         render: KittyPlacementRenderInfo {
+            native_size: false,
             pixel_width: visible_cols.saturating_mul(cell_width).max(1),
             pixel_height: visible_rows.saturating_mul(cell_height).max(1),
             grid_cols: visible_cols,

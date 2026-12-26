@@ -7,8 +7,8 @@ use super::output::GraphicsOutput;
 use ratatui::layout::Rect;
 
 use super::{
-    clipped_placement, encode_graphics_output, HostCellSize, HostGraphicsCache, HostPlacement,
-    HostSourceKey, ImageSignature,
+    clipped_placement, encode_graphics_output, source_span, HostCellSize, HostGraphicsCache,
+    HostPlacement, HostSourceKey, ImageSignature,
 };
 use crate::ghostty::{KittyImagePlacement, KittyPlacementRenderInfo};
 use crate::layout::PaneId;
@@ -304,6 +304,7 @@ pub(crate) fn collect_scene_with_limit(
         placements.push(GraphicsPlacement {
             asset,
             logical_placement_id: placement.placement.placement_id,
+            native_size: clipped.native_size,
             x: clipped.x,
             y: clipped.y,
             cols: clipped.cols,
@@ -630,19 +631,22 @@ impl ClientState {
             .iter()
             .zip(pieces)
             .flat_map(|(&(placement, origin), pieces)| {
-                pieces.into_iter().enumerate().map(move |(index, piece)| {
-                    let mut host = client_host_piece(
-                        &this.scope,
-                        placement,
-                        origin,
-                        cell_size,
-                        piece,
-                        index as u32,
-                    );
-                    host.host_image_id = Some(this.image_id(&placement.asset));
-                    host.raw_data = this.assets.get(&placement.asset).map(Arc::clone);
-                    host
-                })
+                pieces
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(move |(index, piece)| {
+                        let mut host = client_host_piece(
+                            &this.scope,
+                            placement,
+                            origin,
+                            cell_size,
+                            piece,
+                            index as u32,
+                        )?;
+                        host.host_image_id = Some(this.image_id(&placement.asset));
+                        host.raw_data = this.assets.get(&placement.asset).map(Arc::clone);
+                        Some(host)
+                    })
             })
             .collect::<Vec<_>>();
         let mut output = GraphicsOutput::from_bytes(bytes);
@@ -660,6 +664,44 @@ fn native_host_image_id(scope: &str, key: &GraphicsAssetKey) -> u32 {
     0x4000_0000 | (hasher.finish() as u32 & 0x1fff_ffff)
 }
 
+impl GraphicsPlacement {
+    /// Source ranges relative to the placement's crop, shared by host
+    /// overlay pieces and temporarily cropped synchronized frames.
+    pub(crate) fn source_columns(&self, start: u32, cols: u32, cell: HostCellSize) -> (u32, u32) {
+        let width = if self.source_width == 0 {
+            self.asset.image_width
+        } else {
+            self.source_width
+        };
+        source_span(
+            start,
+            cols,
+            self.cols,
+            cell.width_px,
+            self.x_offset,
+            width,
+            self.native_size,
+        )
+    }
+
+    pub(crate) fn source_rows(&self, start: u32, rows: u32, cell: HostCellSize) -> (u32, u32) {
+        let height = if self.source_height == 0 {
+            self.asset.image_height
+        } else {
+            self.source_height
+        };
+        source_span(
+            start,
+            rows,
+            self.rows,
+            cell.height_px,
+            self.y_offset,
+            height,
+            self.native_size,
+        )
+    }
+}
+
 fn client_host_piece(
     scope: &str,
     placement: &GraphicsPlacement,
@@ -667,33 +709,13 @@ fn client_host_piece(
     cell_size: HostCellSize,
     piece: GridPiece,
     piece_index: u32,
-) -> HostPlacement {
-    let source_width = if placement.source_width == 0 {
-        placement.asset.image_width
-    } else {
-        placement.source_width
-    };
-    let source_height = if placement.source_height == 0 {
-        placement.asset.image_height
-    } else {
-        placement.source_height
-    };
-    let (source_x, piece_source_width) = piece_source_span(
-        piece.col,
-        piece.cols,
-        placement.cols,
-        cell_size.width_px,
-        placement.x_offset,
-        source_width,
-    );
-    let (source_y, piece_source_height) = piece_source_span(
-        piece.row,
-        piece.rows,
-        placement.rows,
-        cell_size.height_px,
-        placement.y_offset,
-        source_height,
-    );
+) -> Option<HostPlacement> {
+    let (source_x, piece_source_width) = placement.source_columns(piece.col, piece.cols, cell_size);
+    let (source_y, piece_source_height) = placement.source_rows(piece.row, piece.rows, cell_size);
+    if piece_source_width == 0 || piece_source_height == 0 {
+        // A different host cell size can put a piece past the last native pixel.
+        return None;
+    }
     let source_key = HostSourceKey::ClientSurface {
         scope: scope.to_owned(),
         source: placement.asset.source.clone(),
@@ -707,7 +729,7 @@ fn client_host_piece(
     let pane_id = PaneId::from_raw((raw as u32).max(1));
     let cols = piece.cols.min(u32::from(u16::MAX)) as u16;
     let rows = piece.rows.min(u32::from(u16::MAX)) as u16;
-    HostPlacement {
+    Some(HostPlacement {
         raw_data: None,
         pane_id,
         host_image_id: None,
@@ -748,8 +770,17 @@ fn client_host_piece(
             source_file: None,
             data: Vec::new(),
             render: KittyPlacementRenderInfo {
-                pixel_width: piece.cols.saturating_mul(cell_size.width_px),
-                pixel_height: piece.rows.saturating_mul(cell_size.height_px),
+                native_size: placement.native_size,
+                pixel_width: if placement.native_size {
+                    piece_source_width
+                } else {
+                    piece.cols.saturating_mul(cell_size.width_px)
+                },
+                pixel_height: if placement.native_size {
+                    piece_source_height
+                } else {
+                    piece.rows.saturating_mul(cell_size.height_px)
+                },
                 grid_cols: piece.cols,
                 grid_rows: piece.rows,
                 viewport_col: 0,
@@ -761,34 +792,7 @@ fn client_host_piece(
             },
         },
         scrollback_offset: placement.scrollback_offset,
-    }
-}
-
-/// Maps a piece's cells onto the source pixels shown there. The leading pixel
-/// offset shrinks the image inside its cells, and cuts use absolute boundaries so
-/// adjacent pieces share exact source edges.
-fn piece_source_span(
-    start_cell: u32,
-    cells: u32,
-    total_cells: u32,
-    cell_px: u32,
-    offset: u32,
-    source_len: u32,
-) -> (u32, u32) {
-    let display = u64::from(total_cells) * u64::from(cell_px);
-    let offset = u64::from(offset).min(display.saturating_sub(1));
-    let edge = |cell: u32| {
-        let pixel = (u64::from(cell) * u64::from(cell_px)).max(offset);
-        ((pixel - offset) * u64::from(source_len) / (display - offset).max(1)) as u32
-    };
-    let start = edge(start_cell);
-    let end = edge(start_cell + cells);
-    if end > start {
-        (start, end - start)
-    } else {
-        // An upscaled sliver still needs one source pixel; zero means "whole image".
-        (start.min(source_len.saturating_sub(1)), 1)
-    }
+    })
 }
 
 fn image_signature_from_asset(key: &GraphicsAssetKey) -> ImageSignature {

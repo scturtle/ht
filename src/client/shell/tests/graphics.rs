@@ -23,6 +23,7 @@ fn image(pane_id: &str, x: u16, y: u16, id: u32) -> (GraphicsAsset, GraphicsPlac
         GraphicsPlacement {
             asset: key,
             logical_placement_id: id,
+            native_size: false,
             x,
             y,
             cols: 1,

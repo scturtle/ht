@@ -621,6 +621,27 @@ fn reserved_graphics_slots_do_not_upload_or_spin_on_unrepresentable_assets() {
 }
 
 #[test]
+fn synchronized_native_image_clips_at_the_pixel_edge_of_the_last_cell() {
+    let (mut s, ids) = fixture(1);
+    let id = ids[0];
+    s.views.get_mut(&id).unwrap().display_cells(8, 16);
+    data(
+        &mut s,
+        id,
+        b"\x1b[1;40H\x1b_Ga=T,f=24,i=1,p=1,s=4,v=1,X=7,q=2;////////////////\x1b\\",
+    );
+    let before = surface(&mut s).unwrap();
+    assert_eq!(before.graphics.placements[0].cols, 2);
+    data(&mut s, id, b"\x1b[?2026h\x1b[2J");
+    s.size.cols = 40;
+    s.dirty = true;
+    let held = surface(&mut s).unwrap();
+    let patch = &held.graphics.placements[0];
+    assert_eq!((patch.cols, patch.source_width, patch.x_offset), (1, 1, 7));
+    assert!(held.graphics.assets.is_empty());
+}
+
+#[test]
 fn synchronized_image_clips_and_restores_with_latest_pane_geometry() {
     let (mut s, ids) = fixture(1);
     let id = ids[0];

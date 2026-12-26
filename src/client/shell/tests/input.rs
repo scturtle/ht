@@ -107,6 +107,7 @@ fn client_shell_graphics_follow_final_shell_origin_and_local_overlay_visibility(
         placements: vec![crate::protocol::GraphicsPlacement {
             asset: key,
             logical_placement_id: 1,
+            native_size: false,
             x: 0,
             y: 0,
             cols: 1,

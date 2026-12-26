@@ -148,6 +148,7 @@ impl FrozenPane {
     pub fn graphics(
         &self,
         area: Rect,
+        cell: crate::kitty_graphics::HostCellSize,
         scene: &mut GraphicsScene,
         delivery: &mut crate::kitty_graphics::surface::DeliveryCache,
     ) {
@@ -167,12 +168,8 @@ impl FrozenPane {
             let mut clipped = p.clone();
             clipped.cols = p.cols.min(u32::from(area.width - p.x));
             clipped.rows = p.rows.min(u32::from(area.height - p.y));
-            clipped.source_width = ((u64::from(p.source_width) * u64::from(clipped.cols))
-                / u64::from(p.cols.max(1)))
-            .max(1) as u32;
-            clipped.source_height = ((u64::from(p.source_height) * u64::from(clipped.rows))
-                / u64::from(p.rows.max(1)))
-            .max(1) as u32;
+            clipped.source_width = p.source_columns(0, clipped.cols, cell).1;
+            clipped.source_height = p.source_rows(0, clipped.rows, cell).1;
             clipped.x += area.x;
             clipped.y += area.y;
             delivery.retain_committed(&clipped.asset);

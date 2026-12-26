@@ -67,6 +67,42 @@ fn an_uploaded_image_becomes_one_asset_and_one_placement_at_its_pane_origin() {
 }
 
 #[test]
+fn adjacent_pixel_patches_keep_their_native_size_and_cell_offsets() {
+    use super::tests::encode_with_cover;
+    use base64::Engine;
+
+    let pane = pane(20, 6);
+    // Like terminal-browser, join two patches inside a cell: the first ends
+    // at y=21, exactly where the second starts (row 2 plus five pixels).
+    let pixels = base64::engine::general_purpose::STANDARD.encode([255; 11 * 9 * 4]);
+    let output = format!(
+        "\x1b[H\x1b_Ga=T,f=32,s=11,v=9,i=7,p=1,C=1,X=3,Y=12,q=2;{pixels}\x1b\\\
+         \x1b[2;1H\x1b_Ga=p,i=7,p=2,C=1,X=3,Y=5,q=2;\x1b\\\
+         \x1b[4;1H\x1b_Ga=p,i=7,p=3,C=1,c=2,r=2,q=2;\x1b\\"
+    );
+    pane.process_pty_bytes(PaneId::from_raw(1), output.as_bytes());
+    let (scene, _) = collect_for(&pane, Rect::new(0, 0, 20, 6), &DeliveryCache::default());
+    let (_, pieces) = encode_with_cover(scene.clone(), &[]);
+    assert_eq!(
+        pieces,
+        [
+            "1;1 w=11,h=9,X=3,Y=12",
+            "2;1 w=11,h=9,X=3,Y=5",
+            "4;1 c=2,r=2,w=11,h=9",
+        ]
+    );
+
+    // Only four source pixels fit above the first row boundary. Hiding
+    // that row must not rescale the remaining five.
+    let (_, pieces) = encode_with_cover(scene, &[Rect::new(0, 0, 2, 1)]);
+    assert!(pieces.iter().any(|piece| piece == "2;1 y=4,w=11,h=5,X=3"));
+
+    let (cropped, _) = collect_for(&pane, Rect::new(0, 0, 1, 1), &DeliveryCache::default());
+    let (_, pieces) = encode_with_cover(cropped, &[]);
+    assert_eq!(pieces, ["1;1 w=5,h=4,X=3,Y=12"]);
+}
+
+#[test]
 fn a_pane_leaving_the_surface_retains_its_delivered_image() {
     let pane = pane(20, 5);
     pane.process_pty_bytes(PaneId::from_raw(1), UPLOAD);

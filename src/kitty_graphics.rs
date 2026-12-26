@@ -1,6 +1,5 @@
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
-use std::fmt::Write as FmtWrite;
 use std::hash::{Hash, Hasher};
 use std::io::Write;
 
@@ -68,18 +67,9 @@ pub(crate) struct ImageSignature {
     data_fingerprint: u64,
 }
 
-#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PlacementSignature {
-    x: u16,
-    y: u16,
-    cols: u32,
-    rows: u32,
-    source_x: u32,
-    source_y: u32,
-    source_width: u32,
-    source_height: u32,
-    x_offset: u32,
-    y_offset: u32,
+    clipped: ClippedPlacement,
     z: i32,
     scrollback_offset: u32,
 }
@@ -90,6 +80,7 @@ struct ClippedPlacement {
     y: u16,
     cols: u32,
     rows: u32,
+    native_size: bool,
     source_x: u32,
     source_y: u32,
     source_width: u32,
@@ -125,8 +116,11 @@ fn encode_placement_update(
     let placement_id = host_placement_id(&placement.source_key, &placement.placement);
     let key = (host_id, placement_id);
     let image_signature = image_signature(placement, format_code);
-    let placement_signature =
-        placement_signature(clipped, placement.placement.z, placement.scrollback_offset);
+    let placement_signature = PlacementSignature {
+        clipped,
+        z: placement.placement.z,
+        scrollback_offset: placement.scrollback_offset,
+    };
     let image_current = cache.images.get(&host_id) == Some(&image_signature);
     let placement_current = cache.placements.get(&key) == Some(&placement_signature)
         && (!cache.replay_placements || cache.replayed_placements.contains(&key));
@@ -398,15 +392,18 @@ fn encode_display_placement(
     z: i32,
 ) {
     let _ = queue!(out, cursor::MoveTo(clipped.x, clipped.y));
-    let mut control = format!(
-        "a=p,i={host_id},p={host_placement_id},c={},r={},z={z},C=1,q=2",
-        clipped.cols, clipped.rows,
-    );
-    append_placement_controls(&mut control, clipped);
-    let _ = write!(out, "\x1b_G{control};\x1b\\");
+    let _ = write!(out, "\x1b_Ga=p,i={host_id},p={host_placement_id}");
+    // c/r tell kitty to stretch to the cell edges. Pixel patches can meet
+    // anywhere inside a cell, so their rounded bounds must stay local.
+    if !clipped.native_size {
+        let _ = write!(out, ",c={},r={}", clipped.cols, clipped.rows);
+    }
+    let _ = write!(out, ",z={z},C=1,q=2");
+    append_placement_controls(out, clipped);
+    out.extend_from_slice(b";\x1b\\");
 }
 
-fn append_placement_controls(control: &mut String, clipped: ClippedPlacement) {
+fn append_placement_controls(control: &mut Vec<u8>, clipped: ClippedPlacement) {
     if clipped.source_x > 0 {
         let _ = write!(control, ",x={}", clipped.source_x);
     }
@@ -436,7 +433,8 @@ fn clipped_placement(placement: &HostPlacement) -> Option<(ClippedPlacement, u32
         );
         return None;
     }
-    let render = placement.placement.render;
+    let image = &placement.placement;
+    let render = image.render;
     if render.grid_cols == 0 || render.grid_rows == 0 {
         tracing::debug!(
             grid_cols = render.grid_cols,
@@ -445,7 +443,7 @@ fn clipped_placement(placement: &HostPlacement) -> Option<(ClippedPlacement, u32
         );
         return None;
     }
-    let format_code = kitty_format_code(placement.placement.format);
+    let format_code = kitty_format_code(image.format);
 
     let left_clip_cells = if render.viewport_col < 0 {
         render.viewport_col.saturating_neg() as u32
@@ -494,52 +492,47 @@ fn clipped_placement(placement: &HostPlacement) -> Option<(ClippedPlacement, u32
     }
 
     let source_width = if render.source_width == 0 {
-        placement.placement.image_width
+        image.image_width
     } else {
         render.source_width
     };
     let source_height = if render.source_height == 0 {
-        placement.placement.image_height
+        image.image_height
     } else {
         render.source_height
     };
-    let pixel_width = render
-        .pixel_width
-        .max(
-            render
-                .grid_cols
-                .saturating_mul(placement.cell_size.width_px),
-        )
-        .max(1);
-    let pixel_height = render
-        .pixel_height
-        .max(
-            render
-                .grid_rows
-                .saturating_mul(placement.cell_size.height_px),
-        )
-        .max(1);
-
-    let crop_left_px = left_clip_cells.saturating_mul(placement.cell_size.width_px);
-    let crop_top_px = top_clip_cells.saturating_mul(placement.cell_size.height_px);
-    let visible_width_px = visible_cols.saturating_mul(placement.cell_size.width_px);
-    let visible_height_px = visible_rows.saturating_mul(placement.cell_size.height_px);
-
-    let source_x = render.source_x + scale_pixels(crop_left_px, source_width, pixel_width);
-    let source_y = render.source_y + scale_pixels(crop_top_px, source_height, pixel_height);
-    let source_width = scale_pixels(visible_width_px, source_width, pixel_width)
-        .max(1)
-        .min(placement.placement.image_width.saturating_sub(source_x));
-    let source_height = scale_pixels(visible_height_px, source_height, pixel_height)
-        .max(1)
-        .min(placement.placement.image_height.saturating_sub(source_y));
+    let cell = placement.cell_size;
+    let x_offset = image.x_offset.min(cell.width_px.saturating_sub(1));
+    let y_offset = image.y_offset.min(cell.height_px.saturating_sub(1));
+    let (dx, source_width) = source_span(
+        left_clip_cells,
+        visible_cols,
+        render.grid_cols,
+        cell.width_px,
+        x_offset,
+        source_width,
+        render.native_size,
+    );
+    let (dy, source_height) = source_span(
+        top_clip_cells,
+        visible_rows,
+        render.grid_rows,
+        cell.height_px,
+        y_offset,
+        source_height,
+        render.native_size,
+    );
+    let source_x = render.source_x.saturating_add(dx);
+    let source_y = render.source_y.saturating_add(dy);
+    let source_width = source_width.min(image.image_width.saturating_sub(source_x));
+    let source_height = source_height.min(image.image_height.saturating_sub(source_y));
 
     if source_width == 0 || source_height == 0 {
         tracing::debug!(
             source_width = source_width,
             source_height = source_height,
-            image_width = placement.placement.image_width,
-            image_height = placement.placement.image_height,
+            image_width = image.image_width,
+            image_height = image.image_height,
             "clipped_placement: source dims zero"
         );
         return None;
@@ -552,27 +545,48 @@ fn clipped_placement(placement: &HostPlacement) -> Option<(ClippedPlacement, u32
             y: placement.area.y + viewport_row as u16,
             cols: visible_cols,
             rows: visible_rows,
+            native_size: render.native_size,
             source_x,
             source_y,
             source_width,
             source_height,
-            x_offset: if left_clip_cells == 0 {
-                placement.placement.x_offset
-            } else {
-                0
-            },
-            y_offset: if top_clip_cells == 0 {
-                placement.placement.y_offset
-            } else {
-                0
-            },
+            x_offset: if left_clip_cells == 0 { x_offset } else { 0 },
+            y_offset: if top_clip_cells == 0 { y_offset } else { 0 },
         },
         format_code,
     ))
 }
 
-fn scale_pixels(value: u32, source: u32, dest: u32) -> u32 {
-    ((value as u64).saturating_mul(source as u64) / dest.max(1) as u64).min(u32::MAX as u64) as u32
+/// Map a cell range to source pixels. Use the same absolute edges for pane
+/// clipping and overlay cuts, including the leading sub-cell offset.
+fn source_span(
+    start_cell: u32,
+    cells: u32,
+    total_cells: u32,
+    cell_px: u32,
+    offset: u32,
+    source_len: u32,
+    native_size: bool,
+) -> (u32, u32) {
+    let offset = offset.min(cell_px.saturating_sub(1));
+    let pixel = |cell: u32| cell.saturating_mul(cell_px).saturating_sub(offset);
+    if native_size {
+        let start = pixel(start_cell).min(source_len);
+        let end = pixel(start_cell + cells).min(source_len);
+        return (start, end - start);
+    }
+    if start_cell == 0 && cells == total_cells {
+        return (0, source_len);
+    }
+    let display = u64::from(pixel(total_cells).max(1));
+    let edge = |cell| (u64::from(pixel(cell)) * u64::from(source_len) / display) as u32;
+    let start = edge(start_cell);
+    let end = edge(start_cell + cells);
+    // An upscaled sliver still needs one source pixel; zero means "whole image".
+    (
+        start.min(source_len.saturating_sub(1)),
+        (end - start).max(1),
+    )
 }
 
 fn image_signature(placement: &HostPlacement, format_code: u32) -> ImageSignature {
@@ -595,27 +609,6 @@ fn image_signature_from_descriptor(
         format_code,
         data_len: descriptor.data_len,
         data_fingerprint: descriptor.data_fingerprint,
-    }
-}
-
-fn placement_signature(
-    clipped: ClippedPlacement,
-    z: i32,
-    scrollback_offset: u32,
-) -> PlacementSignature {
-    PlacementSignature {
-        x: clipped.x,
-        y: clipped.y,
-        cols: clipped.cols,
-        rows: clipped.rows,
-        source_x: clipped.source_x,
-        source_y: clipped.source_y,
-        source_width: clipped.source_width,
-        source_height: clipped.source_height,
-        x_offset: clipped.x_offset,
-        y_offset: clipped.y_offset,
-        z,
-        scrollback_offset,
     }
 }
 
@@ -737,6 +730,7 @@ mod tests {
                 data: vec![255; 30 * 30 * 4],
                 source_file: None,
                 render: crate::ghostty::KittyPlacementRenderInfo {
+                    native_size: false,
                     pixel_width: 0,
                     pixel_height: 0,
                     grid_cols: 3,
@@ -836,6 +830,22 @@ mod tests {
             assert!(!String::from_utf8_lossy(&bytes).contains("a=t"));
             assert!(String::from_utf8_lossy(&bytes).contains("a=p"));
         }
+    }
+
+    #[test]
+    fn switching_from_native_to_cell_sizing_reissues_only_the_placement() {
+        let mut cache = HostGraphicsCache::default();
+        let mut patch = test_placement(0, 0);
+        patch.placement.render.native_size = true;
+        patch.placement.render.pixel_width = 30;
+        patch.placement.render.pixel_height = 30;
+        update(&mut cache, std::slice::from_ref(&patch), false);
+
+        patch.placement.render.native_size = false;
+        let bytes = update(&mut cache, &[patch], false);
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("a=p") && text.contains("c=3,r=3"));
+        assert!(!text.contains("a=t"));
     }
 
     #[test]
