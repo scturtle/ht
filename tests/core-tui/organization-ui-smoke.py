@@ -238,8 +238,8 @@ close_pane = "f12"
             UI.until(lambda: hc("get", right)["cols"] == 100, "desktop reclaims full width")
             viewer.send(b"\x1b[24~")  # F12
             UI.until(lambda: hc("get", right)["state"] == "finished", "explicit Pane close ends only its terminal")
-            assert rpc.doc() == split_doc, "Pane close leaves App reconciliation to the layout writer"
             UI.until(lambda: "2.1" not in screen().splitlines()[-1] and "SECOND_TAB_READY" in screen(), "remaining pane loses suffix without losing its program")
+            assert rpc.doc() == split_doc, "closing one split member must preserve surviving App geometry"
             assert hc("get", left)["pid"] == pids[left]
             version = rpc.doc()["version"]
             viewer.send(b"\x1b[15~")  # F5

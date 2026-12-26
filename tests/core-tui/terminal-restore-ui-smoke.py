@@ -67,9 +67,38 @@ env = dict(os.environ, PS1="HT_EXIT_SHELL$ ")
 os.execve("/bin/bash", ["bash", "--noprofile", "--norc", "-i"], env)
 """)
     wrapper.chmod(0o700)
+    if kind == "handshake":
+        # Wait for the actual hello, not a timer that might fire before exec.
+        stub = base / "slow-connect"
+        stub.write_text(f"""#!{sys.executable}
+from pathlib import Path
+import sys
+sys.stdin.buffer.readline()
+Path(__file__).with_name('hello').touch()
+sys.stdin.buffer.read()
+""")
+        stub.chmod(0o700)
+        env["HERDR_CORE_BIN"] = str(stub)
     viewer = None
     try:
         viewer = H.Viewer(env, binary=wrapper)
+        if kind in ("handshake", "probe"):
+            if kind == "handshake":
+                H.until(lambda: (base / "hello").exists() and pid_file.exists(), "relay blocked at hello")
+            else:
+                wait_for(viewer, lambda out: b"\x1b[?1016$p" in out, "first raw-mode capability probe")
+            os.kill(int(pid_file.read_text()), signal.SIGTERM)
+            wait_for(viewer, lambda out: PROMPT in out, "interrupt startup", timeout=1.8)
+            if kind == "handshake":
+                before_shell = viewer.read().split(b"HT_EXIT_STATUS=", 1)[0]
+                assert b"\x1b" not in before_shell, before_shell
+            else:
+                assert b"HT_EXIT_STATUS=0" in viewer.output, viewer.output[-500:]
+                assert not reporting_modes_at_exit(viewer.output).get(1049, False)
+            assert b"TTY_RESTORED=True" in viewer.output, viewer.output[-500:]
+            viewer.send(b"exit 0\n")
+            viewer.wait_exit()
+            return dict(case=kind, tty_restored=True)
         wait_for(
             viewer,
             lambda out: b"\x1b]4;255;?\x1b\\" in out and PAINT_END in out,
@@ -140,7 +169,7 @@ os.execve("/bin/bash", ["bash", "--noprofile", "--norc", "-i"], env)
 
 def main():
     results = []
-    for kind in (*EXIT_SIGNALS, "detach", "last-pane"):
+    for kind in ("handshake", "probe", *EXIT_SIGNALS, "detach", "last-pane"):
         with tempfile.TemporaryDirectory(prefix="ht-exit-", dir="/var/tmp") as scratch:
             results.append(run_case(kind, Path(scratch)))
     print(json.dumps(dict(terminal_handoff_without_replies=True, cases=results)))

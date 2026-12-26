@@ -1,6 +1,5 @@
 // Platform support for the Core TUI: terminal I/O, input, files, and notifications.
-#[cfg(test)]
-use std::os::fd::RawFd;
+use std::os::fd::{AsRawFd, RawFd};
 use std::{
     fs,
     io::{self, Write},
@@ -81,49 +80,66 @@ pub fn open_url(url: &str) -> std::io::Result<Option<std::process::Child>> {
         .map(Some)
 }
 
-#[cfg(test)]
-pub(crate) fn create_config_temporary(
-    path: &std::path::Path,
-    private: bool,
-) -> std::io::Result<std::fs::File> {
-    std::fs::OpenOptions::new()
+/// Keep a dotfile symlink intact. Stage next to its target so replacement is
+/// atomic, even if the configured path and target are on different filesystems.
+pub(crate) fn replace_config_with_backup(
+    path: &Path,
+    backup: &Path,
+    original: &str,
+    updated: &str,
+) -> io::Result<()> {
+    let target = fs::canonicalize(path)?;
+    let input = fs::File::options().read(true).write(true).open(&target)?;
+    let pending = target.with_file_name(format!(".ht-reset-keys-{}.tmp", std::process::id()));
+    let mut output = create_config_temporary(&pending)?;
+    let result = (|| {
+        write_config_temporary(&input, &mut output, updated.as_bytes())?;
+        if fs::read(&target)? != original.as_bytes() {
+            return Err(io::Error::other(
+                "config changed during reset; retry the command",
+            ));
+        }
+        let mut saved = create_config_temporary(backup)?;
+        saved.write_all(original.as_bytes())?;
+        saved.sync_all()?;
+        fs::rename(&pending, &target)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(pending);
+    }
+    result
+}
+
+fn create_config_temporary(path: &Path) -> io::Result<fs::File> {
+    fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .mode(if private { 0o600 } else { 0o666 })
+        .mode(0o600)
         .open(path)
 }
 
-#[cfg(test)]
-pub(crate) fn write_config_temporary(
-    source: Option<&std::path::Path>,
-    temporary: &std::path::Path,
+fn write_config_temporary(
+    input: &fs::File,
+    output: &mut fs::File,
     contents: &[u8],
-) -> std::io::Result<()> {
-    use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
-    let mut output = std::fs::OpenOptions::new()
-        .write(true)
-        .truncate(true)
-        .open(temporary)?;
-    if let Some(source) = source {
-        let input = std::fs::File::open(source)?;
-        let metadata = input.metadata()?;
-        let current = output.metadata()?;
-        if (metadata.uid(), metadata.gid()) != (current.uid(), current.gid()) {
-            // Keep ownership before restoring mode/ACLs; chown can clear mode bits.
-            if unsafe { libc::fchown(output.as_raw_fd(), metadata.uid(), metadata.gid()) } != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
+) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = input.metadata()?;
+    let current = output.metadata()?;
+    if (metadata.uid(), metadata.gid()) != (current.uid(), current.gid()) {
+        // Keep ownership before restoring mode/ACLs; chown can clear mode bits.
+        if unsafe { libc::fchown(output.as_raw_fd(), metadata.uid(), metadata.gid()) } != 0 {
+            return Err(io::Error::last_os_error());
         }
-        // Replace inherited ACLs before enabling the original mode. Prepare all
-        // access controls while the temporary is empty, before writing secrets.
-        copy_config_xattrs(input.as_raw_fd(), output.as_raw_fd())?;
-        output.set_permissions(metadata.permissions())?;
     }
+    // Replace inherited ACLs before enabling the original mode. Prepare all
+    // access controls while the temporary is empty, before writing secrets.
+    copy_config_xattrs(input.as_raw_fd(), output.as_raw_fd())?;
+    output.set_permissions(metadata.permissions())?;
     output.write_all(contents)?;
     output.sync_all()
 }
 
-#[cfg(test)]
 // Access ACLs and security labels live in xattrs on Linux. Mode bits alone can
 // silently broaden access, especially with a default ACL on the parent directory.
 fn copy_config_xattrs(source: RawFd, destination: RawFd) -> std::io::Result<()> {

@@ -62,6 +62,20 @@ def ht_first():
             viewer.detach()
             assert app.doc(DOC) == document
             assert app.request("terminal.get", {"terminal": address})["result"]["state"] == "live"
+
+            # Emulate a previous client that left exited tabs behind while no
+            # viewer was attached. One scoped cleanup must keep the live tab.
+            past = app.request("terminal.run", {"argv": ["/bin/true"], "no_parent": True})["result"]["address"]
+            UI.until(lambda: app.request("terminal.get", {"terminal": past})["result"]["state"] == "finished",
+                     "old program exited before reattach")
+            stale = app.doc(DOC)["value"]
+            stale["spaces"][0]["tabs"].append({"id": "old", "root": block("dead", terminal=past)})
+            app.put_doc(stale)
+            viewer = UI.Viewer(env, shared=True)
+            UI.until(lambda: b"HT_FIRST_READY" in viewer.read(), "reattach the surviving shell")
+            cleaned = app.doc(DOC)
+            assert cleaned["version"] == 3 and cleaned["value"] == document["value"], cleaned
+            viewer.detach()
         finally:
             viewer.cleanup()
             if app:

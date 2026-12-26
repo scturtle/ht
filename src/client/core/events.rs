@@ -104,9 +104,7 @@ impl Session {
                 if matches!(p["type"].as_str(), Some("finished" | "lost" | "restarted")) {
                     // In particular, `lost` can still be live with a pending Core
                     // restart. Read Core's facts rather than inventing lifecycle/status.
-                    terminal = self
-                        .core
-                        .request("terminal.get", json!({"terminal":address}))?;
+                    terminal = super::super::shared::terminal_facts(&mut self.core, address)?;
                 }
                 self.reconcile(terminal, seq)?;
             }
@@ -148,11 +146,11 @@ impl Session {
             return Ok(());
         };
         let ready = facts["state"] == "live" && facts["pid"].as_u64().is_some();
-        if super::super::app_layout::terminal_ended(&facts) {
-            // The App owns the shared layout and reconciles exited terminals
-            // itself. Drop the pane locally without writing its document.
+        if app_layout::terminal_ended(&facts) {
             let focused = self.model.focused() == Some(id);
             self.model.remove(id);
+            let current = app_layout::read(&mut self.core)?;
+            app_layout::cleanup(&mut self.core, current, &self.model.ended);
             self.snapshot_dirty = true;
             self.sync_views()?;
             if focused {

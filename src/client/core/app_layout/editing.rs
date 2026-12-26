@@ -70,7 +70,7 @@ fn move_tab(tabs: &mut Vec<Value>, id: &str, anchor: &str, after: bool) -> io::R
 /// Select only terminals exclusive to this Space. App placements in another
 /// Space take precedence over an attempt to close the shared reference here.
 fn exclusive_terminals(value: &Value, space_id: &str) -> io::Result<BTreeSet<String>> {
-    let doc = decode(value.clone())?;
+    let doc = decode(value)?;
     let mut inside = BTreeSet::new();
     let mut outside = HashSet::new();
     let mut protected = HashSet::new();
@@ -148,7 +148,12 @@ fn close_workspace(core: &mut impl DocumentRpc, space_id: &str) -> io::Result<(u
 impl Session {
     fn install_app_edit(&mut self, (version, value): (u64, Value)) -> io::Result<()> {
         if self.document_version != version {
-            install(&mut self.core, &mut self.model, value, Default::default())?;
+            install(
+                &mut self.core,
+                &mut self.model,
+                (version, value),
+                Default::default(),
+            )?;
             self.document_version = version;
             self.dirty = true;
             self.snapshot_dirty = true;

@@ -1,12 +1,14 @@
 //! Projection and scoped edits of the desktop App's Core document.
+mod cleanup;
 mod creation;
 mod editing;
 pub(super) use super::shared::DocumentRpc;
 use super::{
-    model::{invalid, program_completed, Model, MAX_PANES},
+    model::{invalid, program_completed, Model},
     organization::{Organization, Tab, Workspace},
-    shared::{hydrate, projection_boot},
+    shared::{hydrate, projection_boot, terminal_facts},
 };
+pub(super) use cleanup::cleanup;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
@@ -79,9 +81,6 @@ fn project(doc: &Document) -> io::Result<Organization<Vec<String>>> {
             visit_terminals(&tab.root, &mut |address, _| {
                 // A PTY appears at most once. The block ID is not its address.
                 if seen.insert(address) {
-                    if seen.len() > MAX_PANES {
-                        return Err(invalid("herdr-app layout has too many terminals"));
-                    }
                     leaves.push(address.to_owned());
                 }
                 Ok(())
@@ -115,11 +114,11 @@ pub(super) fn read(core: &mut impl DocumentRpc) -> io::Result<(u64, Value)> {
     Ok((version, result["value"].take()))
 }
 
-fn decode(value: Value) -> io::Result<Document> {
+fn decode(value: &Value) -> io::Result<Document> {
     if value.is_null() {
         Ok(Document::default())
     } else {
-        Ok(serde_json::from_value(value)?)
+        Ok(Document::deserialize(value)?)
     }
 }
 
@@ -134,7 +133,7 @@ pub(super) fn array_field<'a>(value: &'a mut Value, field: &str) -> io::Result<&
 }
 
 pub(super) fn validate_value(value: &Value) -> io::Result<()> {
-    project(&decode(value.clone())?)?;
+    project(&decode(value)?)?;
     Ok(())
 }
 
@@ -186,12 +185,15 @@ pub(super) fn terminal_ended(facts: &Value) -> bool {
     program_completed(facts) || facts["reason"] == "removed"
 }
 
-pub(super) fn close_terminal(core: &mut impl DocumentRpc, address: &str) -> io::Result<()> {
+pub(super) fn close_terminal(
+    core: &mut impl DocumentRpc,
+    address: &str,
+) -> io::Result<(u64, Value)> {
     // Re-check membership and protection in the current App layout. A stale
     // tab-bar button must not target a terminal that the App has parked.
-    let (_, value) = read(core)?;
+    let current = read(core)?;
     let mut found = false;
-    for space in decode(value)?.spaces {
+    for space in decode(&current.1)?.spaces {
         for tab in space.tabs {
             visit_terminals(&tab.root, &mut |terminal, node| {
                 if terminal == address {
@@ -207,24 +209,12 @@ pub(super) fn close_terminal(core: &mut impl DocumentRpc, address: &str) -> io::
     if !found {
         return Err(invalid("terminal is no longer in the App layout"));
     }
-    end_terminal(core, address)
+    end_terminal(core, address)?;
+    Ok(current)
 }
 
 fn end_terminal(core: &mut impl DocumentRpc, address: &str) -> io::Result<()> {
-    let check_address = |facts: &Value| {
-        if facts["address"] == address {
-            Ok(())
-        } else {
-            Err(invalid("Core terminal identity changed"))
-        }
-    };
-    let params = json!({"terminal":address});
-    let facts = match core.request("terminal.get", params.clone()) {
-        Ok(facts) => facts,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e),
-    };
-    check_address(&facts)?;
+    let facts = terminal_facts(core, address)?;
     if terminal_ended(&facts) {
         return Ok(());
     }
@@ -233,8 +223,10 @@ fn end_terminal(core: &mut impl DocumentRpc, address: &str) -> io::Result<()> {
     }
     // Kill only the explicitly selected terminal. Never replay after an
     // uncertain reply; Core events or reattach can confirm completion later.
-    let result = core.request("terminal.kill", params)?;
-    check_address(&result)?;
+    let result = core.request("terminal.kill", json!({"terminal":address}))?;
+    if result["address"] != address {
+        return Err(invalid("Core terminal identity changed"));
+    }
     if !terminal_ended(&result) {
         return Err(io::Error::other(
             "Core has not confirmed that the terminal ended",
@@ -246,20 +238,28 @@ fn end_terminal(core: &mut impl DocumentRpc, address: &str) -> io::Result<()> {
 fn install(
     core: &mut impl DocumentRpc,
     model: &mut Model,
-    value: Value,
+    current: (u64, Value),
     mut facts: HashMap<String, Value>,
 ) -> io::Result<()> {
-    let projection = project(&decode(value)?)?;
+    let mut projection = project(&decode(&current.1)?)?;
     hydrate(core, model, &projection, &mut facts)?;
+    // Filter before allocating local IDs or picking a focus. Historical exits
+    // must not cause a series of full layout removals during attach.
+    let mut ended = HashSet::new();
+    projection.workspaces.retain_mut(|space| {
+        space.tabs.retain_mut(|tab| {
+            ended.extend(tab.panes.extract_if(.., |address| {
+                facts
+                    .get(address)
+                    .map_or_else(|| model.ended.contains(address), terminal_ended)
+            }));
+            !tab.panes.is_empty()
+        });
+        !space.tabs.is_empty()
+    });
     model.install_projection(projection, &facts)?;
-    let ended = model
-        .records
-        .iter()
-        .filter_map(|(id, record)| terminal_ended(&record.facts).then_some(*id))
-        .collect::<Vec<_>>();
-    for id in ended {
-        model.remove(id);
-    }
+    model.ended = ended;
+    cleanup(core, current, &model.ended);
     Ok(())
 }
 
@@ -276,7 +276,7 @@ pub(super) fn bootstrap(
         .collect();
     let mut model = Model::new(projection_boot()?);
     let (version, value) = read(core)?;
-    install(core, &mut model, value, facts)?;
+    install(core, &mut model, (version, value), facts)?;
     Ok((model, version))
 }
 
@@ -289,7 +289,7 @@ pub(super) fn refresh(
     if next == *version {
         return Ok(false);
     }
-    install(core, model, value, HashMap::new())?;
+    install(core, model, (next, value), HashMap::new())?;
     *version = next;
     Ok(true)
 }

@@ -23,7 +23,8 @@ the shared layout or restarting either program.
 `just smoke app-layout` starts `ht` with its default socket and layout selectors
 in a private runtime, with an App-format fixture writer and real Core PTYs.
 It checks both startup orders and that the App fixture can read the layout
-and the first shell created by `ht`. It also checks Tab creation, rename and keyboard/mouse reorder, Space creation,
+and the first shell created by `ht`. Reattaching reclaims an old exited tab
+without disturbing the surviving program. It also checks Tab creation, rename and keyboard/mouse reorder, Space creation,
 rename and close, Tab number vs Pane cycling, independent focus, and that
 scoped edits preserve unrelated PTYs and plugin data.
 It does not launch the desktop GUI or a native mobile app.
@@ -49,7 +50,9 @@ from live bytes and does not wait for replay to finish before sending input.
 Unit tests in `src/client/core` cover the frame contract.
 
 `terminal-restore-ui-smoke.py` checks real TUI handoff to an outer shell on a
-private PTY that never answers color queries. Detach, SIGINT/SIGTERM/SIGHUP, and
+private PTY that never answers color queries. SIGTERM during a blocked Core
+handshake must leave the tty untouched; during the first raw-mode probe it must
+restore the tty. Detach, SIGINT/SIGTERM/SIGHUP, and
 Ctrl+D closing the last pane must exit without waiting for replies or sending
 a handoff query. The gate checks that the tty settings are restored, input
 reporting and the alternate screen are off, and the first shell command is

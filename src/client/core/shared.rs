@@ -5,7 +5,11 @@ use super::{
     transport::CoreRelay,
 };
 use serde_json::{json, Value};
-use std::{collections::HashMap, io, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    io,
+    path::Path,
+};
 
 pub(super) trait DocumentRpc {
     fn request(&mut self, method: &str, params: Value) -> io::Result<Value>;
@@ -16,30 +20,31 @@ impl DocumentRpc for CoreRelay {
     }
 }
 
+/// Only a definitive `not_found` is equivalent to Core's `removed` event.
+pub(super) fn terminal_facts(core: &mut impl DocumentRpc, address: &str) -> io::Result<Value> {
+    match core.request("terminal.get", json!({"terminal":address})) {
+        Ok(record) if record["address"] == address => Ok(record),
+        Ok(_) => Err(invalid("Core terminal identity changed")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            Ok(json!({"address":address,"reason":"removed"}))
+        }
+        Err(e) => Err(e),
+    }
+}
+
 pub(super) fn hydrate(
     core: &mut impl DocumentRpc,
     model: &Model,
     doc: &Organization<Vec<String>>,
     facts: &mut HashMap<String, Value>,
 ) -> io::Result<()> {
+    let known: HashSet<_> = model.records.values().map(|r| r.address.as_str()).collect();
     for address in doc.addresses() {
-        if model.id(address).is_none() && !facts.contains_key(address) {
-            let record = match core.request("terminal.get", json!({"terminal":address})) {
-                Ok(record) => record,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    // Only definitive absence is grounds to omit an unread pane.
-                    facts.insert(
-                        address.into(),
-                        json!({"address":address,"reason":"removed"}),
-                    );
-                    continue;
-                }
-                Err(e) => return Err(e),
-            };
-            if record["address"] != address {
-                return Err(invalid("App terminal identity changed"));
-            }
-            facts.insert(address.into(), record);
+        if !known.contains(address)
+            && !model.ended.contains(address)
+            && !facts.contains_key(address)
+        {
+            facts.insert(address.into(), terminal_facts(core, address)?);
         }
     }
     Ok(())

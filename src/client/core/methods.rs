@@ -1,11 +1,5 @@
 //! Typed UI action support and dispatch for the Core adapter.
-use super::{
-    input,
-    model::{invalid, MAX_PANES},
-    session::Session,
-    transport::DATA,
-    CoreCommand, CoreEvent,
-};
+use super::{input, model::invalid, session::Session, transport::DATA, CoreCommand, CoreEvent};
 use crate::{
     actions,
     client::events::{CoreActionError, CoreActionResponse},
@@ -26,9 +20,6 @@ impl Session {
         mut env: std::collections::HashMap<String, String>,
         editor_argv: Option<&[String]>,
     ) -> io::Result<Value> {
-        if self.model.records.len() >= MAX_PANES {
-            return Err(invalid("Core TUI pane limit reached"));
-        }
         env.entry("TERM".into())
             .or_insert_with(|| crate::pane::PANE_TERM.into());
         env.insert("COLORTERM".into(), "truecolor".into());
@@ -79,9 +70,9 @@ impl Session {
             M::PaneEditScrollback(p) => self.create_app_scrollback_tab(p),
             M::PaneClose(p) => {
                 let id = self.target(&p.pane_id)?;
-                let address = self.model.records[&id].address.clone();
-                super::app_layout::close_terminal(&mut self.core, &address)?;
+                let current = super::app_layout::close_terminal(&mut self.core, &p.pane_id)?;
                 self.model.remove(id);
+                super::app_layout::cleanup(&mut self.core, current, &self.model.ended);
                 Ok(R::Ok {})
             }
             M::PaneScroll(p) => {

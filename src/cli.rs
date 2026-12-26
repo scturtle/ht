@@ -71,51 +71,26 @@ fn config_reset_keys(args: &[String]) -> std::io::Result<i32> {
     }
 
     let content = std::fs::read_to_string(&path)?;
-    let parsed = match content.parse::<toml::Value>() {
-        Ok(value) => value,
+    let updated = match crate::config::remove_keybinding_config_sections(&content) {
+        Ok(Some(updated)) => updated,
+        Ok(None) => {
+            println!(
+                "No [keys] config found in {}. Built-in keybindings already apply.",
+                path.display()
+            );
+            return Ok(0);
+        }
         Err(err) => {
             eprintln!(
-                "config file at {} is invalid TOML: {err}. Fix it manually or move it aside to use defaults.",
+                "cannot safely reset keys in {}: {err}; leaving config unchanged",
                 path.display()
             );
             return Ok(1);
         }
     };
-    let Some(table) = parsed.as_table() else {
-        eprintln!(
-            "config file at {} is invalid TOML: top-level config must be a table.",
-            path.display()
-        );
-        return Ok(1);
-    };
-
-    if !table.contains_key("keys") {
-        println!(
-            "No [keys] config found in {}. Built-in keybindings already apply.",
-            path.display()
-        );
-        return Ok(0);
-    }
-
-    let (updated, removed) = crate::config::remove_keybinding_config_sections(&content);
-    if !removed {
-        eprintln!(
-            "could not safely remove keybinding config from {} without rewriting comments; edit the file manually or remove the top-level keys setting.",
-            path.display()
-        );
-        return Ok(1);
-    }
-    if let Err(err) = updated.parse::<toml::Value>() {
-        eprintln!(
-            "removing keybinding config would make {} invalid TOML: {err}; leaving config unchanged",
-            path.display()
-        );
-        return Ok(1);
-    }
 
     let backup_path = key_config_backup_path(&path);
-    std::fs::copy(&path, &backup_path)?;
-    std::fs::write(&path, updated)?;
+    crate::platform::replace_config_with_backup(&path, &backup_path, &content, &updated)?;
 
     println!("Created backup: {}", backup_path.display());
     println!("Removed [keys] and its subtables from {}.", path.display());
@@ -139,7 +114,7 @@ pub fn maybe_run(args: &[String]) -> std::io::Result<CommandOutcome> {
 fn key_config_backup_path(path: &std::path::Path) -> std::path::PathBuf {
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
+        .map(|duration| duration.as_nanos())
         .unwrap_or(0);
     let file_name = path
         .file_name()

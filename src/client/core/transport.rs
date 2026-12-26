@@ -40,6 +40,14 @@ pub fn read_frame(input: &mut impl Read) -> io::Result<Frame> {
     })
 }
 
+impl Frame {
+    // Count even empty frames against the backlog budget. A fixed frame count
+    // would cap batch attach at ~128 panes (at least RESIZE + DATA per pane).
+    fn deferred_bytes(&self) -> usize {
+        size_of::<Self>() + self.payload.len()
+    }
+}
+
 /// Owns the `hc connect` stdio relay, framing, RPCs, and asynchronous I/O.
 pub struct CoreRelay {
     child: Child,
@@ -348,13 +356,14 @@ impl CoreRelay {
                 }
             }
             // Keep credit withheld until the UI consumes deferred terminal bytes.
-            if self.pending.len() >= 256
-                || self.pending_bytes.saturating_add(frame.payload.len()) > MAX_PAYLOAD
-            {
+            let pending_bytes = self.pending_bytes + frame.deferred_bytes();
+            if pending_bytes > MAX_PAYLOAD + size_of::<Frame>() {
                 self.failed = true;
-                return Err(io::Error::other("too many deferred frames during RPC"));
+                return Err(io::Error::other(
+                    "deferred Core frames exceed 16 MiB during RPC",
+                ));
             }
-            self.pending_bytes += frame.payload.len();
+            self.pending_bytes = pending_bytes;
             self.pending.push_back(frame);
         }
     }
@@ -378,7 +387,7 @@ impl CoreRelay {
     pub fn poll(&mut self) -> io::Result<Option<Frame>> {
         self.check_connection()?;
         if let Some(frame) = self.pending.pop_front() {
-            self.pending_bytes -= frame.payload.len();
+            self.pending_bytes -= frame.deferred_bytes();
             return Ok(Some(frame));
         }
         match self.incoming.try_recv() {
@@ -410,7 +419,9 @@ fn rpc_result(reply: &Value) -> io::Result<Value> {
     if let Some(error) = reply.get("error") {
         let kind = match error["data"]["kind"].as_str() {
             Some("conflict") => io::ErrorKind::WouldBlock,
-            Some("not_found" | "unavailable") => io::ErrorKind::NotFound,
+            // Only confirmed absence permits removing an App terminal. A Core
+            // restart can report `unavailable` for a perfectly live program.
+            Some("not_found") => io::ErrorKind::NotFound,
             _ => io::ErrorKind::Other,
         };
         return Err(io::Error::new(kind, error.to_string()));
@@ -578,6 +589,48 @@ mod tests {
     }
 
     #[test]
+    fn batch_attach_backlog_is_bounded_by_bytes_not_pane_count() {
+        let (send, receive) = mpsc::channel();
+        let mut core = test_core(receive);
+        for channel in 1..=160 {
+            for kind in [RESIZE, DATA] {
+                send.send(Ok(Frame {
+                    channel,
+                    kind,
+                    payload: vec![0; 8],
+                }))
+                .unwrap();
+            }
+        }
+        send.send(Ok(Frame {
+            channel: 0,
+            kind: DATA,
+            payload: br#"{"id":1,"result":{}}"#.to_vec(),
+        }))
+        .unwrap();
+        core.request("doc.set", json!({})).unwrap();
+        for channel in 1..=160 {
+            for kind in [RESIZE, DATA] {
+                let f = core.poll().unwrap().unwrap();
+                assert_eq!((f.channel, f.kind), (channel, kind));
+            }
+        }
+        assert_eq!(core.pending_bytes, 0);
+        // One maximum-size payload fits; even an empty frame costs a queue entry.
+        for payload in [vec![0; MAX_PAYLOAD], Vec::new()] {
+            send.send(Ok(Frame {
+                channel: 1,
+                kind: DATA,
+                payload,
+            }))
+            .unwrap();
+        }
+        assert!(core.request("doc.set", json!({})).is_err());
+        assert!(core.failed);
+        assert_eq!(core.pending.len(), 1);
+    }
+
+    #[test]
     fn reader_failure_fences_deferred_old_frames() {
         let (send, receive) = mpsc::channel();
         let mut core = test_core(receive);
@@ -602,6 +655,10 @@ mod tests {
     fn rpc_errors_are_not_treated_as_success() {
         assert!(rpc_result(&json!({"error":{"message":"blocked"}})).is_err());
         assert!(rpc_result(&json!({})).is_err());
+        for kind in ["unavailable", "not_found"] {
+            let error = rpc_result(&json!({"error":{"data":{"kind":kind}}})).unwrap_err();
+            assert_eq!(error.kind() == io::ErrorKind::NotFound, kind == "not_found");
+        }
         assert_eq!(
             rpc_result(&json!({"error":{"code":-32000,"data":{"kind":"conflict"}}}))
                 .unwrap_err()

@@ -142,7 +142,11 @@ detach = "f10"
             a.send(b"\x1bOS")  # F4: close the current pane, not an entire tab.
             UI.until(lambda: hc("get",second_address)["state"] == "finished", "shared pane termination")
             UI.until(lambda: not re.search(r"\b2\b", screen(b,(84,23)).splitlines()[-1]), "other client removes the ended pane")
-            assert rpc.doc() == created, "closing a pane does not edit the App document"
+            remaining = created["value"]
+            remaining["spaces"][0]["tabs"].pop()
+            closed = UI.until(lambda: (doc := rpc.doc()) and doc["value"] == remaining and doc,
+                              "both clients reconcile the closed tab exactly once")
+            assert closed["version"] == version + 2
             UI.until(lambda: not re.search(r"\b2\b", screen(a,(100,28)).splitlines()[-1]) and "C" * 20 in screen(a,(100,28)), "creator focus repairs to surviving tab (marker may reflow)")
             b.detach()
             UI.until(lambda: grid() == a_grid, "detaching leader restores remaining viewer's requested grid")
@@ -151,7 +155,7 @@ detach = "f10"
             pattern(a,a_grid,"D","WRAP_DETACHED")
             UI.until(lambda: wrapped(a,(100,28),"D","WRAP_DETACHED"), "survivor keeps valid parser after detach")
             assert hc("get",address)["pid"] == pid
-            assert rpc.doc()["version"] == version + 1, "only explicit tab creation writes the document"
+            assert rpc.doc() == closed, "detaching must not edit the surviving tab"
             assert not (home / "forbidden-old.sock").exists() and not (home / "forbidden-client.sock").exists()
             # Final shared membership disappearing must exit BOTH TUIs, not Core.
             b = UI.Viewer(env)
@@ -166,12 +170,14 @@ detach = "f10"
             UI.until(lambda: "rename pane" in screen(a,(100,28)) and pane_name not in screen(a,(100,28)), "other client receives cleared name")
             a.send(b"\r")
             UI.until(lambda: "rename pane" not in screen(a,(100,28)), "empty-name submission")
-            assert rpc.doc() == created
+            assert rpc.doc() == closed
             a.send(b"exit\r")
             a.wait_exit()
             b.wait_exit()
             assert hc("get",address)["state"] == "finished"
-            assert rpc.doc() == created, "the private TUIs exit but do not rewrite the App layout"
+            remaining["spaces"][0]["tabs"].clear()
+            final = rpc.doc()
+            assert final["version"] == version + 3 and final["value"] == remaining, final
             print(json.dumps({"simultaneous_default_tuis":True,"same_core_program_pid":True,
                               "automatic_per_tty_identity":True,"ordered_authoritative_wrap":True,
                               "input_and_resize_leadership":True,"no_resize_feedback":True,

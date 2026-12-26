@@ -441,57 +441,22 @@ fn load_live_section<T>(
     }
 }
 
-/// Write a key = value pair in a TOML section (creates section if missing).
-pub fn remove_keybinding_config_sections(content: &str) -> (String, bool) {
-    let mut result = Vec::new();
-    let mut removed = false;
-    let mut skipping_key_section = false;
-    let mut in_table = false;
-
-    for line in content.lines() {
-        let trimmed = line.trim();
-
-        if let Some(table_name) = toml_table_header_name(trimmed) {
-            in_table = true;
-            skipping_key_section = is_keys_table_name(table_name);
-            if skipping_key_section {
-                removed = true;
-                continue;
-            }
-        } else if skipping_key_section || (!in_table && is_top_level_keys_assignment(trimmed)) {
-            removed = true;
-            continue;
-        }
-
-        result.push(line.to_string());
+/// Edit the top-level TOML item, not lines that look like table headers. Verify
+/// the result with the same parser used for loading configuration before saving.
+pub fn remove_keybinding_config_sections(content: &str) -> Result<Option<String>, String> {
+    let mut expected = content.parse::<toml::Table>().map_err(|e| e.to_string())?;
+    if expected.remove("keys").is_none() {
+        return Ok(None);
     }
-
-    let mut updated = result.join("\n");
-    if content.ends_with('\n') || !updated.is_empty() {
-        updated.push('\n');
+    let mut doc = content
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|e| e.to_string())?;
+    doc.remove("keys");
+    let updated = doc.to_string();
+    if updated.parse::<toml::Table>().map_err(|e| e.to_string())? != expected {
+        return Err("removing keybindings would change other settings".into());
     }
-    (updated, removed)
-}
-
-fn toml_table_header_name(trimmed: &str) -> Option<&str> {
-    if let Some(name) = trimmed
-        .strip_prefix("[[")
-        .and_then(|value| value.strip_suffix("]]"))
-    {
-        return Some(name.trim());
-    }
-    trimmed
-        .strip_prefix('[')
-        .and_then(|value| value.strip_suffix(']'))
-        .map(str::trim)
-}
-
-fn is_keys_table_name(name: &str) -> bool {
-    name == "keys" || name.starts_with("keys.")
-}
-
-fn is_top_level_keys_assignment(trimmed: &str) -> bool {
-    trimmed.starts_with("keys ") || trimmed.starts_with("keys=") || trimmed.starts_with("keys.")
+    Ok(Some(updated))
 }
 
 #[cfg(test)]
@@ -1250,9 +1215,8 @@ tabs = "ctrl"
 redraw_on_focus_gained = false
 "#;
 
-        let (updated, removed) = remove_keybinding_config_sections(content);
+        let updated = remove_keybinding_config_sections(content).unwrap().unwrap();
 
-        assert!(removed);
         assert!(updated.contains("onboarding = false"));
         assert!(updated.contains("[theme]\nname = \"catppuccin\""));
         assert!(updated.contains("[ui]\nredraw_on_focus_gained = false"));
@@ -1265,9 +1229,27 @@ redraw_on_focus_gained = false
     #[test]
     fn remove_keybinding_config_sections_reports_noop_without_keys() {
         let content = "[ui]\nredraw_on_focus_gained = true\n";
-        let (updated, removed) = remove_keybinding_config_sections(content);
-        assert!(!removed);
-        assert_eq!(updated, content);
+        assert_eq!(remove_keybinding_config_sections(content).unwrap(), None);
+    }
+
+    #[test]
+    fn reset_keys_preserves_commented_headers_and_literal_table_text() {
+        let before = "note = '''\n[keys]\nnot = 'a binding'\n'''\n";
+        let after = "# History\n[advanced] # keep this\nscrollback_limit_lines = 321\n\n[other.keys]\nfoo = 'kept'\n";
+        for keys in [
+            "[keys] # shortcuts\nnew_tab = 'f3'\n",
+            "['keys'.indexed]\ntabs = 'ctrl'\n",
+            "keys.new_tab = 'f3'\n",
+            "\"keys\" = { new_tab = 'f3' }\n",
+            "[[keys.command]]\ncommand = 'git status'\n",
+        ] {
+            let content = format!("{before}{keys}{after}");
+            let updated = remove_keybinding_config_sections(&content)
+                .unwrap()
+                .unwrap();
+            assert_eq!(updated, format!("{before}{after}"));
+        }
+        assert!(remove_keybinding_config_sections("[keys]\ninvalid =").is_err());
     }
 
     #[test]

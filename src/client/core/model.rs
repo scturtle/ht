@@ -10,8 +10,6 @@ use std::{
     io,
 };
 
-pub(super) const MAX_PANES: usize = 128;
-
 pub(super) struct Record {
     pub address: String,
     pub facts: Value,
@@ -22,6 +20,9 @@ pub(super) struct Model {
     pub boot: String,
     pub revision: u64,
     pub records: HashMap<PaneId, Record>,
+    /// Confirmed exits still referenced by this document (e.g. in an App split).
+    /// Rebuilt on each projection, not a history of every terminal ever closed.
+    pub ended: HashSet<String>,
     pub organization: Organization<TabLayout>,
     pub active_workspace: String,
     pub active_tabs: HashMap<String, String>,
@@ -59,6 +60,7 @@ impl Model {
             boot,
             revision: 1,
             records: HashMap::new(),
+            ended: HashSet::new(),
             organization: Organization {
                 workspaces: Vec::new(),
             },
@@ -277,7 +279,9 @@ impl Model {
         } else if let Some(layout) = self.tab_layout_mut(&tab) {
             layout.remove(id);
         }
-        self.records.remove(&id);
+        if let Some(record) = self.records.remove(&id) {
+            self.ended.insert(record.address);
+        }
         self.repair_focus(active_index);
         self.restore_surviving_focus(previous_focus);
         self.revision += 1;

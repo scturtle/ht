@@ -1,12 +1,9 @@
 //! App tab/space creation spawns once, then publishes via a layout CAS.
-use super::{array_field, decode, edit_document, install, project, read, DocumentRpc};
+use super::{array_field, edit_document, install, read, validate_value, DocumentRpc};
 use crate::{
     actions::{ActionResult, PaneTarget, TabCreateParams, WorkspaceCreateParams},
     client::core::{
-        model::{invalid, MAX_PANES},
-        organization::validate_label,
-        session::Session,
-        transport::TERMINAL_LABEL,
+        model::invalid, organization::validate_label, session::Session, transport::TERMINAL_LABEL,
     },
 };
 use serde_json::{json, Value};
@@ -36,11 +33,7 @@ struct NewSpace {
 
 fn validate_creation(value: &Value, name: &str) -> io::Result<()> {
     validate_label(name)?;
-    let projection = project(&decode(value.clone())?)?;
-    if projection.addresses().count() >= MAX_PANES {
-        return Err(invalid("Core TUI pane limit reached"));
-    }
-    Ok(())
+    validate_value(value)
 }
 
 impl NewTab {
@@ -269,7 +262,7 @@ impl Session {
         install(
             &mut self.core,
             &mut self.model,
-            value,
+            (version, value),
             HashMap::from([(address.clone(), facts)]),
         )?;
         self.document_version = version;
@@ -296,6 +289,31 @@ mod tests {
         super::{tests::Rpc, DOCUMENT},
         *,
     };
+
+    #[test]
+    fn creation_and_projection_accept_more_than_128_live_terminals() {
+        let mut doc = Value::Null;
+        let mut terminals = Vec::new();
+        for i in 0..130 {
+            let address = format!("t{i}");
+            NewTab::plan(&doc, None, String::new())
+                .unwrap()
+                .append(&mut doc, &address, "/tmp")
+                .unwrap();
+            terminals.push(json!({"address":address,"state":"live"}));
+        }
+        let mut core = Rpc([(
+            "doc.get",
+            json!({"name":DOCUMENT}),
+            Ok(json!({"version":1,"value":doc})),
+        )]
+        .into());
+        let (model, _) =
+            super::super::bootstrap(&mut core, &json!({"terminals":terminals})).unwrap();
+        assert_eq!(model.records.len(), 130);
+        assert!(model.ended.is_empty());
+        assert!(core.0.is_empty());
+    }
 
     #[test]
     fn create_rebases_only_the_append_on_a_version_conflict() {

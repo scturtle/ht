@@ -1,5 +1,5 @@
 //! Displayable organization, without Core wire geometry or local focus fields.
-use super::model::{invalid, MAX_PANES};
+use super::model::invalid;
 use std::{collections::HashSet, io};
 
 pub(super) struct Organization<R> {
@@ -57,13 +57,8 @@ impl Organization<Vec<String>> {
                     return Err(invalid("invalid or duplicate App tab"));
                 }
                 for address in &tab.panes {
-                    if !valid_text(address, 512)
-                        || !addresses.insert(address)
-                        || addresses.len() > MAX_PANES
-                    {
-                        return Err(invalid(
-                            "invalid, duplicate or excessive App terminal membership",
-                        ));
+                    if !valid_text(address, 512) || !addresses.insert(address) {
+                        return Err(invalid("invalid or duplicate App terminal membership"));
                     }
                 }
             }

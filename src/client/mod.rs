@@ -65,7 +65,6 @@ pub fn run_core_client() -> io::Result<()> {
     crate::logging::init_file_logging("herdr-client.log");
 
     let loaded_config = crate::config::Config::load();
-    host_terminal::clear_host_mouse_reporting(&mut io::stdout())?;
     let shell_config = shell::ShellConfig::from_config(&loaded_config.config)
         .with_startup_config_diagnostic(crate::config::config_diagnostic_summary(
             &loaded_config.diagnostics,
@@ -77,6 +76,27 @@ pub fn run_core_client() -> io::Result<()> {
     let (cols, rows, cell_width_px, cell_height_px, exact_cell_size) =
         current_terminal_geometry(0, None)?;
 
+    // The relay can block on startup, handshake or attach. Leave the host tty
+    // entirely untouched until Core is ready, including on an early SIGTERM.
+    info!(socket_override = ?core_options.socket, "connecting to Core");
+    let initial = core::prepare(
+        core_options,
+        shell_config.initial_surface_size(cols, rows),
+        (cell_width_px, cell_height_px),
+        &loaded_config.config,
+    )?;
+
+    // Capture termination signals before even the first raw-mode host probe.
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(io::Error::other)?;
+    let termination = {
+        let _runtime = rt.enter();
+        crate::platform::TerminationSignals::new()?
+    };
+
+    host_terminal::clear_host_mouse_reporting(&mut io::stdout())?;
     let mut terminal_guard = setup_terminal().map_err(|err| {
         eprintln!("ht: failed to set up terminal: {err}");
         err
@@ -89,15 +109,6 @@ pub fn run_core_client() -> io::Result<()> {
         shell_config,
     };
 
-    let shell_surface_size = loop_config.shell_config.initial_surface_size(cols, rows);
-    info!(socket_override = ?core_options.socket, "connecting to Core");
-    let initial = core::prepare(
-        core_options,
-        shell_surface_size,
-        (cell_width_px, cell_height_px),
-        &loaded_config.config,
-    )?;
-
     // Install a panic hook so the foreground client always restores its terminal.
     let panic_restore = terminal_guard.panic_restore();
     let original_hook = std::panic::take_hook();
@@ -105,17 +116,6 @@ pub fn run_core_client() -> io::Result<()> {
         panic_restore();
         original_hook(info);
     }));
-
-    // Create the tokio runtime.
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(io::Error::other)?;
-
-    let termination = {
-        let _runtime = rt.enter();
-        crate::platform::TerminationSignals::new()?
-    };
 
     let mut stdin_reader = None;
     let result = rt.block_on(run_client_loop(
