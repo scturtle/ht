@@ -95,7 +95,8 @@ def main():
         env=H.isolated_env(home,core)
         (home/"config.toml").write_text('[keys]\ncopy_mode="f7"\ndetach="f10"\n')
         script=home/"fixture.py"
-        script.write_text('''import os,sys,time,tty
+        script.write_text('''import os,signal,sys,time,tty
+from pathlib import Path
 tty.setraw(0)
 for i in range(200):print(f"ROW_{i:04d} 中文 scroll fixture",end="\\r\\n")
 print("NETWORK_READY",end="",flush=True)
@@ -109,6 +110,8 @@ while True:
         for i in range(400):
             print("\\r\\n"+str(i)+" "+chr(65+i%26)*65+" 中文",end="",flush=True)
             time.sleep(.002)
+        # A temporary headless resize is invisible in a post-reconnect grid snapshot.
+        signal.signal(signal.SIGWINCH,lambda *_: Path(__file__).with_suffix(".winch").touch())
         print("\\r\\nBURST_END",end="",flush=True)
 ''')
         (core/"config/herdr-core").mkdir(parents=True)
@@ -164,13 +167,14 @@ while True:
             facts=hc("get",address)
             assert facts["pid"]==pid
             assert (facts["cols"],facts["rows"])==original_grid
+            assert not script.with_suffix(".winch").exists(), "same-size reconnect triggered SIGWINCH"
             assert viewer.peak<=32768
             viewer.detach()
             print(json.dumps({"nominal_rtt_ms":40,"jitter_ms":5,"fragment_sizes":[1,2,7,31,127,1024],
                 "fragments":viewer.fragment_count,"input_samples":12,"input_median_ms":round(statistics.median(latencies),2),
                 "input_max_ms":round(max(latencies),2),"slow_read_pause_seconds":.65,"owned_client_wait_channel":wait_channel,
                 "max_transport_queue_bytes":viewer.peak,"scroll_copy_exit":True,"relay_recovery_after_metadata":True,
-                "same_program_pid_and_grid":True,"manual_resize_focus_split":False,
+                "same_program_pid_and_grid":True,"no_reconnect_sigwinch":True,"manual_resize_focus_split":False,
                 "scope":"userspace private PTY transport, not actual SSH/TCP or live Pi"}))
         finally:
             try:

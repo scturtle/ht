@@ -11,7 +11,9 @@ protocol.
 - Workspaces, tabs, split panes, keyboard and mouse controls.
 - Multiple clients share running programs while keeping independent focus.
 - The last interacting client controls a pane's size; other clients follow it.
-- Detaching leaves programs running. Copy, search and local diagnostics are built in.
+- Detaching leaves programs running. When the last interactive viewer leaves,
+  the PTY keeps its grid and pixel size until another viewer takes control.
+- Copy, search and local diagnostics are built in.
 
 ## Build
 

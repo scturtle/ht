@@ -1,0 +1,145 @@
+diff --git a/crates/herdr-core/src/config.rs b/crates/herdr-core/src/config.rs
+index ed34462..8ff51ad 100644
+--- a/crates/herdr-core/src/config.rs
++++ b/crates/herdr-core/src/config.rs
+@@ -24,5 +24,5 @@ pub struct Config {
+     #[serde(default, deserialize_with = "seconds")]
+     pub draft_wait: Option<Duration>,
+-    /// Size of a terminal nobody is typing in, `COLSxROWS` (default 200x120).
++    /// Initial size when a new terminal requests none, `COLSxROWS` (default 200x120).
+     pub headless: Option<String>,
+     /// Scrollback kept per live terminal, in MB (default 5).
+diff --git a/crates/herdr-core/src/runtime.rs b/crates/herdr-core/src/runtime.rs
+index b076de6..c03306e 100644
+--- a/crates/herdr-core/src/runtime.rs
++++ b/crates/herdr-core/src/runtime.rs
+@@ -217,8 +217,4 @@ impl Core {
+     }
+
+-    pub fn headless(&self) -> (u16, u16) {
+-        self.settings().headless().unwrap_or((200, 120))
+-    }
+-
+     pub fn history_bytes(&self) -> usize {
+         self.settings().history_bytes()
+diff --git a/crates/herdr-core/src/viewers/tests.rs b/crates/herdr-core/src/viewers/tests.rs
+index 60efafb..083ae80 100644
+--- a/crates/herdr-core/src/viewers/tests.rs
++++ b/crates/herdr-core/src/viewers/tests.rs
+@@ -60,4 +60,22 @@ fn resumed_interactive_attach_waits_for_focus_and_orders_paints() {
+     core.viewer_input(&conn, channel, b"automatic", true);
+     assert_eq!(core.lock().reg.terminals[&id].cols, 80);
++
++    // A mobile relay disappears while only a passive ordered viewer remains.
++    let mobile = Arc::new(Conn::default());
++    let req = AttachRequest {
++        observe: false,
++        resize_notifications: false,
++        history: 0,
++        size: (52, 22),
++        display: Display::default(),
++        resumed: false,
++    };
++    core.attach(&mobile, id, req).unwrap();
++    core.prepare_repaints(&conn);
++    paint(52, 22);
++    core.detach(&mobile, None);
++    core.prepare_repaints(&conn);
++    assert_eq!(core.lock().screens[&id].size(), (52, 22));
++    conn.with(|out| assert!(out.next_frame().is_none()));
+     core.viewer_focus(&conn, channel, true);
+     core.output(&mut core.lock(), id, b"live output");
+diff --git a/crates/herdr-core/src/viewers.rs b/crates/herdr-core/src/viewers.rs
+index baa9698..fd0f1c3 100644
+--- a/crates/herdr-core/src/viewers.rs
++++ b/crates/herdr-core/src/viewers.rs
+@@ -421,14 +421,16 @@ impl Core {
+
+     /// The most recently active typing viewer sets size and display facts;
+-    /// with none, the terminal runs headless.
++    /// without a leader keep the live PTY's last grid and pixel size.
+     fn apply_size(&self, st: &mut State, id: u32) {
+         let leader =
+             st.viewers.get(&id).and_then(|vs| vs.iter().filter(|v| v.size_candidate()).max_by_key(|v| v.active_at));
+-        let (cols, rows) = leader.map_or_else(|| self.headless(), |v| v.size);
++        let grid = leader.map(|v| v.size);
+         let display = leader.map(|v| v.display.clone());
+         if !st.screens.contains_key(&id) {
+             return;
+         }
++        // Drain pending replies even when the last typing viewer just left.
+         self.apply_display(st, id, display.as_ref());
++        let Some((cols, rows)) = grid else { return };
+         if cols == 0 || rows == 0 {
+             return;
+diff --git a/crates/herdr-core/tests/m2.rs b/crates/herdr-core/tests/m2.rs
+index 1978cd3..8adb217 100644
+--- a/crates/herdr-core/tests/m2.rs
++++ b/crates/herdr-core/tests/m2.rs
+@@ -174,7 +174,9 @@ fn size_follows_the_last_active_typing_viewer() {
+     wait_until("b resized", || size(&s, &t) == (90, 20));
+
+-    drop(a);
+     drop(b);
+-    wait_until("headless again", || size(&s, &t) == (200, 120));
++    wait_until("remaining typing viewer leads", || size(&s, &t) == (100, 30));
++    a.conn.send(a.channel, wire::CLOSE, &[]);
++    a.until("last typing viewer detached", |v| v.closed.is_some());
++    assert_eq!(size(&s, &t), (100, 30), "observers do not reset the grid");
+     drop(observer);
+ }
+@@ -233,6 +235,8 @@ fn observers_receive_the_terminal_grid_and_a_repaint_when_it_changes() {
+     active.conn.send(active.channel, wire::RESIZE, &[100, 0, 30, 0]);
+     check(100, 30);
+-    drop(active);
+-    check(200, 120);
++    active.conn.send(active.channel, wire::CLOSE, &[]);
++    active.until("detached", |v| v.closed.is_some());
++    assert_eq!(size(&s, &t), (100, 30));
++    assert!(observer.conn.read(Duration::from_millis(200)).is_none(), "no resize or repaint on detach");
+     assert!(
+         initial.iter().any(|(_, kind, p)| *kind == wire::RESIZE && p == &[200, 0, 120, 0]),
+@@ -548,4 +552,4 @@ fn hc_attach_relays_both_ways_and_detaches_on_ctrl_backslash() {
+     let rec: Value = s.json(&["get", &inner]);
+     assert_eq!(rec["state"], "live");
+-    wait_until("headless after detach", || size(&s, &inner) == (200, 120));
++    assert_eq!(size(&s, &inner), (90, 25), "detaching keeps the last grid");
+ }
+diff --git a/crates/herdr-core/tests/pty_pixels.rs b/crates/herdr-core/tests/pty_pixels.rs
+index e246330..3b194b2 100644
+--- a/crates/herdr-core/tests/pty_pixels.rs
++++ b/crates/herdr-core/tests/pty_pixels.rs
+@@ -54,3 +54,12 @@ fn pty_ioctl_pixels_follow_only_the_size_leader() {
+     drop(b);
+     expect(24, 80, 720, 432);
++    observer.conn.send(observer.channel, wire::CLOSE, &[]);
++    observer.until("observer detached", |v| v.closed.is_some());
++    a.conn.send(a.channel, wire::CLOSE, &[]);
++    a.until("last client detached", |v| v.closed.is_some());
++    let detached = get(&s, &t);
++    assert_eq!((detached["cols"].as_u64(), detached["rows"].as_u64()), (Some(80), Some(24)));
++    expect(24, 80, 720, 432);
++    let _new = Viewer::attach(&s, &t, 52, 37, json!({"display":{"cell":[10,20]}}));
++    expect(37, 52, 520, 740);
+ }
+diff --git a/crates/herdr-core/tests/remote.rs b/crates/herdr-core/tests/remote.rs
+index c21148c..aab5a24 100644
+--- a/crates/herdr-core/tests/remote.rs
++++ b/crates/herdr-core/tests/remote.rs
+@@ -660,5 +660,5 @@ fn attaching_to_a_terminal_on_another_machine() {
+     let t = run(&s, &["--on", "rohan", "sh", "-c", "echo ready; read l; echo got-$l; read l"]);
+     let size = |s: &Session, t: &str| (get(s, t)["cols"].as_u64(), get(s, t)["rows"].as_u64());
+-    let headless = size(&rohan, "t1");
++    assert_eq!(size(&rohan, "t1"), (Some(200), Some(120)));
+
+     let mut v = Viewer::attach(&s, &t, 100, 30, json!({}));
+@@ -667,6 +667,7 @@ fn attaching_to_a_terminal_on_another_machine() {
+     v.typed(b"hi\r");
+     v.shows("got-hi");
+-    drop(v);
+-    wait_until("rohan's viewer gone", || size(&rohan, "t1") == headless);
++    v.conn.send(v.channel, herdr_core::wire::CLOSE, &[]);
++    v.until("remote viewer detached", |v| v.closed.is_some());
++    assert_eq!(size(&rohan, "t1"), (Some(100), Some(30)), "remote detach keeps the last grid");
+
+     let mut v = Viewer::attach(&s, &t, 80, 24, json!({}));

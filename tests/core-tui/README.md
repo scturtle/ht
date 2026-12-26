@@ -80,6 +80,10 @@ that same program, without replaying input typed during recovery. It then
 stops the private Core and checks that the TUI starts it again without help
 from another client.
 
+`network-ui-smoke.py` kills the only viewer's relay on a delayed, fragmented
+link. The same program must accept new input after a same-size reconnect
+without receiving even a transient SIGWINCH during the gap.
+
 `program-resume-ui-smoke.py` launches a foreground OSC 7577 fixture from a pane
 created by `ht`. It stops the private Core, relaunches `ht`, and checks that the
 same pane restores the program's working directory, exact arguments and input.

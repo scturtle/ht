@@ -33,13 +33,14 @@ just smoke        # 用私有 Core 和 PTY 验证真实 TUI
 | [0002](patches/0002-keyboard-stack-replay.patch) | 重画时完整恢复主屏和备用屏的 Kitty 键盘标志栈，包括溢出槽及后续弹栈。 | `just smoke keyboard` |
 | [0006](patches/0006-single-winner-image-answers.patch) | 每次图像查询只接收第一份匹配的 `AUTOMATIC_INPUT` 回包。关联的 DA1 放行后，迟到的能力探测回包被丢弃；正常上传 ACK 不受此期限影响，传统 DATA 保持透传，并保留上游对带 `r=` 的动画帧 ACK 的识别。 | `just smoke image-answers` |
 | [0007](patches/0007-pty-pixel-geometry.patch) | 将尺寸主控客户端的像素尺寸传给 Linux PTY，供 `kitten icat` 等程序读取。同网格切换主控也会更新像素；客户端的 RESIZE 帧仍是四字节。**重新构建 Core 或重连不会升级已运行的旧 holder。** | `just smoke icat`（依赖 kitten，可用 `CORE_TUI_KITTEN` 指定） |
+| [0008](patches/0008-retain-detached-size.patch) | 最后一个能控制尺寸的客户端离开后保留 PTY 的行列数和像素尺寸，不触发额外重排。只剩观察者或被动挂接时也一样，其他交互客户端仍按 `latest` 接管。 | `just test-core`、`just smoke network reconnect multiclient` |
 
 只有固定的上游版本提供等价行为、宣告客户端依赖的能力（如适用），且相关 Core 和 TUI 测试在移除补丁后仍通过，才移除对应补丁。`0004`（重画完成标记）和 `0005`（单元格读取与语义键）已退役，不参与构建。
 
 ## 协议边界
 
 - `ht` 新建的 Pane 都用 `keep: true`。丢失进程后，Core 用程序通过 OSC 7577 登记的命令在原 Pane 恢复会话；没有可用声明就开一个 Shell。Core 负责鉴权与保存，客户端不解析或执行命令。`just smoke program-resume` 验证从 TUI 创建、停止私有 Core 到恢复的完整路径。
-- 尺寸采用 `latest`：一个 PTY 只有一套网格，由最后操作该 Pane 的客户端决定；其他客户端跟随，空间不足时裁剪而不重新换行。
+- 尺寸采用 `latest`：一个 PTY 只有一套网格，由最后操作该 Pane 的客户端决定；其他客户端跟随，空间不足时裁剪而不重新换行。`headless`（默认 `200x120`）只用于未指定初始尺寸的新终端。断开后保留原尺寸，没有超时回退；重连时客户端请求不同尺寸仍会触发调整。
 - 有序重画不提供完成标记或宿主绘制确认；重连不会重放投递结果不明的输入。
 - 保留进程不代表能恢复图像。Core 不保存完整的 Kitty 图像场景，替换客户端可能需要程序重新发送图像。
 - 此客户端不支持远程 Core 传输或旧 Herdr 的 CLI API 桥。
