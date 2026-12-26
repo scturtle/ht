@@ -12,7 +12,7 @@ impl Model {
             let address = facts["address"].as_str().unwrap().to_owned();
             assert!(self.id(&address).is_none());
             let id = PaneId::alloc();
-            self.records.insert(id, Record { address, facts, seq: 0 });
+            self.records.insert(id, Record { address, facts, status_change_seq: 0 });
             id
         }).collect();
         if !self.organization.workspaces.iter().any(|w| w.id == space) {

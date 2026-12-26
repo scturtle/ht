@@ -103,8 +103,15 @@ detach = "f10"
             UI.until(lambda: wrapped(b,(72,19),"A","WRAP_A"), "smaller client parser follows larger grid, clipping only presentation")
             for _ in range(5):
                 assert grid() == a_grid, "no resize feedback/leadership fight"
+            b.send(b"\x1b[O\x1b[19~")  # Focus lost; the rename overlay fences the input before SIGWINCH.
+            UI.until(lambda: "rename pane" in screen(b,(72,19)), "focus out handled before resize")
+            b.send(b"\x1b")
+            UI.until(lambda: "rename pane" not in screen(b,(72,19)), "dismiss rename overlay")
             b.resize(90,25)
-            UI.until(lambda: grid()[0] <= 90 and grid()[1] <= 25 and grid() != a_grid, "explicit window resize claims leadership")
+            UI.until(lambda: b"\x1b[?1004h" in b.read()[b.resizes[-1][0]:], "background resize handled")
+            assert grid() == a_grid, "unfocused resize must not steal the active client's grid"
+            b.send(b"\x1b[I")
+            UI.until(lambda: grid() == (90,24), "focus claims the latest requested grid")
             b_small = grid()
             UI.until(lambda: "A" * (a_grid[0] - b_small[0]) + "WRAP_A" in screen(b,(90,25)),
                      "resized client consumes completed narrower reflow")

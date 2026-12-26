@@ -75,7 +75,8 @@ in `finally`; logs and captures stay in the printed `/var/tmp/ht-kitty-*`
 directory. This is loopback SSH under controlled latency.
 
 `reconnect-ui-smoke.py` checks that after `server restart` the TUI replaces its
-relay, restores the screen and delivers input to the same program. It then
+relay, restores the screen at the latest host size and delivers fresh input to
+that same program, without replaying input typed during recovery. It then
 stops the private Core and checks that the TUI starts it again without help
 from another client.
 

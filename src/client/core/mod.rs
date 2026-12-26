@@ -176,18 +176,19 @@ fn recoverable(error: &io::Error) -> bool {
     )
 }
 
-/// Discard input queued for the connection that just died. It was addressed to
-/// the previous Core: replaying it could act on stale geometry or modes.
-fn drain_input(receiver: &mpsc::Receiver<WorkerCommand>, queued: &AtomicUsize) -> usize {
+/// Coalesce host state while discarding input addressed to the previous Core.
+fn drain_input(
+    session: &mut Session,
+    receiver: &mpsc::Receiver<WorkerCommand>,
+    queued: &AtomicUsize,
+) -> usize {
     let mut dropped = 0;
     while let Ok(command) = receiver.try_recv() {
         match command {
             WorkerCommand::Input(batch) => {
-                if let Ok(mut batch) = batch.lock() {
-                    let batch = std::mem::take(&mut *batch);
-                    queued.fetch_sub(batch.bytes, Ordering::AcqRel);
-                    dropped += batch.messages.len();
-                }
+                let batch = std::mem::take(&mut *batch.lock().unwrap_or_else(|e| e.into_inner()));
+                queued.fetch_sub(batch.bytes, Ordering::AcqRel);
+                dropped += session.retain_host(batch.messages);
             }
             // Dropping the acknowledgement releases the exiting client; the
             // dead connection cannot save anything on its behalf.
@@ -232,8 +233,12 @@ fn run_connection(
                         .map_err(|_| io::Error::other("Core input batch poisoned"))?,
                 );
                 queued.fetch_sub(batch.bytes, Ordering::AcqRel);
-                for command in batch.messages {
-                    for reply in session.command(command)? {
+                let mut messages = batch.messages.into_iter();
+                while let Some(command) = messages.next() {
+                    let replies = session.command(command).inspect_err(|_| {
+                        session.retain_host(messages.by_ref());
+                    })?;
+                    for reply in replies {
                         emit(events, reply)?;
                     }
                     if session.is_closed() {
@@ -284,7 +289,7 @@ fn recover_connection(
     error: io::Error,
 ) -> io::Result<()> {
     let cause = error.to_string();
-    let dropped = drain_input(receiver, queued);
+    let mut dropped = drain_input(session, receiver, queued);
     let started = Instant::now();
     let mut attempt = 0;
     loop {
@@ -293,21 +298,20 @@ fn recover_connection(
         }
         let until = Instant::now() + reconnect_delay(attempt);
         while !stopped.load(Ordering::Acquire) && Instant::now() < until {
-            drain_input(receiver, queued);
+            dropped += drain_input(session, receiver, queued);
             wake.wait(Some(until));
         }
         if stopped.load(Ordering::Acquire) {
             return Err(error);
         }
         attempt += 1;
-        match session.resume() {
+        match session.resume(|session| dropped += drain_input(session, receiver, queued)) {
             Ok(()) => {
                 tracing::info!(
                     error = %cause,
                     dropped,
                     "Core connection recovered; delivered images are not re-sent"
                 );
-                drain_input(receiver, queued);
                 return Ok(());
             }
             Err(resume) if !recoverable(&resume) => return Err(resume),
@@ -389,14 +393,33 @@ mod reconnect_tests {
     fn recovery_discards_queued_input_and_releases_a_detaching_client() {
         let (sender, receiver) = mpsc::sync_channel(8);
         let queued = AtomicUsize::new(0);
-        let mut expected = 0;
-        for _ in 0..3 {
+        let (mut session, _) = session::test_session(1);
+        for cols in [100, 72, 81] {
             let bytes = 10;
             queued.fetch_add(bytes, Ordering::AcqRel);
-            expected += bytes;
             sender
                 .send(WorkerCommand::Input(Arc::new(Mutex::new(InputBatch {
-                    messages: vec![CoreCommand::Focus { focused: true }],
+                    messages: vec![
+                        CoreCommand::Focus {
+                            focused: cols != 81,
+                        },
+                        CoreCommand::Resize {
+                            surface_size: crate::protocol::SurfaceSize { cols, rows: 22 },
+                            cell_width_px: 9,
+                            cell_height_px: 18,
+                        },
+                        CoreCommand::PaneInput {
+                            pane_id: "p0".into(),
+                            events: vec![crate::protocol::PaneInput::Paste("old input".into())],
+                        },
+                        CoreCommand::Action {
+                            boot_id: session.model.boot.clone(),
+                            request: Box::new(crate::actions::ActionRequest {
+                                id: "old".into(),
+                                action: crate::actions::Action::PaneFocusPrevious(()),
+                            }),
+                        },
+                    ],
                     bytes,
                 }))))
                 .expect("queued batch");
@@ -406,11 +429,13 @@ mod reconnect_tests {
             .send(WorkerCommand::Detach(saved))
             .expect("queued detach");
 
-        let dropped = drain_input(&receiver, &queued);
-        assert_eq!(dropped, 3, "every queued message must be accounted for");
+        let dropped = drain_input(&mut session, &receiver, &queued);
+        assert_eq!(dropped, 6, "only user input and actions are discarded");
+        assert_eq!((session.size.cols, session.size.rows), (81, 22));
+        assert_eq!(session.cells, (9, 18));
+        assert!(!session.focused);
         assert_eq!(queued.load(Ordering::Acquire), 0, "accounting must reset");
         assert_eq!(wait.try_recv(), Err(mpsc::TryRecvError::Disconnected));
-        assert_eq!(expected, 30);
         assert!(receiver.try_recv().is_err(), "the queue must be empty");
     }
 }

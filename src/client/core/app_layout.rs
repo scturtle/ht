@@ -375,7 +375,7 @@ mod tests {
         let b = model.id("b").unwrap();
         let record = model.records.get_mut(&b).unwrap();
         record.facts["cwd"] = json!("/retained");
-        record.seq = 41;
+        record.status_change_seq = 41;
         model.focus(b).unwrap();
         assert!(refresh(&mut core, &mut model, &mut version).unwrap());
         assert_eq!(version, 2);
@@ -384,7 +384,7 @@ mod tests {
         assert_eq!(model.id("b"), Some(b));
         assert_eq!(model.focused(), Some(b));
         assert_eq!(model.records[&b].facts["cwd"], "/retained");
-        assert_eq!(model.records[&b].seq, 41);
+        assert_eq!(model.records[&b].status_change_seq, 41);
         assert!(model.id("removed").is_none());
         assert_eq!(
             model.records[&model.id("new").unwrap()].facts["cwd"],

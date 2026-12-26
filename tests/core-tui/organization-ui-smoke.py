@@ -192,8 +192,15 @@ close_pane = "f12"
             send_marker("SECOND_TAB_READY")
             # The App can split a tab; this fixture writes the App layout
             # and proves that ht projects it without a split command of its own.
-            reply = rpc.request("terminal.run", {"argv": ["/bin/bash", "-c",
-                "printf 'SPLIT_READY\\n'; exec /bin/bash --noprofile --norc"],
+            # Keep a single foreground process: a program exit resets Core status.
+            reply = rpc.request("terminal.run", {"argv": ["python3", "-u", "-c", r'''
+from pathlib import Path
+import signal, time
+print('\x1b]7501;state=working:app=AgentA\x07', end='')
+while not Path('done').exists(): time.sleep(0.02)
+print('\x1b]7501;state=done:app=AgentA\x07SPLIT_READY')
+signal.pause()
+'''],
                 "cwd": str(project), "no_parent": True, "size": {"cols": 80, "rows": 24}})
             assert "error" not in reply, reply
             right = reply["result"]["address"]
@@ -210,9 +217,20 @@ close_pane = "f12"
             UI.until(lambda: "search / · scroll" in screen(), "help after unbound prefix+Tab")
             click_label("esc close")
             UI.until(lambda: "SECOND_TAB_READY" in screen() and "SPLIT_READY" not in screen(), "prefix+Tab leaves pane unchanged")
-            viewer.send(b"\x01gj\r")
+            # A background completion must survive Core's following turn and label
+            # events, but become idle once this client has seen that pane.
+            viewer.send(b"\x01g")
+            UI.until(lambda: re.search(r"AgentA +working", screen()), "background agent working")
+            (project / "done").touch()
+            UI.until(lambda: hc("get", right)["status"]["state"] == "done", "Core received completion")
+            reply = rpc.request("terminal.label", {"terminal": right, "labels": {"herdr.display_name": "Renamed"}})
+            assert "error" not in reply, reply
+            UI.until(lambda: re.search(r"Renamed.*AgentA +done", screen()), "unread completion after rename")
+            viewer.send(b"j\r")
             UI.until(lambda: "SPLIT_READY" in screen() and "SECOND_TAB_READY" not in screen(), "navigator selects sibling pane")
-            viewer.send(b"\x01gk\r")
+            viewer.send(b"\x01g")
+            UI.until(lambda: re.search(r"Renamed.*AgentA +idle", screen()), "visible completion acknowledged")
+            viewer.send(b"k\r")
             UI.until(lambda: "SECOND_TAB_READY" in screen() and "SPLIT_READY" not in screen(), "navigator returns to original pane")
 
             mobile = UI.Viewer(dict(env, HERDR_CORE_CLIENT_ID="organization-mobile"), cols=48, rows=22)

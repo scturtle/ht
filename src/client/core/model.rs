@@ -13,7 +13,9 @@ use std::{
 pub(super) struct Record {
     pub address: String,
     pub facts: Value,
-    pub seq: u64,
+    /// Sequence of the last projected agent state transition, not the last
+    /// terminal event. Metadata must not acknowledge an unread completion.
+    pub status_change_seq: u64,
 }
 
 pub(super) struct Model {
@@ -352,7 +354,7 @@ impl Model {
                         Record {
                             address,
                             facts,
-                            seq: 0,
+                            status_change_seq: 0,
                         },
                     ));
                     Ok(id)

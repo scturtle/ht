@@ -37,7 +37,7 @@ impl Session {
         let label = manual_pane_label(params.label.as_deref());
         // Existing Core contract: an empty value removes this key. No input,
         // program identity change, document CAS, PTY action or local persistence.
-        let facts = self.core.request(
+        let mut facts = self.core.request(
             TERMINAL_LABEL,
             json!({
                 "terminal": address, "labels": {DISPLAY_NAME: label.unwrap_or_default()}
@@ -46,11 +46,14 @@ impl Session {
         if facts["address"] != address {
             return Err(invalid("Core renamed terminal identity changed"));
         }
-        self.model
+        // The RPC may have overtaken queued status events. Only install the
+        // labels here; the ordered event stream owns agent state transitions.
+        let record = self
+            .model
             .records
             .get_mut(&id)
-            .ok_or_else(|| invalid("Core pane not found"))?
-            .facts = facts;
+            .ok_or_else(|| invalid("Core pane not found"))?;
+        record.facts["labels"] = facts["labels"].take();
         self.model.revision += 1;
         self.snapshot_dirty = true;
         self.model.require_pane_context(id)?;

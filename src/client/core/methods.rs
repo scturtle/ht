@@ -151,14 +151,16 @@ impl Session {
                 cell_height_px,
                 surface_size,
             } => {
-                self.resize(surface_size, cell_width_px, cell_height_px)?;
+                self.set_size(surface_size, cell_width_px, cell_height_px);
+                self.sync_size()?;
             }
             CoreCommand::Focus { focused } => {
                 self.focused = focused;
                 self.focus()?;
             }
             CoreCommand::HostTheme { update } => {
-                self.theme(update)?;
+                self.set_theme(update);
+                self.sync_theme()?;
             }
             CoreCommand::PaneInput { pane_id, events } => {
                 let result = (|| -> io::Result<()> {

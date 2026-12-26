@@ -144,8 +144,9 @@ fn tiny_input_bursts_are_batched_and_keep_order() {
 #[test]
 fn recovery_drain_does_not_leave_new_input_in_an_orphaned_batch() {
     let (mut endpoint, receiver) = endpoint();
+    let (mut session, _) = session::test_session(1);
     endpoint.send(CoreCommand::Focus { focused: true }).unwrap();
-    assert_eq!(drain_input(&receiver, &endpoint.queued), 1);
+    assert_eq!(drain_input(&mut session, &receiver, &endpoint.queued), 0);
     assert_eq!(endpoint.queued.load(Ordering::Acquire), 0);
     endpoint
         .send(CoreCommand::Focus { focused: false })
@@ -200,7 +201,8 @@ fn large_paste_slot_lasts_until_worker_finishes_or_discards_the_batch() {
     ));
     drop(batch);
     assert!(endpoint.send(paste()).unwrap());
-    assert_eq!(drain_input(&receiver, &endpoint.queued), 1);
+    let (mut session, _) = session::test_session(1);
+    assert_eq!(drain_input(&mut session, &receiver, &endpoint.queued), 1);
     assert!(endpoint.send(paste()).unwrap());
 }
 

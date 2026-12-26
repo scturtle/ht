@@ -22,6 +22,8 @@ use crate::protocol::*;
 #[path = "synchronized_tests.rs"]
 mod synchronized_tests;
 #[cfg(test)]
+pub(super) use synchronized_tests::fixture as test_session;
+#[cfg(test)]
 #[path = "session_tests.rs"]
 mod tests;
 
@@ -134,8 +136,7 @@ impl Session {
             Some((home, lock)) => (Some(home), Some(lock)),
             None => (None, None),
         };
-        let mut renderer = Renderer::new()?;
-        renderer.set_cell_size(cells);
+        let renderer = Renderer::new()?;
         let mut session = Self {
             core,
             exit_when_empty: options.isolate && !model.records.is_empty(),
@@ -161,8 +162,8 @@ impl Session {
             theme: Default::default(),
             display: json!({}),
         };
+        session.set_size(size, cells.0, cells.1);
         session.sync_views()?;
-        session.resize(size, cells.0, cells.1)?;
         session.save()?;
         Ok(session)
     }
@@ -215,9 +216,9 @@ impl Session {
     /// Reconnect this session to its Core and re-attach every pane.
     ///
     /// Rebuild Core state from the new connection, preserving client-local cell size,
-    /// theme, active workspace/tab/focus and delivered images. The caller must
-    /// discard queued input rather than replaying it.
-    pub fn resume(&mut self) -> io::Result<()> {
+    /// theme, active workspace/tab/focus and delivered images. Drain only
+    /// desired host state, never replay input or actions from the old relay.
+    pub fn resume(&mut self, mut drain: impl FnMut(&mut Self)) -> io::Result<()> {
         let options = self
             .options
             .clone()
@@ -248,10 +249,22 @@ impl Session {
         self.last_focus = None;
         self.dirty = true;
         self.snapshot_dirty = true;
+        // The handshake may have blocked while the host changed. Attach with
+        // its latest grid, focus and display facts, not the pre-outage values.
+        drain(self);
         self.sync_views()?;
-        self.resize(self.size, self.cells.0, self.cells.1)?;
         self.save()?;
-        Ok(())
+        // Attach itself can block too. Apply any late changes once before
+        // publishing the first surface, without bouncing through stale sizes.
+        let (geometry, theme) = ((self.size, self.cells), self.theme);
+        drain(self);
+        if (self.size, self.cells) != geometry {
+            self.sync_size()?;
+        }
+        if self.theme != theme {
+            self.sync_theme()?;
+        }
+        self.focus()
     }
 
     pub fn save(&self) -> io::Result<()> {
@@ -305,7 +318,7 @@ impl Session {
         for id in added {
             self.attach(id, focused == Some(id))?;
         }
-        self.resize(self.size, self.cells.0, self.cells.1)?;
+        self.sync_size()?;
         self.focus()
     }
 
@@ -347,7 +360,7 @@ impl Session {
                 "rows": rows,
                 "history": self.scrollback.scrollback_limit_lines,
                 "resize_notifications": true,
-                "resumed": !visible,
+                "resumed": !visible || !self.focused,
                 "display": self.display,
             }),
         )?;
@@ -387,8 +400,11 @@ impl Session {
         if self.last_focus == Some(id) {
             self.last_focus = None;
         }
-        self.focus()?;
-        Ok(())
+        if visible && !self.focused {
+            // A focus-out during reconnect has no previous channel to blur.
+            self.core.send(channel, 4, &[0])?;
+        }
+        self.focus()
     }
 
     pub(super) fn close_view(&mut self, id: PaneId) -> io::Result<()> {
@@ -409,13 +425,44 @@ impl Session {
         )
     }
 
-    pub fn resize(&mut self, size: SurfaceSize, width: u32, height: u32) -> io::Result<()> {
+    /// While the relay is down only host facts survive. This also handles the
+    /// unprocessed tail of a batch whose earlier command failed mid-write.
+    pub(super) fn retain_host(
+        &mut self,
+        commands: impl IntoIterator<Item = super::CoreCommand>,
+    ) -> usize {
+        use super::CoreCommand;
+        let mut dropped = 0;
+        for command in commands {
+            match command {
+                CoreCommand::Resize {
+                    surface_size,
+                    cell_width_px,
+                    cell_height_px,
+                } => {
+                    self.set_size(surface_size, cell_width_px, cell_height_px);
+                }
+                CoreCommand::Focus { focused } => self.focused = focused,
+                CoreCommand::HostTheme { update } => self.set_theme(update),
+                CoreCommand::PaneInput { .. } | CoreCommand::Action { .. } => dropped += 1,
+            }
+        }
+        dropped
+    }
+
+    pub(super) fn set_size(&mut self, size: SurfaceSize, width: u32, height: u32) {
         self.size = size;
         self.cells = (width, height);
         self.renderer.set_cell_size(self.cells);
         if width > 0 && height > 0 {
             self.display["cell"] = json!([width, height]);
+        } else if let Some(display) = self.display.as_object_mut() {
+            display.remove("cell");
         }
+    }
+
+    pub(super) fn sync_size(&mut self) -> io::Result<()> {
+        let (width, height) = self.cells;
         // Unmapped views stay attached and follow Core without sending RESIZE.
         let focused = self.model.focused();
         let (cols, rows) = self.desired_grid();
@@ -428,7 +475,7 @@ impl Session {
             if view.closed {
                 view.authoritative_size((cols, rows, width, height));
             } else {
-                if grid_changed {
+                if grid_changed && self.focused {
                     self.core
                         .send(view.channel, RESIZE, &view.resize_request())?;
                 }
@@ -472,7 +519,7 @@ impl Session {
         Ok(())
     }
 
-    pub fn theme(&mut self, update: HostThemeUpdate) -> io::Result<()> {
+    pub(super) fn set_theme(&mut self, update: HostThemeUpdate) {
         match update {
             HostThemeUpdate::DefaultColor { kind, color } => {
                 let (key, target) = match kind {
@@ -489,6 +536,9 @@ impl Session {
                 }
             }
         }
+    }
+
+    pub(super) fn sync_theme(&mut self) -> io::Result<()> {
         for view in self.views.values() {
             view.terminal.apply_host_terminal_theme(self.theme);
             if !view.closed {

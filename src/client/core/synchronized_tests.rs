@@ -4,7 +4,7 @@ use crate::client::core::transport::{DATA, RESIZE};
 use ratatui::layout::Rect;
 use std::time::Duration;
 
-fn fixture(count: usize) -> (Session, Vec<PaneId>) {
+pub(in crate::client::core) fn fixture(count: usize) -> (Session, Vec<PaneId>) {
     let mut model = Model::new("synchronized-test".into());
     let ids = model.add_test_tab(
         "space",
@@ -53,6 +53,74 @@ fn fixture(count: usize) -> (Session, Vec<PaneId>) {
         },
         ids,
     )
+}
+
+#[test]
+fn offline_theme_updates_keep_independent_colors_and_the_latest_palette_entries() {
+    use super::super::CoreCommand::HostTheme;
+    let (mut session, ids) = fixture(2);
+    let first = ClientHostColor { r: 1, g: 2, b: 3 };
+    let last = ClientHostColor { r: 4, g: 5, b: 6 };
+    let changes = [
+        HostThemeUpdate::DefaultColor {
+            kind: ClientHostDefaultColorKind::Foreground,
+            color: first,
+        },
+        HostThemeUpdate::PaletteColors(vec![(1, first), (2, first)]),
+        HostThemeUpdate::DefaultColor {
+            kind: ClientHostDefaultColorKind::Background,
+            color: last,
+        },
+        HostThemeUpdate::PaletteColors(vec![(2, last)]),
+    ];
+    assert_eq!(
+        session.retain_host(changes.map(|update| HostTheme { update })),
+        0
+    );
+    assert_eq!(session.display, json!({"fg":"#010203","bg":"#040506"}));
+    assert_eq!(session.theme.palette[1], Some(first));
+    assert_eq!(session.theme.palette[2], Some(last));
+    assert_eq!(session.views[&ids[1]].requested, (80, 24, 0, 0));
+}
+
+#[test]
+fn only_agent_state_changes_advance_the_completion_sequence() {
+    let (mut session, _) = fixture(2);
+    session.core.events_channel = Some(90);
+    for (seq, kind, data, expected) in [
+        (1, "status", json!({"status":{"state":"working"}}), 1),
+        (2, "status", json!({"status":{"state":"done"}}), 2),
+        (3, "turn", json!({"turn":1,"state":"done"}), 2),
+        (
+            4,
+            "label",
+            json!({"labels":{"herdr.display_name":"renamed"}}),
+            2,
+        ),
+        (5, "foreground", json!({"pid":23,"cwd":"/tmp"}), 2),
+        (
+            6,
+            "status",
+            json!({"status":{"state":"done","message":"finished"}}),
+            2,
+        ),
+        (7, "status", json!({"status":{"state":"working"}}), 7),
+        (8, "status", json!({"status":{"state":"idle"}}), 8),
+    ] {
+        let event = json!({"method":"event","params":{
+            "seq":seq,"terminal":"p1","type":kind,"data":data
+        }});
+        session
+            .consume(Frame {
+                channel: 90,
+                kind: DATA,
+                payload: format!("{event}\n").into_bytes(),
+            })
+            .unwrap();
+        let snapshot = session.model.snapshot();
+        assert_eq!(snapshot.agents[0].state_change_seq, expected, "{event}");
+        assert_eq!(session.seq, seq);
+    }
 }
 
 #[test]

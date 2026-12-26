@@ -1,5 +1,5 @@
 //! Ordered Core invalidations and presentation streams. No implicit adoption.
-use super::super::transport::DATA;
+use super::super::{model::status, transport::DATA};
 use super::view;
 use super::*;
 
@@ -163,8 +163,12 @@ impl Session {
             .records
             .get_mut(&id)
             .ok_or_else(|| invalid("Core record missing"))?;
+        // Core emits `turn` after a completion. Keep the completion's identity
+        // through that event, repeated reports and missed-event snapshots.
+        if status(&record.facts) != status(&facts) {
+            record.status_change_seq = seq;
+        }
         record.facts = facts;
-        record.seq = seq;
         self.model.revision += 1;
         self.snapshot_dirty = true;
         if !ready {
@@ -181,7 +185,7 @@ impl Session {
             }
         } else if self.views.get(&id).is_none_or(|v| v.closed) {
             self.attach(id, self.model.focused() == Some(id))?;
-            self.resize(self.size, self.cells.0, self.cells.1)?;
+            self.sync_size()?;
             self.focus()?;
         }
         Ok(())

@@ -79,7 +79,7 @@ impl Model {
                             title: facts["status"]["message"].as_str().map(str::to_owned),
                             terminal_title: facts["title"].as_str().map(str::to_owned),
                             agent_status: pane_status,
-                            state_change_seq: record.seq,
+                            state_change_seq: record.status_change_seq,
                         });
                     }
                 }
