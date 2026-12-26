@@ -2,7 +2,7 @@
 //! The parser, replies, input protocols and unrelated panes keep progressing.
 use std::time::{Duration, Instant};
 
-use ratatui::{buffer::Buffer, layout::Rect};
+use ratatui::layout::Rect;
 use unicode_width::UnicodeWidthStr;
 
 use super::*;
@@ -45,18 +45,15 @@ pub(super) struct RetainedPane {
     pub pane: SurfacePane,
 }
 
-/// Captured lazily, only if composition actually overlaps an open update. Never
-/// copy an extra screen on the ordinary render or per-DATA path. Coordinates in
-/// this snapshot are pane-local, so latest geometry can crop/move it safely.
+/// The adapter presents one pane at the surface origin. Hold its committed
+/// frame across synchronized updates, including temporary crops and regrowth.
 pub(super) struct FrozenPane {
     pub id: PaneId,
     pub channel: u32,
     pub revision: u64,
     pub scroll: Option<SurfaceScrollMetrics>,
     pub scroll_serial: u64,
-    cells: Buffer,
-    cursor: Option<CursorState>,
-    links: Vec<((u16, u16), String, String)>,
+    frame: Option<Arc<FrameData>>,
     placements: Vec<GraphicsPlacement>,
     assets: Vec<GraphicsAssetKey>,
 }
@@ -65,7 +62,6 @@ impl FrozenPane {
         id: PaneId,
         channel: u32,
         previous: Option<(&RetainedPane, &RetainedSurface)>,
-        buffer: &Buffer,
         delivery: &crate::kitty_graphics::surface::DeliveryCache,
     ) -> Self {
         let mut frozen = Self {
@@ -74,9 +70,7 @@ impl FrozenPane {
             revision: 0,
             scroll: None,
             scroll_serial: 0,
-            cells: Buffer::empty(Rect::default()),
-            cursor: None,
-            links: Vec::new(),
+            frame: None,
             placements: Vec::new(),
             assets: Vec::new(),
         };
@@ -84,44 +78,17 @@ impl FrozenPane {
             return frozen;
         };
         let pane = &retained.pane;
-        let r = pane.inner_rect;
-        let area = Rect::new(r.x, r.y, r.width, r.height);
         frozen.revision = pane.content_revision;
         frozen.scroll = pane.scroll;
         frozen.scroll_serial = pane.scroll_serial;
-        frozen.cells = Buffer::empty(Rect::new(0, 0, area.width, area.height));
-        for y in 0..area.height {
-            for x in 0..area.width {
-                frozen.cells[(x, y)] = buffer[(area.x + x, area.y + y)].clone();
-            }
-        }
-        frozen.cursor = surface
-            .cursor
-            .clone()
-            .filter(|_| pane.focused)
-            .map(|mut c| {
-                c.x = c.x.saturating_sub(area.x);
-                c.y = c.y.saturating_sub(area.y);
-                c
-            });
-        frozen.links = surface
-            .hyperlinks
-            .iter()
-            .filter(|((x, y), _, _)| area.contains((*x, *y).into()))
-            .map(|((x, y), symbol, uri)| ((*x - area.x, *y - area.y), symbol.clone(), uri.clone()))
-            .collect();
+        frozen.frame = Some(Arc::clone(&surface.frame));
         let belongs = |key: &GraphicsAssetKey| key.source.pane_id == pane.pane_id;
         frozen.placements = surface
             .graphics
             .placements
             .iter()
             .filter(|p| belongs(&p.asset) && delivery.contains(&p.asset))
-            .map(|p| {
-                let mut p = p.clone();
-                p.x = p.x.saturating_sub(area.x);
-                p.y = p.y.saturating_sub(area.y);
-                p
-            })
+            .cloned()
             .collect();
         frozen.assets = surface
             .graphics
@@ -133,35 +100,45 @@ impl FrozenPane {
         frozen
     }
 
-    pub fn paint(&self, buffer: &mut Buffer, area: Rect) {
-        let width = area.width.min(self.cells.area.width);
-        let height = area.height.min(self.cells.area.height);
-        for y in 0..height {
-            for x in 0..width {
-                buffer[(area.x + x, area.y + y)] = self.cells[(x, y)].clone();
-            }
-            // Do not strand half a wide glyph against a newly narrowed border.
-            if width > 0 && buffer[(area.x + width - 1, area.y + y)].symbol().width() > 1 {
-                buffer[(area.x + width - 1, area.y + y)].reset();
+    pub fn frame(&self, area: Rect) -> Arc<FrameData> {
+        if let Some(frame) = &self.frame {
+            if (frame.width, frame.height) == (area.width, area.height) {
+                return Arc::clone(frame);
             }
         }
+        // Never consult live cells during a resize. A pane without an earlier
+        // paint stays blank until the update ends or its timeout expires.
+        let blank = CellData::from_ratatui_cell(&ratatui::buffer::Cell::EMPTY);
+        let mut frame = FrameData {
+            width: area.width,
+            height: area.height,
+            cells: vec![blank.clone(); area.area() as usize],
+            cursor: None,
+            hyperlinks: Vec::new(),
+            graphics: Vec::new(),
+        };
+        if let Some(source) = &self.frame {
+            let width = usize::from(source.width.min(area.width));
+            for (row, old) in frame
+                .cells
+                .chunks_mut(usize::from(area.width))
+                .zip(source.cells.chunks(usize::from(source.width)))
+            {
+                row[..width].clone_from_slice(&old[..width]);
+                // Do not strand half a wide glyph against a narrowed border.
+                if row[width - 1].symbol.width() > 1 {
+                    row[width - 1].clone_from(&blank);
+                }
+            }
+            frame.hyperlinks.clone_from(&source.hyperlinks);
+            frame.cursor = source.cursor.clone().map(|mut c| {
+                c.visible &= c.x < area.width && c.y < area.height;
+                c
+            });
+        }
+        Arc::new(frame)
     }
-    pub fn cursor(&self, area: Rect) -> Option<CursorState> {
-        self.cursor.clone().map(|mut c| {
-            c.visible &= c.x < area.width && c.y < area.height;
-            c.x = c.x.saturating_add(area.x);
-            c.y = c.y.saturating_add(area.y);
-            c
-        })
-    }
-    pub fn links(&self, area: Rect) -> impl Iterator<Item = ((u16, u16), String, String)> + '_ {
-        self.links
-            .iter()
-            .filter(move |((x, y), _, _)| *x < area.width && *y < area.height)
-            .map(move |((x, y), symbol, uri)| {
-                ((area.x + x, area.y + y), symbol.clone(), uri.clone())
-            })
-    }
+
     pub fn placement_count(&self) -> usize {
         // Reserve the whole committed scene, including temporarily cropped
         // images. They must stay cached if the pane grows again before END.

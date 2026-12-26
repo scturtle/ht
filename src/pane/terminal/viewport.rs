@@ -6,7 +6,7 @@ use bytes::Bytes;
 use super::read::{
     ghostty_detection_text, ghostty_recent_ansi, ghostty_visible_text, DEFAULT_DETECTION_ROWS,
 };
-use super::{GhosttyPaneCore, GhosttyPaneTerminal, ScrollMetrics, TerminalCursorState};
+use super::{GhosttyPaneTerminal, ScrollMetrics, TerminalCursorState};
 use crate::pane::cursor::DecscusrTracker;
 
 impl GhosttyPaneTerminal {
@@ -147,9 +147,10 @@ impl GhosttyPaneTerminal {
         })
     }
 
+    #[cfg(test)]
     pub fn cursor_state(&self) -> Option<TerminalCursorState> {
         let mut core = self.core.lock().ok()?;
-        let GhosttyPaneCore {
+        let super::GhosttyPaneCore {
             terminal,
             render_state,
             decscusr_tracker,

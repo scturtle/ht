@@ -563,6 +563,39 @@ fn rename_pane_empty_value_is_preserved_as_a_clear_request() {
 }
 
 #[test]
+fn shell_layers_never_change_the_shared_pane_or_its_next_plain_frame() {
+    for position in [TabBarPositionConfig::Top, TabBarPositionConfig::Bottom] {
+        let mut state = state_with_snapshot(snapshot());
+        state.config.tab_bar_position = position;
+        let mut surface = surface();
+        let pane = Arc::make_mut(&mut surface.frame);
+        pane.hyperlinks.push("https://example.test".into());
+        pane.cells[0].hyperlink = Some(0);
+        pane.cells[3].modifier =
+            crate::protocol::modifier_with_underline_style(Modifier::UNDERLINED, 3).bits();
+        let committed = Arc::clone(&surface.frame);
+        state.set_surface(surface);
+        let plain = state.compose(106, 6).unwrap();
+        let offset = usize::from(state.layout(106, 6).surface.y) * 106;
+        let mut selection =
+            crate::selection::Selection::absolute_range("pane_1".into(), (0, 0), (0, 1));
+        assert!(selection.finish());
+        state.selection.range = Some(selection);
+        let selected = state.compose(106, 6).unwrap();
+        assert_ne!(selected.cells[offset].bg, plain.cells[offset].bg);
+        assert_eq!(selected.cells[offset].hyperlink, Some(0));
+        assert_eq!(selected.cells[offset + 3], committed.cells[3]);
+        assert_eq!(committed.cells[0], plain.cells[offset]);
+        state.selection.discard_range();
+        assert_eq!(state.compose(106, 6).unwrap().frame, plain.frame);
+        assert!(Arc::ptr_eq(
+            &committed,
+            &state.surface.as_ref().unwrap().frame
+        ));
+    }
+}
+
+#[test]
 fn styled_client_composition_preserves_pane_hyperlinks() {
     for uri in [
         "https://example.test",
@@ -575,7 +608,8 @@ fn styled_client_composition_preserves_pane_hyperlinks() {
             &linked,
             None,
             &[((0, 0), "L".into(), uri.into())],
-        );
+        )
+        .into();
         state.set_surface(surface);
         let mut selection =
             crate::selection::Selection::absolute_range("pane_1".to_owned(), (0, 0), (0, 1));

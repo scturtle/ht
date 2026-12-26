@@ -1,12 +1,13 @@
 //! Presentation-only terminals. No PTYs, process inspection or agent detection.
 use std::collections::HashMap;
 use std::io;
+use std::sync::Arc;
 use std::time::Instant;
 
 mod synchronized;
 use synchronized::{FrozenPane, RetainedPane};
 
-use ratatui::{backend::TestBackend, layout::Rect, Terminal};
+use ratatui::{buffer::Buffer, layout::Rect};
 
 use super::model::Model;
 use crate::layout::PaneId;
@@ -217,19 +218,16 @@ pub(super) fn apply_frame(
 
 struct RetainedSurface {
     pane: Option<RetainedPane>,
-    cursor: Option<CursorState>,
-    hyperlinks: Vec<((u16, u16), String, String)>,
-    /// Committed graphics scene. A metadata-only projection must keep the images
-    /// already drawn instead of republishing an empty scene (which would delete
-    /// them from the host terminal).
+    frame: Arc<FrameData>,
+    /// Only the scene is persistent. Pixel uploads are ordered one-shot deltas.
     graphics: GraphicsScene,
 }
+#[derive(Default)]
 pub(super) struct Renderer {
-    // Use ratatui only to supply a Frame over its semantic buffer. Never flush
-    // diffs into TestBackend: it retains stale symbols under wide glyphs.
-    terminal: Terminal<TestBackend>,
+    // One semantic canvas; ANSI diffing happens only after shell composition.
+    canvas: Buffer,
     #[cfg(test)]
-    pub profile_ns: [u128; 5],
+    pub profile_ns: [u128; 4],
     revision: u64,
     retained: Option<RetainedSurface>,
     frozen: Option<FrozenPane>,
@@ -261,19 +259,6 @@ impl Renderer {
         };
     }
 
-    pub fn new() -> io::Result<Self> {
-        Ok(Self {
-            terminal: Terminal::new(TestBackend::new(1, 1)).map_err(io::Error::other)?,
-            #[cfg(test)]
-            profile_ns: [0; 5],
-            revision: 0,
-            retained: None,
-            frozen: None,
-            cell_size: crate::kitty_graphics::HostCellSize::default(),
-            delivery: crate::kitty_graphics::surface::DeliveryCache::default(),
-        })
-    }
-
     /// A metadata-only snapshot still needs a matching projection revision. Reuse
     /// the committed terminal grid: no pane traversal, Ghostty locks or painting.
     pub fn retain_projection(&mut self, model: &Model) -> Option<Surface> {
@@ -283,11 +268,7 @@ impl Renderer {
             boot_id: model.boot.clone(),
             projection_revision: model.revision,
             surface_revision: self.revision,
-            frame: FrameData::from_ratatui_buffer_with_hyperlinks(
-                self.terminal.current_buffer_mut(),
-                retained.cursor.clone(),
-                &retained.hyperlinks,
-            ),
+            frame: Arc::clone(&retained.frame),
             panes: retained.pane.iter().map(|p| p.pane.clone()).collect(),
             graphics: retained.graphics.clone(),
         })
@@ -298,7 +279,7 @@ impl Renderer {
         model: &Model,
         views: &HashMap<PaneId, View>,
         size: SurfaceSize,
-    ) -> io::Result<Surface> {
+    ) -> Surface {
         #[cfg(test)]
         let mut stage = std::time::Instant::now();
         let area = Rect::new(0, 0, size.cols.max(1), size.rows.max(1));
@@ -319,61 +300,45 @@ impl Renderer {
                         id,
                         view.channel,
                         previous,
-                        self.terminal.current_buffer_mut(),
                         &self.delivery,
                     ));
                 }
             }
             None => self.frozen = None,
         }
-        // Capture held regions before replacing the canvas on a geometry change.
-        if self.terminal.size().map_err(io::Error::other)? != area.as_size() {
-            self.terminal = Terminal::new(TestBackend::new(area.width, area.height))
-                .map_err(io::Error::other)?;
-        }
-        #[cfg(test)]
-        {
-            self.profile_ns[0] += stage.elapsed().as_nanos();
-            stage = std::time::Instant::now();
-        }
-        let (cursor, hyperlinks) = if let Some(frozen) = &self.frozen {
-            (frozen.cursor(area), frozen.links(area).collect())
-        } else if let Some((_, view)) = current {
-            let cursor = view.terminal.cursor_state().map(|c| CursorState {
+        let frame = if let Some(frozen) = &self.frozen {
+            frozen.frame(area)
+        } else {
+            self.canvas.resize(area);
+            #[cfg(test)]
+            {
+                self.profile_ns[0] += stage.elapsed().as_nanos();
+                stage = std::time::Instant::now();
+            }
+            self.canvas.reset();
+            let (cursor, hyperlinks) = current
+                .map(|(_, view)| view.terminal.paint(&mut self.canvas))
+                .unwrap_or_default();
+            let cursor = cursor.map(|c| CursorState {
                 x: c.x,
                 y: c.y,
                 visible: c.visible && c.x < area.width && c.y < area.height,
                 shape: c.shape,
             });
-            (cursor, view.terminal.visible_hyperlinks(area))
-        } else {
-            (None, Vec::new())
+            #[cfg(test)]
+            {
+                self.profile_ns[1] += stage.elapsed().as_nanos();
+                stage = std::time::Instant::now();
+            }
+            Arc::new(FrameData::from_ratatui_buffer_with_hyperlinks(
+                &self.canvas,
+                cursor,
+                &hyperlinks,
+            ))
         };
         #[cfg(test)]
         {
-            self.profile_ns[1] += stage.elapsed().as_nanos();
-            stage = std::time::Instant::now();
-        }
-        let mut canvas = self.terminal.get_frame();
-        canvas.buffer_mut().reset();
-        if let Some(frozen) = &self.frozen {
-            frozen.paint(canvas.buffer_mut(), area);
-        } else if let Some((_, view)) = current {
-            view.terminal.render(&mut canvas, area, true);
-        }
-        #[cfg(test)]
-        {
             self.profile_ns[2] += stage.elapsed().as_nanos();
-            stage = std::time::Instant::now();
-        }
-        let frame = FrameData::from_ratatui_buffer_with_hyperlinks(
-            canvas.buffer_mut(),
-            cursor.clone(),
-            &hyperlinks,
-        );
-        #[cfg(test)]
-        {
-            self.profile_ns[3] += stage.elapsed().as_nanos();
             stage = std::time::Instant::now();
         }
         let pane = current.and_then(|(id, view)| {
@@ -414,23 +379,26 @@ impl Renderer {
         let public_panes = pane.iter().map(|p| p.pane.clone()).collect();
         self.retained = Some(RetainedSurface {
             pane,
-            cursor: cursor.clone(),
-            hyperlinks,
-            graphics: graphics.clone(),
+            frame: Arc::clone(&frame),
+            graphics: GraphicsScene {
+                assets: Vec::new(),
+                placements: graphics.placements.clone(),
+                retained_assets: graphics.retained_assets.clone(),
+            },
         });
         #[cfg(test)]
         {
-            self.profile_ns[4] += stage.elapsed().as_nanos();
+            self.profile_ns[3] += stage.elapsed().as_nanos();
         }
         self.revision += 1;
-        Ok(Surface {
+        Surface {
             boot_id: model.boot.clone(),
             projection_revision: model.revision,
             surface_revision: self.revision,
             frame,
             panes: public_panes,
             graphics,
-        })
+        }
     }
 
     /// The visible pane supplies the scene; hidden panes only retain already
@@ -450,24 +418,28 @@ impl Renderer {
         let surface = visible.filter(|_| self.frozen.is_none()).and_then(|id| {
             Some(ScenePane {
                 id,
-                public_id: model.records.get(&id)?.address.clone(),
+                public_id: &model.records.get(&id)?.address,
                 inner_rect: area,
                 terminal: &views.get(&id)?.terminal,
             })
         });
-        let retained = model
-            .records
-            .iter()
-            .filter(|(id, _)| visible != Some(**id))
-            .filter_map(|(id, record)| {
-                views.get(id).map(|view| ScenePane {
-                    id: *id,
-                    public_id: record.address.clone(),
-                    inner_rect: Rect::default(),
-                    terminal: &view.terminal,
+        let retained = if self.delivery.has_assets() {
+            model
+                .records
+                .iter()
+                .filter(|(id, _)| visible != Some(**id))
+                .filter_map(|(id, record)| {
+                    views.get(id).map(|view| ScenePane {
+                        id: *id,
+                        public_id: &record.address,
+                        inner_rect: Rect::default(),
+                        terminal: &view.terminal,
+                    })
                 })
-            })
-            .collect::<Vec<_>>();
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         let surface = surface.as_slice();
         let (scene, delivery) = if let Some(frozen) = &self.frozen {
             let limit = crate::kitty_graphics::surface::MAX_SURFACE_GRAPHICS_PLACEMENTS

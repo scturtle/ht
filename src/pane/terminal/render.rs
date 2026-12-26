@@ -2,14 +2,15 @@
 //! Preserve the locked render's early exits and reuse scratch storage per frame.
 
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::{layout::Rect, Frame};
+use ratatui::{buffer::Buffer, layout::Rect};
 use unicode_width::UnicodeWidthStr;
 
 use super::read::ghostty_cell_symbol;
 use super::viewport::cursor_state_from_render_state;
-use super::{GhosttyPaneCore, GhosttyPaneTerminal};
+use super::{GhosttyPaneCore, GhosttyPaneTerminal, TerminalCursorState};
 
 impl GhosttyPaneTerminal {
+    #[cfg(test)]
     pub fn visible_hyperlinks(&self, area: Rect) -> Vec<((u16, u16), String, String)> {
         self.core
             .lock()
@@ -44,25 +45,28 @@ impl GhosttyPaneTerminal {
             .unwrap_or_else(|| vec![None; image_ids.len()])
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, show_cursor: bool) {
-        self.render_cells::<true>(frame, area, show_cursor);
+    /// Capture cells, cursor and OSC 8 targets from one render-state update.
+    pub(crate) fn paint(
+        &self,
+        buf: &mut Buffer,
+    ) -> (Option<TerminalCursorState>, VisibleHyperlinks) {
+        self.render_cells::<true>(buf, buf.area)
     }
 
     pub(super) fn render_cells<const FAST_BLANKS: bool>(
         &self,
-        frame: &mut Frame,
+        buf: &mut Buffer,
         area: Rect,
-        show_cursor: bool,
-    ) {
+    ) -> (Option<TerminalCursorState>, VisibleHyperlinks) {
         let Ok(mut core) = self.core.lock() else {
-            return;
+            return Default::default();
         };
         if core
             .terminal
             .mode_get(crate::ghostty::MODE_SYNCHRONIZED_OUTPUT)
             .unwrap_or(false)
         {
-            return;
+            return Default::default();
         }
         let host_theme = core.theme.host;
         let initial_default_foreground = core.theme.initial_foreground;
@@ -74,7 +78,7 @@ impl GhosttyPaneTerminal {
             ..
         } = &mut *core;
         if render_state.update(terminal).is_err() {
-            return;
+            return Default::default();
         }
         let colors = render_state.colors().ok();
         let default_bg = colors
@@ -86,19 +90,19 @@ impl GhosttyPaneTerminal {
         let palette_overrides = colors
             .zip(terminal.default_palette().ok())
             .and_then(|(colors, default)| PaletteOverrides::new(&colors.palette, &default));
+        let mut links = Vec::new();
         let mut row_iterator = match crate::ghostty::RowIterator::new() {
             Ok(iterator) => iterator,
-            Err(_) => return,
+            Err(_) => return Default::default(),
         };
         let mut row_cells = match crate::ghostty::RowCells::new() {
             Ok(cells) => cells,
-            Err(_) => return,
+            Err(_) => return Default::default(),
         };
         {
-            let buf = frame.buffer_mut();
             let mut rows = match render_state.populate_row_iterator(&mut row_iterator) {
                 Ok(rows) => rows,
-                Err(_) => return,
+                Err(_) => return Default::default(),
             };
             let mut grapheme_bytes = Vec::new();
             let mut symbol_scratch = String::new();
@@ -149,6 +153,16 @@ impl GhosttyPaneTerminal {
                         continue;
                     }
                     let basic = cells.basic_data().unwrap_or_default();
+                    // is_default_blank excludes linked cells. Preserve the raw
+                    // grapheme for the post-paint check against substitutions.
+                    if basic.has_hyperlink {
+                        if let (Ok(Some(uri)), Ok(symbol)) = (
+                            terminal.viewport_hyperlink_uri(x, y.into()),
+                            ghostty_cell_symbol(&cells),
+                        ) {
+                            links.push(((area.x + x, area.y + y), symbol, uri));
+                        }
+                    }
                     let style = ghostty_cell_style(
                         &cells,
                         &basic,
@@ -195,13 +209,19 @@ impl GhosttyPaneTerminal {
 
         ghostty_clear_render_dirty(render_state, area.height);
 
-        let current_cursor = cursor_state_from_render_state(render_state, decscusr_tracker);
-        if show_cursor {
-            if let Some(cursor) = current_cursor.filter(|cursor| cursor.visible) {
-                if cursor.x < area.width && cursor.y < area.height {
-                    frame.set_cursor_position((area.x + cursor.x, area.y + cursor.y));
-                }
-            }
+        (
+            cursor_state_from_render_state(render_state, decscusr_tracker),
+            links,
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn render(&self, frame: &mut ratatui::Frame, area: Rect, show_cursor: bool) {
+        let (cursor, _) = self.render_cells::<true>(frame.buffer_mut(), area);
+        if let Some(c) =
+            cursor.filter(|c| show_cursor && c.visible && c.x < area.width && c.y < area.height)
+        {
+            frame.set_cursor_position((area.x + c.x, area.y + c.y));
         }
     }
 }
@@ -226,7 +246,9 @@ fn ghostty_clear_render_dirty(render_state: &mut crate::ghostty::RenderState, ar
     let _ = render_state.set_dirty(crate::ghostty::Dirty::Clean);
 }
 
-pub(super) fn ghostty_visible_hyperlinks(
+// Independent full scan for the single-pass paint and migration tests.
+#[cfg(test)]
+fn ghostty_visible_hyperlinks(
     core: &mut GhosttyPaneCore,
     area: Rect,
 ) -> Result<VisibleHyperlinks, crate::ghostty::Error> {

@@ -128,7 +128,7 @@ impl ShellState {
             );
         }
         self.hits.notification_toast = self.render_notice(&mut buffer, layout, 1);
-        FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, None, &[])
+        FrameData::from_ratatui_buffer(&buffer, None)
     }
 
     pub(crate) fn compose(
@@ -171,7 +171,32 @@ impl ShellState {
             Some(ChromeDrag::Tab { insert_index, .. }) => *insert_index,
             _ => None,
         };
-        let mut buffer = Buffer::empty(Rect::new(0, 0, cols, rows));
+        let has_selection = self
+            .selection
+            .range
+            .as_ref()
+            .is_some_and(|s| s.is_visible());
+        let has_search = self
+            .copy_mode
+            .as_ref()
+            .is_some_and(|c| !c.search_matches.is_empty());
+        let has_config_diagnostic = self.config_diagnostic.is_some();
+        let has_layers = has_selection
+            || has_search
+            || self.link_hover.is_some()
+            || matches!(self.mode, ShellMode::Copy | ShellMode::Navigate)
+            || has_config_diagnostic
+            || self.visible_notice.is_some()
+            || self.overlay.is_some();
+        // Only allocate the tab/header row for ordinary terminal frames.
+        // Layers and mode bars can paint over the pane and need the full area.
+        let mut buffer = Buffer::empty(if has_layers || self.mode != ShellMode::Terminal {
+            Rect::new(0, 0, cols, rows)
+        } else if mobile_layout {
+            layout.mobile_header
+        } else {
+            layout.tab_bar
+        });
         self.hits = render::render_shell(
             &mut buffer,
             layout,
@@ -227,26 +252,21 @@ impl ShellState {
             self.hits.tab_scroll_left = Rect::default();
             self.hits.tab_scroll_right = Rect::default();
         }
-        let mut frame = FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, None, &[]);
+        let mut frame = blit_surface(&buffer, &surface.frame, layout.surface, rows);
         let mode_bar_cells = mode_bar.map(|bar| {
             let start = usize::from(bar.y) * usize::from(frame.width) + usize::from(bar.x);
-            frame.cells[start..start + usize::from(bar.width)].to_vec()
+            buffer.content[start..start + usize::from(bar.width)]
+                .iter()
+                .map(crate::protocol::CellData::from_ratatui_cell)
+                .collect::<Vec<_>>()
         });
-        blit_surface(&mut frame, &surface.frame, layout.surface);
-        restore_mode_bar(&mut frame, mode_bar, mode_bar_cells.as_deref());
         let mut occlusion = crate::kitty_graphics::surface::Occlusion::default();
-        let has_selection = self
-            .selection
-            .range
-            .as_ref()
-            .is_some_and(|selection| selection.is_visible());
-        let has_search = self
-            .copy_mode
-            .as_ref()
-            .is_some_and(|copy_mode| !copy_mode.search_matches.is_empty());
+        // All layers draw in order on the same buffer.
+        let mut composed = buffer;
+        if has_layers {
+            frame.paint_into(&mut composed);
+        }
         if has_selection || has_search {
-            let cursor = frame.cursor.clone();
-            let mut composed = frame.to_ratatui_buffer()?;
             for hit in &self.hits.panes {
                 let copy_surface_coherent =
                     client_copy_surface_coherent(self.copy_mode.as_ref(), hit);
@@ -304,9 +324,8 @@ impl ShellState {
                     );
                 }
             }
-            frame.replace_from_ratatui_buffer_preserving_effects(&composed, cursor);
         }
-        self.render_link_hover(&mut frame, &mut occlusion);
+        self.render_link_hover(&mut composed, &mut occlusion);
         if self.mode == ShellMode::Copy {
             frame.cursor = None;
             if let Some(copy_mode) = self
@@ -331,7 +350,6 @@ impl ShellState {
                         && x < frame.width
                         && y < frame.height
                     {
-                        let mut composed = frame.to_ratatui_buffer()?;
                         occlusion.cover(Rect::new(x, y, 1, 1));
                         composed[(x, y)].set_style(
                             Style::default()
@@ -342,17 +360,12 @@ impl ShellState {
                                 .bg(self.config.palette.accent)
                                 .add_modifier(Modifier::BOLD),
                         );
-                        frame.replace_from_ratatui_buffer_preserving_effects(&composed, None);
                     }
                 }
             }
         }
-        restore_mode_bar(&mut frame, mode_bar, mode_bar_cells.as_deref());
         self.hits.notification_toast = Rect::default();
-        let has_config_diagnostic = self.config_diagnostic.is_some();
         if has_config_diagnostic || self.visible_notice.is_some() {
-            let cursor = frame.cursor.clone();
-            let mut composed = frame.to_ratatui_buffer()?;
             if let Some(diagnostic) = self.config_diagnostic.as_deref() {
                 let diagnostic_area = if layout.mobile_header.is_empty() {
                     Rect::new(0, 0, cols, rows)
@@ -370,10 +383,8 @@ impl ShellState {
             self.hits.notification_toast =
                 self.render_notice(&mut composed, layout, u16::from(has_config_diagnostic));
             occlusion.cover(self.hits.notification_toast);
-            frame.replace_from_ratatui_buffer_preserving_effects(&composed, cursor);
         }
         if self.mode == ShellMode::Navigate && self.overlay.is_none() {
-            let mut composed = frame.to_ratatui_buffer()?;
             occlusion.cover(composed.area);
             super::mobile::render_mobile_switcher(
                 &mut composed,
@@ -388,16 +399,14 @@ impl ShellState {
                 &mut self.hits,
             );
             self.hits.notification_toast = self.render_notice(&mut composed, layout, 0);
-            frame.replace_from_ratatui_buffer_preserving_effects(&composed, None);
+            frame.cursor = None;
             self.hits.panes.clear();
         }
-        restore_mode_bar(&mut frame, mode_bar, mode_bar_cells.as_deref());
         if let Some(bar) = mode_bar {
             occlusion.cover(bar);
         }
         if let Some(overlay) = self.overlay.as_ref() {
-            let mut composed = frame.to_ratatui_buffer()?;
-            let cursor = if let Overlay::ContextMenu(menu) = overlay {
+            frame.cursor = if let Overlay::ContextMenu(menu) = overlay {
                 let rendered =
                     render::render_context_menu(&mut composed, menu, &self.config.palette)?;
                 occlusion.cover(rendered.area);
@@ -436,8 +445,11 @@ impl ShellState {
                 self.hits.help_max_scroll = rendered.help_max_scroll;
                 rendered.cursor
             };
-            frame.replace_from_ratatui_buffer_preserving_effects(&composed, cursor);
         }
+        if has_layers {
+            frame.apply_overlay(&composed);
+        }
+        restore_mode_bar(&mut frame, mode_bar, mode_bar_cells.as_deref());
         if let Some(Overlay::Help(help)) = self.overlay.as_mut() {
             help.scroll = help.scroll.min(self.hits.help_max_scroll);
         }

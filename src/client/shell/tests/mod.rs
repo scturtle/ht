@@ -4,6 +4,7 @@ use crate::protocol::{
     SnapshotAgent, SnapshotPane, SnapshotTab, SnapshotWorkspace, SurfacePane, SurfaceRect,
 };
 use crossterm::event::MouseEvent;
+use std::sync::Arc;
 mod no_sidebar;
 mod pane_tabs;
 mod text_editing;
@@ -57,7 +58,8 @@ fn surface() -> Surface {
                 shape: 2,
             }),
             &[],
-        ),
+        )
+        .into(),
         panes: vec![SurfacePane {
             scroll_serial: 0,
             pane_id: "pane_1".into(),

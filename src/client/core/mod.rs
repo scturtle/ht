@@ -215,7 +215,7 @@ fn run_connection(
     let wake = session.core.worker_wake();
     wake.bind_current();
     while !stopped.load(Ordering::Acquire) {
-        for message in session.publish()? {
+        for message in session.publish() {
             emit(events, message)?;
         }
         if session.is_closed() {

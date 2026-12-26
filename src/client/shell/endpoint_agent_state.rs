@@ -183,7 +183,8 @@ mod tests {
                 cursor: None,
                 hyperlinks: Vec::new(),
                 graphics: Vec::new(),
-            },
+            }
+            .into(),
             panes: vec![SurfacePane {
                 scroll_serial: 0,
                 pane_id: "agent-pane".into(),

@@ -176,8 +176,9 @@ fn compute_prof_blit_stats(
             } else {
                 in_run = false;
             }
-            to_skip = next_wide_skip(to_skip, cell);
-            let affected_width = cmp::max(cell_width(cell), cell_width(prev_cell));
+            let width = cell_width(cell);
+            to_skip = next_wide_skip(to_skip, width);
+            let affected_width = cmp::max(width, cell_width(prev_cell));
             invalidated = cmp::max(affected_width, invalidated).saturating_sub(1);
         }
     }
@@ -296,17 +297,20 @@ fn write_frame(
 }
 
 /// Advance coverage without interpreting symbols hidden under a wide glyph.
-fn next_wide_skip(to_skip: usize, cell: &CellData) -> usize {
+fn next_wide_skip(to_skip: usize, width: usize) -> usize {
     // A covered cell may retain an old wide symbol in TestBackend. Its hidden
     // width must not restart the skip and suppress subsequent visible glyphs.
     if to_skip > 0 {
         to_skip - 1
     } else {
-        cell_width(cell).saturating_sub(1)
+        width.saturating_sub(1)
     }
 }
 
 fn cell_width(cell: &CellData) -> usize {
+    if matches!(cell.symbol.as_bytes(), [b' '..=b'~']) {
+        return 1;
+    }
     if is_halfwidth_katakana_voiced_grapheme(&cell.symbol) {
         return 2;
     }
@@ -566,6 +570,7 @@ fn write_changed_cells(writer: &mut impl Write, frame: &FrameData, prev: &FrameD
             let idx = (row as usize) * (frame.width as usize) + (col as usize);
             let cell = &frame.cells[idx];
             let prev_cell = &prev.cells[idx];
+            let width = cell_width(cell);
 
             if !cell.skip
                 && (!cells_visually_equal(
@@ -587,12 +592,12 @@ fn write_changed_cells(writer: &mut impl Write, frame: &FrameData, prev: &FrameD
                     &mut active_hyperlink,
                     frame,
                 );
-                next_inline_col = (cell.symbol.is_ascii() && cell_width(cell) == 1)
-                    .then_some(col.saturating_add(1));
+                next_inline_col =
+                    (cell.symbol.is_ascii() && width == 1).then_some(col.saturating_add(1));
             }
 
-            to_skip = next_wide_skip(to_skip, cell);
-            let affected_width = cmp::max(cell_width(cell), cell_width(prev_cell));
+            to_skip = next_wide_skip(to_skip, width);
+            let affected_width = cmp::max(width, cell_width(prev_cell));
             invalidated = cmp::max(affected_width, invalidated).saturating_sub(1);
         }
     }

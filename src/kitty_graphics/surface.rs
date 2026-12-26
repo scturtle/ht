@@ -34,6 +34,10 @@ pub(crate) type SourceFiles =
     HashMap<GraphicsAssetKey, Arc<crate::pane_graphics_files::OwnedExport>>;
 
 impl DeliveryCache {
+    pub(crate) fn has_assets(&self) -> bool {
+        !self.assets.is_empty()
+    }
+
     pub(crate) fn contains(&self, key: &GraphicsAssetKey) -> bool {
         self.assets.contains(key)
     }
@@ -192,7 +196,7 @@ pub(crate) struct ClientState {
 /// the server's `App`: pane identity, its public (Core) address and inner rect.
 pub(crate) struct ScenePane<'a> {
     pub id: PaneId,
-    pub public_id: String,
+    pub public_id: &'a str,
     pub inner_rect: Rect,
     pub terminal: &'a crate::pane::PaneTerminal,
 }
@@ -237,8 +241,8 @@ pub(crate) fn collect_scene_with_limit(
     // The original mapped every pane of the workspace, not only the ones the
     // composed surface draws: offscreen retention needs the hidden ones too.
     for pane in surface.iter().chain(retained) {
-        public_panes.insert(pane.public_id.as_str(), pane.id);
-        public_ids.entry(pane.id).or_insert(pane.public_id.as_str());
+        public_panes.insert(pane.public_id, pane.id);
+        public_ids.entry(pane.id).or_insert(pane.public_id);
     }
 
     // Reconstruct the small source-signature index expected by the collector.

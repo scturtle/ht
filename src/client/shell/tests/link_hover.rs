@@ -2,8 +2,9 @@ use super::*;
 
 fn linked_surface() -> Surface {
     let mut next = surface();
-    next.frame.hyperlinks.push("https://example.com/".into());
-    for cell in &mut next.frame.cells[1..7] {
+    let frame = Arc::make_mut(&mut next.frame);
+    frame.hyperlinks.push("https://example.com/".into());
+    for cell in &mut frame.cells[1..7] {
         cell.hyperlink = Some(0);
     }
     next
@@ -119,8 +120,9 @@ fn ctrl_hover_survives_a_content_change_in_another_pane() {
     let mut state = hover_state();
     let mut next = linked_surface();
     next.surface_revision = 2;
-    next.frame.height = 4;
-    next.frame.cells.extend(next.frame.cells.clone());
+    let frame = Arc::make_mut(&mut next.frame);
+    frame.height = 4;
+    frame.cells.extend_from_within(..);
     let mut other = next.panes[0].clone();
     other.pane_id = "pane_2".into();
     other.rect.y = 2;
@@ -134,7 +136,7 @@ fn ctrl_hover_survives_a_content_change_in_another_pane() {
     state.compose(106, 20).unwrap();
     next.surface_revision += 1;
     next.panes[1].content_revision += 2;
-    next.frame.cells[8].symbol = "X".into();
+    Arc::make_mut(&mut next.frame).cells[8].symbol = "X".into();
     state.set_surface(next);
     let frame = state.compose(106, 20).unwrap();
     let hovered = &state.hits.panes[0].inner_rect;
@@ -185,10 +187,11 @@ fn ctrl_hover_explicit_wide_label_includes_the_spacer_cell() {
     let mut state = hover_state();
     let mut next = surface();
     next.surface_revision += 1;
-    next.frame.hyperlinks.push("https://example.com/".into());
-    next.frame.cells[1].symbol = "界".into();
-    next.frame.cells[1].hyperlink = Some(0);
-    next.frame.cells[2].symbol = "".into();
+    let frame = Arc::make_mut(&mut next.frame);
+    frame.hyperlinks.push("https://example.com/".into());
+    frame.cells[1].symbol = "界".into();
+    frame.cells[1].hyperlink = Some(0);
+    frame.cells[2].symbol = "".into();
     state.set_surface(next);
     let mouse = hover_mouse(&state, 2, 0);
     let outcome = state.handle_input(vec![InputEvent::Mouse(mouse)]);
@@ -213,7 +216,7 @@ fn ctrl_hover_render_scale_profile() {
         let mut state = hover_state();
         let mut next = surface();
         next.surface_revision += 1;
-        next.frame =
+        let mut frame =
             FrameData::from_ratatui_buffer(&Buffer::with_lines(vec!["x".repeat(120); 30]), None);
         let template = next.panes[0].clone();
         next.panes.clear();
@@ -230,8 +233,9 @@ fn ctrl_hover_render_scale_profile() {
             next.panes.push(pane);
         }
         let rect = next.panes.last().unwrap().inner_rect;
-        next.frame.hyperlinks.push("https://example.com/".into());
-        next.frame.cells[usize::from(rect.y) * 120 + usize::from(rect.x) + 1].hyperlink = Some(0);
+        frame.hyperlinks.push("https://example.com/".into());
+        frame.cells[usize::from(rect.y) * 120 + usize::from(rect.x) + 1].hyperlink = Some(0);
+        next.frame = frame.into();
         state.set_surface(next);
         state.compose(146, 32).unwrap();
         for active in [false, true] {
@@ -273,7 +277,7 @@ fn ctrl_hover_groups_contiguous_same_destination_cells_without_server_query() {
     let mut next = state.surface.as_ref().unwrap().clone();
     next.surface_revision += 1;
     next.panes[0].content_revision += 2;
-    next.frame.cells[3].hyperlink = None;
+    Arc::make_mut(&mut next.frame).cells[3].hyperlink = None;
     state.set_surface(next);
     state.handle_input(vec![InputEvent::Mouse(mouse)]);
     let regions = &state.link_hover.as_ref().unwrap().regions;

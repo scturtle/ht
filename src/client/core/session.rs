@@ -136,7 +136,6 @@ impl Session {
             Some((home, lock)) => (Some(home), Some(lock)),
             None => (None, None),
         };
-        let renderer = Renderer::new()?;
         let mut session = Self {
             core,
             exit_when_empty: options.isolate && !model.records.is_empty(),
@@ -149,7 +148,7 @@ impl Session {
             document_version,
             size,
             cells,
-            renderer,
+            renderer: Renderer::default(),
             dirty: true,
             snapshot_dirty: true,
             synchronized_deadline: None,
@@ -582,21 +581,20 @@ impl Session {
 
     /// Publish a changed snapshot before its first surface (newly painted or retained).
     /// The shell drops surfaces that do not match its accepted snapshot.
-    pub fn publish(&mut self) -> io::Result<Vec<CoreEvent>> {
+    pub fn publish(&mut self) -> Vec<CoreEvent> {
         if self.synchronized_deadline.is_some() {
             self.expire_synchronized(Instant::now());
         }
         if !self.dirty && !self.snapshot_dirty {
-            return Ok(Vec::new());
+            return Vec::new();
         }
         let mut out = Vec::new();
-        let snapshot_changed = self.snapshot_dirty;
         if self.snapshot_dirty {
             out.push(CoreEvent::Snapshot(Box::new(self.model.snapshot())));
             self.snapshot_dirty = false;
         }
         if self.dirty {
-            let surface = self.renderer.compose(&self.model, &self.views, self.size)?;
+            let surface = self.renderer.compose(&self.model, &self.views, self.size);
             out.push(CoreEvent::Surface(surface));
             let view = self
                 .model
@@ -610,11 +608,9 @@ impl Session {
             // Keep projecting until every budgeted image asset is delivered,
             // even if no new Core output or input arrives between projections.
             self.dirty = self.renderer.graphics_pending();
-        } else if snapshot_changed {
-            if let Some(surface) = self.renderer.retain_projection(&self.model) {
-                out.push(CoreEvent::Surface(surface));
-            }
+        } else if let Some(surface) = self.renderer.retain_projection(&self.model) {
+            out.push(CoreEvent::Surface(surface));
         }
-        Ok(out)
+        out
     }
 }

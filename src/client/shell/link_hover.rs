@@ -159,7 +159,7 @@ impl ShellState {
 
     pub(super) fn render_link_hover(
         &self,
-        frame: &mut FrameData,
+        buffer: &mut Buffer,
         occlusion: &mut crate::kitty_graphics::surface::Occlusion,
     ) {
         let Some(hover) = self
@@ -172,7 +172,7 @@ impl ShellState {
         let rect = hover.target.inner_rect;
         for region in &hover.regions {
             let row = rect.y.saturating_add(region.row);
-            if row >= frame.height {
+            if row >= buffer.area.height {
                 continue;
             }
             occlusion.cover(
@@ -185,18 +185,12 @@ impl ShellState {
                         .saturating_add(1),
                     1,
                 )
-                .intersection(Rect::new(0, 0, frame.width, frame.height)),
+                .intersection(buffer.area),
             );
             for col in region.start_col..=region.end_col {
                 let col = rect.x.saturating_add(col);
-                if col >= frame.width {
-                    continue;
-                }
-                if let Some(cell) = frame
-                    .cells
-                    .get_mut(usize::from(row) * usize::from(frame.width) + usize::from(col))
-                {
-                    cell.modifier |= Modifier::UNDERLINED.bits();
+                if let Some(cell) = buffer.cell_mut((col, row)) {
+                    cell.modifier |= Modifier::UNDERLINED;
                 }
             }
         }

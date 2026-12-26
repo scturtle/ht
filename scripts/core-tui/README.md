@@ -136,6 +136,11 @@ just smoke terminal-restore    # 不等宿主回包，验证 TTY 交还
 just smoke keyboard graphics   # 只运行指定烟测
 just bench-render-scale        # 固定几何下比较 1 与 15+ Pane
 just bench-render-stages       # 测量渲染各阶段
+just bench-retained-graphics  # 验证静态图片仅首次上传，比较后续绘制和复用
 ```
+
+`bench-render-scale` 中 `core_retained_projection` 只测适配层复用已提交帧；
+`client_pipeline` 还包含 Shell 合成、ANSI 差分和内存写入。`metadata=true` 切换
+Agent 状态，`false` 更新一个终端字符。两者都不包含 Core 通信和 kitty 实际显示时间。
 
 烟测清单、前置条件及测量边界见 [TUI 测试文档](../../tests/core-tui/README.md)。

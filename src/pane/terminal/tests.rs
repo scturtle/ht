@@ -327,7 +327,7 @@ fn blank_cell_data(default_fg: Option<Color>, default_bg: Option<Color>) -> Cell
 
 fn cell_data_from_style(symbol: String, style: Style) -> CellData {
     CellData {
-        symbol,
+        symbol: symbol.into(),
         fg: crate::protocol::color_to_u32(style.fg.unwrap_or(Color::Reset)),
         bg: crate::protocol::color_to_u32(style.bg.unwrap_or(Color::Reset)),
         modifier: crate::protocol::modifier_to_u16(style.add_modifier),
@@ -1270,14 +1270,14 @@ fn live_terminal_word_end_expands_through_a_long_wide_soft_wrap() {
 #[ignore = "explicit sparse/dense render comparison against the full-cell reference"]
 fn render_scale_profile_blank_density() {
     fn measure<const FAST: bool>(pane: &GhosttyPaneTerminal) -> f64 {
-        let mut target =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        let area = Rect::new(0, 0, 80, 24);
+        let mut target = ratatui::buffer::Buffer::empty(area);
         for _ in 0..20 {
-            pane.render_cells::<FAST>(&mut target.get_frame(), Rect::new(0, 0, 80, 24), false);
+            pane.render_cells::<FAST>(&mut target, area);
         }
         let start = std::time::Instant::now();
         for _ in 0..500 {
-            pane.render_cells::<FAST>(&mut target.get_frame(), Rect::new(0, 0, 80, 24), false);
+            pane.render_cells::<FAST>(&mut target, area);
         }
         start.elapsed().as_secs_f64() * 1e6 / 500.0
     }
@@ -1310,11 +1310,12 @@ fn render_scale_profile_blank_density() {
 #[test]
 fn default_blank_fast_render_matches_full_cells_with_live_colors_and_styles() {
     fn draw<const FAST: bool>(pane: &GhosttyPaneTerminal) -> ratatui::buffer::Buffer {
-        let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(48, 8)).unwrap();
-        let mut frame = terminal.get_frame();
-        pane.render_cells::<FAST>(&mut frame, Rect::new(0, 0, 48, 8), false);
-        frame.buffer_mut().clone()
+        let area = Rect::new(0, 0, 48, 8);
+        let mut buffer = ratatui::buffer::Buffer::empty(area);
+        let (cursor, links) = pane.render_cells::<FAST>(&mut buffer, area);
+        assert_eq!(cursor, pane.cursor_state());
+        assert_eq!(links, pane.visible_hyperlinks(area));
+        buffer
     }
     for data in [
         "",
@@ -1327,6 +1328,7 @@ fn default_blank_fast_render_matches_full_cells_with_live_colors_and_styles() {
         "\x1b[44m\x1b[2K\r\nbg erase\x1b[0m",
         "\x1b]4;1;#aabbcc\x07\x1b[31mpalette\x1b[0m",
         "\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\",
+        "\x1b]8;;https://example.com\x07 中e\u{301}\r\n\x1b[2;48Hz\x1b]8;;\x07",
         "\x1b[?1049h\x1b[2Jalternate",
     ] {
         let pane =

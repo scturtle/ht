@@ -23,7 +23,7 @@ pub(in crate::client::core) fn fixture(count: usize) -> (Session, Vec<PaneId>) {
         .collect::<HashMap<_, _>>();
     let channels = views.iter().map(|(id, v)| (v.channel, *id)).collect();
     let (_send, receive) = std::sync::mpsc::channel();
-    let mut renderer = Renderer::new().unwrap();
+    let mut renderer = Renderer::default();
     renderer.set_cell_size((8, 16));
     (
         Session {
@@ -259,14 +259,10 @@ fn data(session: &mut Session, id: PaneId, bytes: &[u8]) -> Vec<CoreEvent> {
         .unwrap()
 }
 fn surface(session: &mut Session) -> Option<Surface> {
-    session
-        .publish()
-        .unwrap()
-        .into_iter()
-        .find_map(|m| match m {
-            CoreEvent::Surface(s) => Some(s),
-            _ => None,
-        })
+    session.publish().into_iter().find_map(|m| match m {
+        CoreEvent::Surface(s) => Some(s),
+        _ => None,
+    })
 }
 fn text(frame: &Surface) -> String {
     frame
@@ -288,13 +284,13 @@ fn publish_orders_new_and_retained_surfaces_after_their_snapshot() {
         assert_eq!(surface.projection_revision, revision);
         assert_eq!(surface.boot_id, snapshot.boot_id);
     };
-    assert_snapshot_first(&session.publish().unwrap(), session.model.revision);
+    assert_snapshot_first(&session.publish(), session.model.revision);
 
     // Metadata-only publication reuses the previous paint.
     assert!(!session.dirty);
     session.model.revision += 1;
     session.snapshot_dirty = true;
-    assert_snapshot_first(&session.publish().unwrap(), session.model.revision);
+    assert_snapshot_first(&session.publish(), session.model.revision);
 }
 
 #[test]
@@ -386,7 +382,7 @@ fn synchronized_cursor_links_and_styles_stay_committed_until_end() {
     data(&mut s, id, b"\x1b[0m");
     data(&mut s,id,b"\x1b[?2026h\x1b[2J\x1b[H\x1b[32m\x1b]8;;https://new.example\x07NEW_LINK\x1b]8;;\x07\x1b[2 q");
     let held = surface(&mut s).unwrap();
-    assert_eq!(held.frame, before.frame);
+    assert!(std::sync::Arc::ptr_eq(&held.frame, &before.frame));
     data(&mut s, id, b"\x1b[?2026l");
     let after = surface(&mut s).unwrap();
     assert_eq!(after.frame.hyperlinks, vec!["https://new.example"]);
@@ -398,8 +394,12 @@ fn synchronized_cursor_links_and_styles_stay_committed_until_end() {
 fn synchronized_geometry_uses_latest_grid_and_clips_wide_cells_without_leaking() {
     let (mut s, ids) = fixture(1);
     let id = ids[0];
-    data(&mut s, id, "A中文".as_bytes());
-    surface(&mut s).unwrap();
+    data(
+        &mut s,
+        id,
+        "\x1b]8;;https://old.example\x07A中文\x1b]8;;\x07".as_bytes(),
+    );
+    let original = surface(&mut s).unwrap();
     data(&mut s, id, b"\x1b[?2026h\x1b[2J\x1b[H");
     s.consume(Frame {
         channel: s.views[&id].channel,
@@ -416,6 +416,15 @@ fn synchronized_geometry_uses_latest_grid_and_clips_wide_cells_without_leaking()
         held.frame.cells[1].symbol, " ",
         "cannot leave half a wide glyph"
     );
+    assert_eq!(held.frame.cells[0].hyperlink, Some(0));
+    assert_eq!(held.frame.cells[1].hyperlink, None);
+    assert!(!held.frame.cursor.as_ref().unwrap().visible);
+    s.size = SurfaceSize { cols: 80, rows: 24 };
+    s.dirty = true;
+    let restored = surface(&mut s).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&restored.frame, &original.frame));
+    assert_eq!(restored.frame.cells[1].symbol, "中");
+    assert!(restored.frame.cursor.as_ref().unwrap().visible);
     data(&mut s, id, b"OK\x1b[?2026l");
     assert!(text(&surface(&mut s).unwrap()).contains("OK"));
 }
@@ -497,7 +506,7 @@ fn synchronized_effects_and_input_protocols_are_not_gated_on_paint() {
     assert!(effects
         .iter()
         .any(|m| matches!(m, CoreEvent::Clipboard { .. })));
-    let messages = s.publish().unwrap();
+    let messages = s.publish();
     assert!(messages
         .iter()
         .any(|m| matches!(m, CoreEvent::MouseCapture { enabled: true, .. })));
@@ -516,6 +525,12 @@ fn synchronized_images_keep_the_committed_scene_without_reuploading_or_losing_de
     let before = surface(&mut s).unwrap();
     assert_eq!(before.graphics.assets.len(), 1);
     assert_eq!(before.graphics.placements.len(), 1);
+    s.model.revision += 1;
+    s.snapshot_dirty = true;
+    let metadata = surface(&mut s).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&before.frame, &metadata.frame));
+    assert_eq!(metadata.graphics.placements, before.graphics.placements);
+    assert!(metadata.graphics.assets.is_empty());
     data(&mut s, id, b"\x1b[0m");
     data(&mut s,id,b"\x1b[?2026h\x1b[2J\x1b[H\x1b_Ga=d,d=A,q=2;\x1b\\\x1b_Ga=T,f=32,i=2,p=1,s=1,v=1,c=1,r=1,q=2;AP8A/w==\x1b\\");
     let held = surface(&mut s).unwrap();
@@ -589,7 +604,7 @@ fn reserved_graphics_slots_do_not_upload_or_spin_on_unrepresentable_assets() {
     );
     let panes = [ScenePane {
         id,
-        public_id: "p0".into(),
+        public_id: "p0",
         inner_rect: Rect::new(0, 0, 80, 24),
         terminal: &s.views[&id].terminal,
     }];

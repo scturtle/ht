@@ -31,8 +31,8 @@ fn mobile_header_alert_and_switcher_stable_targets() {
     projected.workspaces[0].agent_status = AgentStatus::Blocked;
     state.set_snapshot(Box::new(projected));
     let mut projected_surface = surface();
-    for cell in &mut projected_surface.frame.cells {
-        cell.symbol = "X".to_owned();
+    for cell in &mut Arc::make_mut(&mut projected_surface.frame).cells {
+        cell.symbol = "X".into();
     }
     state.set_surface(projected_surface);
 

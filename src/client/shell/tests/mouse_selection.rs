@@ -74,8 +74,9 @@ fn ctrl_click_opens_a_surface_osc8_link_and_owns_only_its_gesture() {
     let mut state = state_with_snapshot(snapshot());
     let mut paint = surface();
     paint.panes[0].mouse_reporting = true;
-    paint.frame.hyperlinks.push("https://example.test/".into());
-    paint.frame.cells[1].hyperlink = Some(0);
+    let frame = Arc::make_mut(&mut paint.frame);
+    frame.hyperlinks.push("https://example.test/".into());
+    frame.cells[1].hyperlink = Some(0);
     state.set_surface(paint);
     state.compose(106, 20).expect("pane frame");
     let pane = state.hits.panes[0].clone();
@@ -128,8 +129,9 @@ fn ctrl_click_without_a_web_link_keeps_normal_pane_mouse_routing() {
         let mut paint = surface();
         paint.panes[0].mouse_reporting = mouse_reporting;
         if let Some(url) = url {
-            paint.frame.hyperlinks.push(url.into());
-            paint.frame.cells[1].hyperlink = Some(0);
+            let frame = Arc::make_mut(&mut paint.frame);
+            frame.hyperlinks.push(url.into());
+            frame.cells[1].hyperlink = Some(0);
         }
         state.set_surface(paint);
         state.compose(106, 20).expect("pane frame");
@@ -222,7 +224,7 @@ fn word_drag_state() -> ShellState {
         "delta echo foxtrot ",
         "golf hotel india   ",
     ]);
-    surface.frame = FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, None, &[]);
+    surface.frame = FrameData::from_ratatui_buffer(&buffer, None).into();
     surface.panes[0].rect.width = 19;
     surface.panes[0].rect.height = 3;
     surface.panes[0].inner_rect = surface.panes[0].rect;
@@ -414,7 +416,7 @@ fn double_click_drag_invalidates_cached_boundaries_outside_selected_cells() {
     let mut changed = state.surface.as_ref().unwrap().clone();
     changed.surface_revision += 1;
     changed.panes[0].content_revision += 2;
-    changed.frame.cells[14].symbol = " ".into();
+    Arc::make_mut(&mut changed.frame).cells[14].symbol = " ".into();
     state.set_surface(changed);
     assert!(
         state.selection.range.is_none(),
@@ -442,7 +444,7 @@ fn same_boot_word_selection_tracks_content_changes() {
         let mut next_surface = state.surface.as_ref().unwrap().clone();
         if content_changed {
             next_surface.panes[0].content_revision += 2;
-            next_surface.frame.cells[14].symbol = " ".into();
+            Arc::make_mut(&mut next_surface.frame).cells[14].symbol = " ".into();
         }
         let snapshot = state.endpoint.snapshot.as_ref().unwrap().clone();
         state.set_snapshot(snapshot);
@@ -572,7 +574,7 @@ fn pane_content_updates_preserve_live_ranges_until_geometry_or_screen_changes() 
         pane.inner_rect.y + 1,
     )]);
     let mut updated_surface = surface_at(2, 2, true);
-    updated_surface.frame.cells[0].symbol = "W".into();
+    Arc::make_mut(&mut updated_surface.frame).cells[0].symbol = "W".into();
     state.set_surface(updated_surface);
     state.compose(106, 20).expect("updated frame");
 
@@ -588,7 +590,7 @@ fn pane_content_updates_preserve_live_ranges_until_geometry_or_screen_changes() 
     assert_eq!(selection.ordered_cells(), ((12, 0), (12, 1)));
 
     let mut replaced_surface = surface_at(3, 4, true);
-    replaced_surface.frame.cells[4].symbol = "X".into();
+    Arc::make_mut(&mut replaced_surface.frame).cells[4].symbol = "X".into();
     state.set_surface(replaced_surface);
     assert_eq!(
         state.selection.range.as_ref().unwrap().ordered_cells(),

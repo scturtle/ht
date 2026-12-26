@@ -137,32 +137,35 @@ fn status_color(status: crate::actions::AgentStatus, palette: &Palette) -> ratat
     }
 }
 
-fn blit_surface(target: &mut FrameData, source: &FrameData, area: Rect) {
+/// ShellLayout stacks full-width chrome and pane rows. Chrome has no OSC 8
+/// targets, so pane cells keep their link IDs even when cropped or padded.
+fn blit_surface(chrome: &Buffer, source: &FrameData, area: Rect, rows: u16) -> FrameData {
+    use crate::protocol::CellData;
     let copy_width = source.width.min(area.width);
     let copy_height = source.height.min(area.height);
-    let hyperlink_base = target.hyperlinks.len() as u32;
-    target.hyperlinks.extend(source.hyperlinks.iter().cloned());
-
-    for row in 0..copy_height {
-        for col in 0..copy_width {
-            let source_index = row as usize * source.width as usize + col as usize;
-            let target_x = area.x + col;
-            let target_y = area.y + row;
-            let target_index = target_y as usize * target.width as usize + target_x as usize;
-            let (Some(source_cell), Some(target_cell)) = (
-                source.cells.get(source_index),
-                target.cells.get_mut(target_index),
-            ) else {
-                continue;
-            };
-            *target_cell = source_cell.clone();
-            target_cell.hyperlink = source_cell.hyperlink.and_then(|index| {
-                ((index as usize) < source.hyperlinks.len()).then_some(hyperlink_base + index)
+    let width = usize::from(area.width);
+    let mut cells = Vec::with_capacity(width * usize::from(rows));
+    for y in 0..rows {
+        if (area.y..area.bottom()).contains(&y) {
+            let row_end = cells.len() + width;
+            if y - area.y < copy_height {
+                let start = usize::from(y - area.y) * usize::from(source.width);
+                let row = source.cells.get(start..).unwrap_or_default();
+                cells.extend_from_slice(&row[..row.len().min(usize::from(copy_width))]);
+            }
+            cells.resize_with(row_end, || {
+                CellData::from_ratatui_cell(&ratatui::buffer::Cell::EMPTY)
             });
+        } else {
+            let start = usize::from(y - chrome.area.y) * width;
+            cells.extend(
+                chrome.content[start..start + width]
+                    .iter()
+                    .map(CellData::from_ratatui_cell),
+            );
         }
     }
-
-    target.cursor = source.cursor.as_ref().and_then(|cursor| {
+    let cursor = source.cursor.as_ref().and_then(|cursor| {
         (cursor.x < copy_width && cursor.y < copy_height).then(|| crate::protocol::CursorState {
             x: area.x + cursor.x,
             y: area.y + cursor.y,
@@ -170,7 +173,14 @@ fn blit_surface(target: &mut FrameData, source: &FrameData, area: Rect) {
             shape: cursor.shape,
         })
     });
-    target.graphics.clear();
+    FrameData {
+        cells,
+        width: area.width,
+        height: rows,
+        cursor,
+        hyperlinks: source.hyperlinks.clone(),
+        graphics: Vec::new(),
+    }
 }
 
 #[cfg(test)]

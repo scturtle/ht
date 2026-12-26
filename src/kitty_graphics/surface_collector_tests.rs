@@ -28,7 +28,7 @@ fn collect_for(
 ) -> (GraphicsScene, DeliveryCache) {
     let panes = [ScenePane {
         id: PaneId::from_raw(1),
-        public_id: "t1".into(),
+        public_id: "t1",
         inner_rect: rect,
         terminal: pane,
     }];
@@ -75,7 +75,7 @@ fn a_pane_leaving_the_surface_retains_its_delivered_image() {
     // Hidden: not composed, but still alive, so its image stays retained.
     let retained = [ScenePane {
         id: PaneId::from_raw(1),
-        public_id: "t1".into(),
+        public_id: "t1",
         inner_rect: Rect::default(),
         terminal: &pane,
     }];
@@ -95,7 +95,7 @@ fn unknown_cell_size_collects_nothing() {
     pane.process_pty_bytes(PaneId::from_raw(1), UPLOAD);
     let panes = [ScenePane {
         id: PaneId::from_raw(1),
-        public_id: "t1".into(),
+        public_id: "t1",
         inner_rect: Rect::new(0, 0, 20, 5),
         terminal: &pane,
     }];

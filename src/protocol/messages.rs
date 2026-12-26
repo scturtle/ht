@@ -1,7 +1,9 @@
 //! In-process client/Core adapter messages and shared presentation data.
 //! Core's actual channel framing lives in client/core/transport.rs.
 
+use compact_str::CompactString;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 // ---------------------------------------------------------------------------
 // Protocol constants
@@ -80,10 +82,10 @@ pub enum HostThemeUpdate {
 // ---------------------------------------------------------------------------
 
 /// A single rendered cell in the client's frame representation.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CellData {
-    /// Grapheme cluster displayed in this cell (usually 1–2 chars).
-    pub symbol: String,
+    /// Like ratatui, store common graphemes inline, never truncate longer ones.
+    pub symbol: CompactString,
     /// Foreground color as a packed u32 (0xAARRGGBB or ratatui Color index).
     pub fg: u32,
     /// Background color as a packed u32.
@@ -96,25 +98,13 @@ pub struct CellData {
     pub hyperlink: Option<u32>,
 }
 
-impl Clone for CellData {
-    fn clone(&self) -> Self {
-        Self {
-            symbol: self.symbol.clone(),
-            ..*self
-        }
-    }
-
-    fn clone_from(&mut self, source: &Self) {
-        let mut symbol = std::mem::take(&mut self.symbol);
-        symbol.clone_from(&source.symbol);
-        *self = Self { symbol, ..*source };
-    }
-}
-
 impl CellData {
     pub(crate) fn from_ratatui_cell(cell: &ratatui::buffer::Cell) -> Self {
         Self {
-            symbol: cell.symbol().to_owned(),
+            symbol: match cell.symbol() {
+                " " => CompactString::const_new(" "),
+                symbol => symbol.into(),
+            },
             fg: color_to_u32(cell.fg),
             bg: color_to_u32(cell.bg),
             modifier: modifier_to_u16(cell.modifier),
@@ -162,15 +152,22 @@ pub struct FrameData {
 }
 
 impl FrameData {
-    /// Creates a `FrameData` from a ratatui `Buffer` and optional cursor.
-    ///
-    /// The conversion preserves commonly used cell attributes.
-    #[cfg(test)]
     pub fn from_ratatui_buffer(
         buffer: &ratatui::buffer::Buffer,
         cursor: Option<CursorState>,
     ) -> Self {
-        Self::from_ratatui_buffer_with_hyperlinks(buffer, cursor, &[])
+        Self {
+            cells: buffer
+                .content
+                .iter()
+                .map(CellData::from_ratatui_cell)
+                .collect(),
+            width: buffer.area.width,
+            height: buffer.area.height,
+            cursor,
+            hyperlinks: Vec::new(),
+            graphics: Vec::new(),
+        }
     }
 
     pub fn from_ratatui_buffer_with_hyperlinks(
@@ -178,78 +175,63 @@ impl FrameData {
         cursor: Option<CursorState>,
         hyperlinks: &[((u16, u16), String, String)],
     ) -> Self {
-        let area = buffer.area;
-        let width = area.width;
-        let height = area.height;
-
-        let mut hyperlink_uris = Vec::<String>::new();
-        let mut hyperlink_indices = HashMap::<&str, u32>::new();
-        let mut hyperlink_by_position = HashMap::<(u16, u16), (&str, &str)>::new();
-        for ((x, y), symbol, uri) in hyperlinks {
-            hyperlink_by_position.insert((*x, *y), (symbol.as_str(), uri.as_str()));
-        }
-        let mut cells = Vec::with_capacity((width as usize) * (height as usize));
-        for row in 0..height {
-            for col in 0..width {
-                let cell = buffer.cell((col, row)).expect("cell within bounds");
-                let hyperlink = hyperlink_by_position
-                    .get(&(col, row))
-                    .and_then(|(symbol, uri)| {
-                        if *symbol != cell.symbol() {
-                            return None;
-                        }
-                        Some(*hyperlink_indices.entry(*uri).or_insert_with(|| {
-                            let index = hyperlink_uris.len() as u32;
-                            hyperlink_uris.push((*uri).to_owned());
-                            index
-                        }))
-                    });
-                let mut cell = CellData::from_ratatui_cell(cell);
-                cell.hyperlink = hyperlink;
-                cells.push(cell);
+        let mut frame = Self::from_ratatui_buffer(buffer, cursor);
+        // Ghostty emits linked cells in row order. Index those positions only,
+        // instead of hashing every screen cell even when there are no links.
+        let mut indices = HashMap::new();
+        for &((x, y), ref symbol, ref uri) in hyperlinks {
+            if x >= frame.width || y >= frame.height {
+                continue;
+            }
+            let cell = &mut frame.cells[usize::from(y) * usize::from(frame.width) + usize::from(x)];
+            if cell.symbol == symbol.as_str() {
+                cell.hyperlink = Some(*indices.entry(uri.as_str()).or_insert_with(|| {
+                    let index = frame.hyperlinks.len() as u32;
+                    frame.hyperlinks.push(uri.clone());
+                    index
+                }));
             }
         }
+        frame
+    }
 
-        FrameData {
-            cells,
-            width,
-            height,
-            cursor,
-            hyperlinks: hyperlink_uris,
-            graphics: Vec::new(),
+    /// Merge a shell overlay without rebuilding the link table. Styling a
+    /// symbol keeps its target, replacing the symbol removes the target.
+    pub(crate) fn apply_overlay(&mut self, buffer: &ratatui::buffer::Buffer) {
+        debug_assert_eq!(self.cells.len(), buffer.content.len());
+        for (cell, painted) in self.cells.iter_mut().zip(&buffer.content) {
+            if cell.symbol != painted.symbol() {
+                cell.symbol = painted.symbol().into();
+                cell.hyperlink = None;
+            }
+            cell.fg = color_to_u32(painted.fg);
+            cell.bg = color_to_u32(painted.bg);
+            cell.modifier = modifier_to_u16(painted.modifier);
+            cell.skip = painted.diff_option == ratatui::buffer::CellDiffOption::Skip;
         }
     }
 
-    pub(crate) fn replace_from_ratatui_buffer_preserving_effects(
-        &mut self,
-        buffer: &ratatui::buffer::Buffer,
-        cursor: Option<CursorState>,
-    ) {
-        let width = self.width;
-        let hyperlinks = if width == 0 {
-            Vec::new()
-        } else {
-            self.cells
-                .iter()
-                .enumerate()
-                .filter_map(|(index, cell)| {
-                    let uri = self.hyperlinks.get(cell.hyperlink? as usize)?;
-                    let x = u16::try_from(index % usize::from(width)).ok()?;
-                    let y = u16::try_from(index / usize::from(width)).ok()?;
-                    Some(((x, y), cell.symbol.clone(), uri.clone()))
-                })
-                .collect::<Vec<_>>()
-        };
-        let graphics = std::mem::take(&mut self.graphics);
-        let mut replacement =
-            Self::from_ratatui_buffer_with_hyperlinks(buffer, cursor, &hyperlinks);
-        replacement.graphics = graphics;
-        *self = replacement;
+    pub(crate) fn paint_into(&self, buffer: &mut ratatui::buffer::Buffer) {
+        debug_assert_eq!(self.cells.len(), buffer.content.len());
+        for (data, cell) in self.cells.iter().zip(&mut buffer.content) {
+            if data.symbol != cell.symbol() {
+                cell.set_symbol(&data.symbol);
+            }
+            cell.fg = u32_to_color(data.fg);
+            cell.bg = u32_to_color(data.bg);
+            cell.modifier = ratatui::style::Modifier::from_bits_retain(data.modifier);
+            cell.set_diff_option(if data.skip {
+                ratatui::buffer::CellDiffOption::Skip
+            } else {
+                ratatui::buffer::CellDiffOption::None
+            });
+        }
     }
 
     /// Reconstructs a ratatui `Buffer` from this frame data.
     ///
     /// Returns `None` if the cells vector length doesn't match `width * height`.
+    #[cfg(test)]
     pub(crate) fn to_ratatui_buffer(&self) -> Option<ratatui::buffer::Buffer> {
         let expected = (self.width as usize) * (self.height as usize);
         if self.cells.len() != expected {
@@ -257,25 +239,8 @@ impl FrameData {
         }
 
         let area = ratatui::layout::Rect::new(0, 0, self.width, self.height);
-        let mut buffer = ratatui::buffer::Buffer::filled(area, ratatui::buffer::Cell::new(" "));
-
-        for row in 0..self.height {
-            for col in 0..self.width {
-                let idx = (row as usize) * (self.width as usize) + (col as usize);
-                let cell_data = &self.cells[idx];
-                let cell = buffer.cell_mut((col, row)).expect("cell within bounds");
-                cell.set_symbol(&cell_data.symbol);
-                cell.fg = u32_to_color(cell_data.fg);
-                cell.bg = u32_to_color(cell_data.bg);
-                cell.modifier = u16_to_modifier(cell_data.modifier);
-                cell.set_diff_option(if cell_data.skip {
-                    ratatui::buffer::CellDiffOption::Skip
-                } else {
-                    ratatui::buffer::CellDiffOption::None
-                });
-            }
-        }
-
+        let mut buffer = ratatui::buffer::Buffer::empty(area);
+        self.paint_into(&mut buffer);
         Some(buffer)
     }
 }
@@ -446,7 +411,9 @@ pub struct Surface {
     pub projection_revision: u64,
     /// Monotonic surface revision on one connection.
     pub surface_revision: u64,
-    pub frame: FrameData,
+    /// Immutable across metadata-only publications. Shell overlays and ANSI
+    /// output use a separate, client-owned frame.
+    pub frame: Arc<FrameData>,
     pub panes: Vec<SurfacePane>,
     pub graphics: GraphicsScene,
 }
@@ -541,11 +508,6 @@ pub(crate) fn modifier_with_underline_style(
     ratatui::style::Modifier::from_bits_retain(bits)
 }
 
-/// Converts a u16 back to a ratatui `Modifier`.
-fn u16_to_modifier(val: u16) -> ratatui::style::Modifier {
-    ratatui::style::Modifier::from_bits_truncate(val & !UNDERLINE_STYLE_MASK)
-}
-
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -622,6 +584,35 @@ mod tests {
         assert_eq!(restored.cell((1, 0)).unwrap().symbol(), "i");
         assert_eq!(restored.cell((2, 0)).unwrap().symbol(), "!");
         assert_eq!(restored.cell((2, 0)).unwrap().fg, Color::Rgb(255, 128, 0));
+    }
+
+    #[test]
+    fn inline_cells_preserve_long_graphemes_and_only_link_matching_positions() {
+        let symbol = format!("a{}", "\u{301}".repeat(32));
+        let mut buffer = ratatui::buffer::Buffer::empty(ratatui::layout::Rect::new(0, 0, 3, 2));
+        buffer[(0, 0)].set_symbol(&symbol);
+        buffer[(2, 1)].set_symbol("z");
+        let mut frame = FrameData::from_ratatui_buffer_with_hyperlinks(
+            &buffer,
+            None,
+            &[
+                ((0, 0), symbol.clone(), "https://one".into()),
+                ((1, 0), "covered".into(), "https://stale".into()),
+                ((3, 0), " ".into(), "https://outside".into()),
+                ((2, 1), "z".into(), "https://one".into()),
+            ],
+        );
+        assert_eq!(frame.hyperlinks, ["https://one"]);
+        assert_eq!(frame.cells[0].hyperlink, Some(0));
+        assert_eq!(frame.cells[5].hyperlink, Some(0));
+        assert!(frame.cells[1..5].iter().all(|c| c.hyperlink.is_none()));
+        assert_eq!(frame.to_ratatui_buffer().unwrap()[(0, 0)].symbol(), symbol);
+        buffer[(0, 0)].set_fg(Color::Red);
+        buffer[(2, 1)].set_symbol("x");
+        frame.apply_overlay(&buffer);
+        assert_eq!(frame.cells[0].symbol, symbol);
+        assert_eq!(frame.cells[0].hyperlink, Some(0));
+        assert_eq!(frame.cells[5].hyperlink, None);
     }
 
     #[test]

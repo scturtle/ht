@@ -394,11 +394,8 @@ fn copy_viewport_state(position: TabBarPositionConfig, offset: u64, cursor_y: u1
         visible: true,
         shape: 2,
     };
-    frame.frame = FrameData::from_ratatui_buffer_with_hyperlinks(
-        &Buffer::empty(Rect::new(0, 0, 4, 10)),
-        Some(cursor),
-        &[],
-    );
+    frame.frame =
+        FrameData::from_ratatui_buffer(&Buffer::empty(Rect::new(0, 0, 4, 10)), Some(cursor)).into();
     state.set_surface(frame);
     state.compose(106, 11).expect("composed viewport");
     state.handle_input_bytes(b"\x01[");
@@ -682,11 +679,8 @@ fn host_focus_cleanup_preserves_copy_viewport_while_output_continues() {
         max_offset_from_bottom: before.max_offset_from_bottom as u64,
         viewport_rows: 10,
     });
-    frame.frame = FrameData::from_ratatui_buffer_with_hyperlinks(
-        &Buffer::empty(Rect::new(0, 0, 4, 10)),
-        None,
-        &[],
-    );
+    frame.frame =
+        FrameData::from_ratatui_buffer(&Buffer::empty(Rect::new(0, 0, 4, 10)), None).into();
     state.set_surface(frame.clone());
     state.compose(106, 11).expect("composed viewport");
     state.handle_input_bytes(b"\x01[");
@@ -933,7 +927,7 @@ fn keyboard_selections_survive_output_and_copy_live_ranges() {
 
         surface.surface_revision += 1;
         surface.panes[0].content_revision += 2;
-        surface.frame.cells[0].symbol = "X".into();
+        Arc::make_mut(&mut surface.frame).cells[0].symbol = "X".into();
         state.set_surface(surface);
         assert_eq!(state.mode, ShellMode::Copy);
         assert!(state.copy_mode.as_ref().unwrap().selection.is_some());

@@ -40,7 +40,7 @@ fn graphics_over_budget_finish_without_another_input_or_core_event() {
     }
     let (_send, receive) = std::sync::mpsc::channel();
     let config = crate::config::Config::default();
-    let mut renderer = Renderer::new().unwrap();
+    let mut renderer = Renderer::default();
     renderer.set_cell_size((8, 16));
     let mut session = Session {
         core: super::super::transport::test_core(receive),
@@ -79,7 +79,7 @@ fn graphics_over_budget_finish_without_another_input_or_core_event() {
             })
             .sum::<usize>()
     };
-    let first = session.publish().unwrap();
+    let first = session.publish();
     assert!(matches!(first.first(), Some(CoreEvent::Snapshot(_))));
     assert_eq!(assets(first), 1);
     assert!(
@@ -90,8 +90,8 @@ fn graphics_over_budget_finish_without_another_input_or_core_event() {
         session.dirty,
         "undelivered assets must schedule another projection"
     );
-    assert_eq!(assets(session.publish().unwrap()), 1);
+    assert_eq!(assets(session.publish()), 1);
     assert!(!session.dirty);
     assert!(super::super::should_wait_for_work(false, &session));
-    assert!(session.publish().unwrap().is_empty());
+    assert!(session.publish().is_empty());
 }

@@ -580,6 +580,7 @@ version = "0.9.13"
 dependencies = [
  "base64",
  "bytes",
+ "compact_str",
  "crossterm",
  "ghostty-vt",
  "libc",

@@ -397,12 +397,12 @@ fn retained_projection_keeps_hidden_status_updates_from_freezing_client_overlays
         "hidden",
         [json!({"address":"hidden","state":"live"})],
     )[0];
-    let mut renderer = view::Renderer::new().unwrap();
+    let mut renderer = view::Renderer::default();
     let size = SurfaceSize {
         cols: 120,
         rows: 40,
     };
-    let first = renderer.compose(&model, &views, size).unwrap();
+    let first = renderer.compose(&model, &views, size);
     let config = toml::from_str("[keys]\nrename_workspace = 'f8'\n").unwrap();
     let mut shell = ShellState::new(ShellConfig::from_config(&config));
     shell.set_snapshot(Box::new(model.snapshot()));
@@ -417,7 +417,7 @@ fn retained_projection_keeps_hidden_status_updates_from_freezing_client_overlays
     );
     // No views are passed: this path cannot traverse, lock or paint terminal cores.
     let retained = renderer.retain_projection(&model).unwrap();
-    assert_eq!(first.frame, retained.frame);
+    assert!(std::sync::Arc::ptr_eq(&first.frame, &retained.frame));
     assert_eq!(first.panes, retained.panes);
     assert_eq!(retained.projection_revision, model.revision);
     assert!(retained.surface_revision > first.surface_revision);
@@ -439,17 +439,15 @@ fn pane_name_updates_reuse_retained_surface_and_original_rename_dialog() {
     use crate::client::shell::{ShellConfig, ShellState};
     let (mut model, views) = fixture(1);
     let id = model.focused().unwrap();
-    let mut renderer = view::Renderer::new().unwrap();
-    let first = renderer
-        .compose(
-            &model,
-            &views,
-            SurfaceSize {
-                cols: 120,
-                rows: 40,
-            },
-        )
-        .unwrap();
+    let mut renderer = view::Renderer::default();
+    let first = renderer.compose(
+        &model,
+        &views,
+        SurfaceSize {
+            cols: 120,
+            rows: 40,
+        },
+    );
     model.records.get_mut(&id).unwrap().facts["labels"]["herdr.display_name"] =
         json!("manual-pane-name");
     model.revision += 1;
@@ -479,21 +477,23 @@ fn reused_renderer_retains_semantic_cells_not_backend_diff_residue() {
         cols: 120,
         rows: 40,
     };
-    let mut renderer = view::Renderer::new().unwrap();
+    let mut renderer = view::Renderer::default();
     for text in ["abcdefgh", "中文测试", "a中b文c", "中文测试", "abcdefgh"] {
         views
             .get_mut(&id)
             .unwrap()
             .process_output(id, format!("\x1b[2J\x1b[H{text}").as_bytes());
-        let surface = renderer.compose(&model, &views, size).unwrap();
-        let fresh = view::Renderer::new()
-            .unwrap()
-            .compose(&model, &views, size)
-            .unwrap();
+        let surface = renderer.compose(&model, &views, size);
+        let fresh = view::Renderer::default().compose(&model, &views, size);
         assert_eq!(surface.frame, fresh.frame, "{text}");
         let retained = renderer.retain_projection(&model).unwrap();
         assert_eq!(surface.frame, retained.frame, "metadata-only: {text}");
     }
+    renderer.resume_connection();
+    assert!(renderer.retain_projection(&model).is_none());
+    let empty = renderer.compose(&model, &HashMap::new(), size);
+    assert!(empty.frame.cells.iter().all(|cell| cell.symbol == " "));
+    assert!(empty.frame.cursor.is_none());
 }
 
 #[test]
@@ -514,12 +514,12 @@ fn hidden_output_updates_parser_without_presentation_invalidation() {
 #[test]
 fn presentation_surface_preserves_geometry_and_cannot_infer_agent_status() {
     let (model, views) = fixture(15);
-    let mut renderer = view::Renderer::new().unwrap();
+    let mut renderer = view::Renderer::default();
     let size = SurfaceSize {
         cols: 120,
         rows: 40,
     };
-    let first = renderer.compose(&model, &views, size).unwrap();
+    let first = renderer.compose(&model, &views, size);
     assert_eq!(first.frame.cells.len(), 4800);
     let [pane] = first.panes.as_slice() else {
         panic!("expected one presented pane")
@@ -528,7 +528,7 @@ fn presentation_surface_preserves_geometry_and_cannot_infer_agent_status() {
     assert_eq!(pane.inner_rect, Rect::new(0, 0, 120, 40).into());
     assert!(pane.focused);
     assert!(first.frame.cells.iter().any(|cell| cell.symbol == "p"));
-    let second = renderer.compose(&model, &views, size).unwrap();
+    let second = renderer.compose(&model, &views, size);
     assert_eq!(first.frame, second.frame);
     assert_eq!(first.projection_revision, second.projection_revision);
     assert!(second.surface_revision > first.surface_revision);
@@ -574,18 +574,18 @@ fn render_scale_profile_core() {
                     json!({"herdr":"tui", "herdr.display_name":format!("pane {}",record.address)});
             }
         }
-        let mut renderer = view::Renderer::new().unwrap();
+        let mut renderer = view::Renderer::default();
         renderer.set_cell_size((8, 16));
         let size = SurfaceSize {
             cols: 120,
             rows: 40,
         };
         for _ in 0..20 {
-            std::hint::black_box(renderer.compose(&model, &views, size).unwrap());
+            std::hint::black_box(renderer.compose(&model, &views, size));
         }
         let start = Instant::now();
         for _ in 0..200 {
-            std::hint::black_box(renderer.compose(&model, &views, size).unwrap());
+            std::hint::black_box(renderer.compose(&model, &views, size));
         }
         eprintln!(
             "core_render_scale panes={count} hidden_tabs={hidden_tabs} named={named} geometry=120x40 mean_us={:.2}",
@@ -609,7 +609,7 @@ fn render_scale_profile_retained_graphics() {
     for count in [1, 15] {
         let (mut model, mut views) = fixture(count);
         let id = model.focused().unwrap();
-        let mut renderer = view::Renderer::new().unwrap();
+        let mut renderer = view::Renderer::default();
         renderer.set_cell_size((8, 16));
         for image in [false, true] {
             if image {
@@ -618,9 +618,9 @@ fn render_scale_profile_retained_graphics() {
                     b"\x1b[H\x1b_Ga=T,f=32,i=1,p=1,s=1,v=1,c=8,r=4,q=2;/wAA/w==\x1b\\",
                 );
             }
-            let first = renderer.compose(&model, &views, size).unwrap();
+            let first = renderer.compose(&model, &views, size);
             assert_eq!(first.graphics.assets.len(), usize::from(image));
-            let steady = renderer.compose(&model, &views, size).unwrap();
+            let steady = renderer.compose(&model, &views, size);
             assert_eq!(steady.graphics.placements.len(), usize::from(image));
             assert!(steady.graphics.assets.is_empty());
             for retained in [false, true] {
@@ -630,7 +630,7 @@ fn render_scale_profile_retained_graphics() {
                         model.revision += 1;
                         renderer.retain_projection(&model).unwrap()
                     } else {
-                        renderer.compose(&model, &views, size).unwrap()
+                        renderer.compose(&model, &views, size)
                     };
                     assert_eq!(surface.graphics.placements, steady.graphics.placements);
                     assert!(surface.graphics.assets.is_empty());
@@ -645,34 +645,93 @@ fn render_scale_profile_retained_graphics() {
     }
 }
 
+/// Include shell composition and ANSI diffing, not just the adapter. Reuse an
+/// in-memory output sink so the host terminal doesn't dominate these timings.
+#[test]
+#[ignore = "manual client pipeline profile; run just bench-render-scale"]
+fn client_render_scale_profile() {
+    let size = SurfaceSize {
+        cols: 120,
+        rows: 40,
+    };
+    for count in [1, 15] {
+        let (mut model, mut views) = fixture(count);
+        let id = model.focused().unwrap();
+        let mut renderer = view::Renderer::default();
+        renderer.set_cell_size((8, 16));
+        let mut client = crate::client::state::ClientState::test_new();
+        client.shell.set_snapshot(Box::new(model.snapshot()));
+        let mut output = Vec::new();
+        for metadata in [false, true] {
+            let mut draw = |i: usize| {
+                let surface = if metadata {
+                    let state = if i.is_multiple_of(2) {
+                        "working"
+                    } else {
+                        "done"
+                    };
+                    model.revision += 1;
+                    let record = model.records.get_mut(&id).unwrap();
+                    record.facts["status"] = json!({"state":state});
+                    record.status_change_seq = model.revision;
+                    client.shell.set_snapshot(Box::new(model.snapshot()));
+                    renderer.retain_projection(&model).unwrap()
+                } else {
+                    let bytes = if i.is_multiple_of(2) {
+                        b"\x1b[HA"
+                    } else {
+                        b"\x1b[HB"
+                    };
+                    views.get_mut(&id).unwrap().process_output(id, bytes);
+                    renderer.compose(&model, &views, size)
+                };
+                client.shell.set_surface(surface);
+                let frame = client.shell.compose(120, 41).unwrap();
+                output.clear();
+                assert!(client.try_present_frame_to(&mut output, frame));
+                std::hint::black_box(&output);
+            };
+            (0..20).for_each(&mut draw);
+            let start = Instant::now();
+            (0..300).for_each(draw);
+            eprintln!(
+                "client_pipeline panes={count} metadata={metadata} mean_us={:.2}",
+                start.elapsed().as_secs_f64() * 1e6 / 300.0
+            );
+        }
+    }
+}
+
 #[test]
 #[ignore = "explicit render-stage profiling, no production instrumentation"]
 fn render_stage_profile() {
     for count in [1, 15] {
         let (model, views) = fixture(count);
-        let mut renderer = view::Renderer::new().unwrap();
+        let mut renderer = view::Renderer::default();
         renderer.set_cell_size((8, 16));
         let size = SurfaceSize {
             cols: 120,
             rows: 40,
         };
         for _ in 0..20 {
-            std::hint::black_box(renderer.compose(&model, &views, size).unwrap());
+            std::hint::black_box(renderer.compose(&model, &views, size));
         }
-        renderer.profile_ns = [0; 5];
+        renderer.profile_ns = [0; 4];
+        // Dropping the publication only releases its Arc. The previous grid's
+        // final release is timed inside the next compose's replacement stage.
         let mut drop_ns = 0;
         for _ in 0..1000 {
-            let frame = std::hint::black_box(renderer.compose(&model, &views, size).unwrap());
+            let frame = std::hint::black_box(renderer.compose(&model, &views, size));
             let start = std::time::Instant::now();
             drop(frame);
             drop_ns += start.elapsed().as_nanos();
         }
         eprintln!(
-            "render_frame_drop panes={count} mean_us={}",
+            "render_publication_drop panes={count} mean_us={}",
             drop_ns as f64 / 1_000_000.0
         );
         eprintln!(
-            "render_stages panes={count} geometry/links/paint/frame/metadata_graphics mean_us={:?}",
+            "render_stages panes={count} geometry/paint_with_links/frame/metadata_graphics_replace mean_us={:?}",
             renderer.profile_ns.map(|n| n as f64 / 1_000_000.0)
         );
     }
