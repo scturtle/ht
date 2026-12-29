@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build pinned local Core sources; never installs or restarts an existing Core."""
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -15,12 +16,11 @@ import urllib.request
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-# Everything this script downloads, prepares and publishes lives under .local/hc.
-CACHE = ROOT / ".local/hc"
+sys.path.insert(0, str(HERE.parent))
+import prepare_qwertty as vt
 
-# The pinned Core bundle vendors libghostty-vt from before 1.0 and needs exactly
-# Zig 0.16. Ignore the caller's ZIG and always use that checkout.
-CORE_ZIG = ROOT / ".local/toolchain/zig/0.16.0/zig"
+ADAPTER = HERE / "vt"
+NOTICES = HERE / "vt-notices.txt"
 
 
 def digest(path):
@@ -34,7 +34,7 @@ def digest(path):
 def source_digest(source):
     result = hashlib.sha256()
     for parent, dirs, files in os.walk(source, followlinks=False):
-        dirs[:] = sorted(d for d in dirs if d not in {".git", "target", ".zig-cache", "zig-out", "zig-pkg"})
+        dirs[:] = sorted(d for d in dirs if d not in {".git", "target"})
         paths = [Path(parent) / name for name in files]
         paths += [Path(parent) / name for name in dirs if (Path(parent) / name).is_symlink()]
         for path in sorted(paths):
@@ -45,8 +45,8 @@ def source_digest(source):
     return result.hexdigest()
 
 
-def archive(name, spec):
-    path = CACHE / "downloads" / f"{name}-{spec['sha256']}.tar.gz"
+def archive(cache, name, spec):
+    path = cache / "downloads" / f"{name}-{spec['sha256']}.tar.gz"
     path.parent.mkdir(parents=True, exist_ok=True)
     # Keep previous pins available for rollback; never overwrite their archives.
     # Reuse the old, unkeyed cache only when it matches this exact pin.
@@ -80,15 +80,33 @@ def unpack(archive_path, destination):
     return entries[0]
 
 
-def prepare():
+def replace_vt(core, engine):
+    (core / "vendor/ghostty").rmdir()  # Empty submodule in the pinned archive.
+    shutil.rmtree(core / "crates/ghostty-vt")
+    engine.rename(core / "vendor" / vt.NAME)
+    shutil.copytree(ADAPTER, core / "crates/core-vt", ignore=shutil.ignore_patterns("target", ".git"))
+
+    # Replace the native-library notices, keeping Core's musl, Rust and Cargo licenses.
+    for path in (core / "distribution/notices").glob("*.txt"):
+        if path.stem in {"ghostty", "simdutf", "highway", "wuffs", "zig", "uucode", "uucode-unicode", "uucode-utf8"}:
+            path.unlink()
+    notices = core / "crates/herdr-core/THIRD-PARTY-NOTICES"
+    text = notices.read_text()
+    notices.write_text(text[:text.index("==== ")] + NOTICES.read_text() + "\n" + text[text.index("==== musl "):])
+
+
+def prepare(cache):
     manifest_bytes = (HERE / "source.json").read_bytes()
     manifest = json.loads(manifest_bytes)
     bundle = hashlib.sha256(manifest_bytes)
     patches = [HERE / "patches" / name for name in manifest["patches"]]
-    for path in patches:
-        bundle.update(path.read_bytes())
+    spec, vt_patches, identity = vt.inputs()
+    bundle.update(identity.encode())
+    bundle.update(source_digest(ADAPTER).encode())
+    for path in [Path(__file__), Path(vt.__file__), NOTICES, *patches]:
+        bundle.update(digest(path).encode())
     bundle = bundle.hexdigest()
-    builds = CACHE / "work" / "prepared"
+    builds = cache / "work" / "prepared"
     builds.mkdir(parents=True, exist_ok=True)
     source = builds / bundle[:20]
     stamp = source / ".core-source.json"
@@ -97,14 +115,11 @@ def prepare():
         if saved["bundle_sha256"] != bundle or saved["source_sha256"] != source_digest(source):
             raise RuntimeError(f"generated sources changed: {source}; refusing to discard edits")
         return source
-    archives = {name: archive(name, manifest[name]) for name in ("core", "ghostty")}
+    archive_path = archive(cache, "core", manifest["core"])
     with tempfile.TemporaryDirectory(dir=builds, prefix="prepare-") as scratch:
         scratch = Path(scratch)
-        core = unpack(archives["core"], scratch / "core-archive")
-        ghostty = unpack(archives["ghostty"], scratch / "ghostty-archive")
-        vendor = core / "vendor/ghostty"
-        vendor.rmdir()  # A pinned submodule placeholder, not a populated checkout.
-        ghostty.rename(vendor)
+        core = unpack(archive_path, scratch / "core-archive")
+        replace_vt(core, vt.stage(scratch, spec, vt_patches))
         for patch in patches:
             subprocess.run(
                 ["patch", "--batch", "--forward", "--fuzz=0", "--no-backup-if-mismatch", "-p1", "-i", str(patch)],
@@ -112,7 +127,9 @@ def prepare():
                 check=True,
                 stdout=sys.stderr,
             )
-        (core / ".core-source.json").write_text(json.dumps({"bundle_sha256": bundle, "source_sha256": source_digest(core), "core": manifest["core"]["commit"], "ghostty": manifest["ghostty"]["commit"]}, indent=2) + "\n")
+        stamp_data = {"bundle_sha256": bundle, "source_sha256": source_digest(core),
+                      "core": manifest["core"]["commit"], "vt_sha256": identity}
+        (core / ".core-source.json").write_text(json.dumps(stamp_data, indent=2) + "\n")
         core.rename(source)
     return source
 
@@ -121,27 +138,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("prepare", "build", "test"))
     parser.add_argument("--debug", action="store_true", help="build an unoptimized Core (default: release)")
+    parser.add_argument("--cache-dir", type=Path, default=ROOT / ".local/hc",
+                        help="isolate downloads, prepared sources, artifacts and bin/herdr-core")
     args = parser.parse_args()
-    source = prepare()
+    cache = args.cache_dir.resolve()
+    cache.mkdir(parents=True, exist_ok=True)
+    with (cache / "prepare.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        source = prepare(cache)
     if args.action == "prepare":
         print(source)
         return
     env = {k: v for k, v in os.environ.items() if not k.startswith(("HC_", "HERDR_"))}
-    # Cargo build scripts do not necessarily fingerprint an external Ghostty
-    # tree when the workspace path changes. Never reuse native artifacts from
-    # another patched source bundle (even when crate versions are unchanged).
-    artifacts = CACHE / "work" / "artifacts" / source.name
+    artifacts = cache / "work" / "artifacts" / source.name
     env["CARGO_TARGET_DIR"] = str(artifacts)
     target = f"{platform.machine()}-unknown-linux-musl"
-    # Core's embedded Ghostty rejects any other minor Zig version, and the
-    # caller's ZIG is meant for the client. Never fall back to PATH: a 0.17 there
-    # would fail deep inside the build instead of here.
-    if not CORE_ZIG.exists():
-        raise RuntimeError(
-            f"Core needs Zig 0.16 at {CORE_ZIG}; install it there "
-            "(see README) or the build cannot run"
-        )
-    env["ZIG"] = str(CORE_ZIG)
     command = ["cargo", args.action, "--locked", "--target", target]
     if args.action == "build":
         command += ["-p", "herdr-core"]
@@ -152,7 +163,7 @@ def main():
         raise RuntimeError("build/test modified pinned sources; inspect before reuse")
     if args.action == "build":
         profile = "debug" if args.debug else "release"
-        output = CACHE / "bin" / "herdr-core"
+        output = cache / "bin" / "herdr-core"
         output.parent.mkdir(parents=True, exist_ok=True)
         fd, pending = tempfile.mkstemp(prefix=output.name + "-", dir=output.parent)
         os.close(fd)

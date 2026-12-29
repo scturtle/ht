@@ -5,6 +5,7 @@
     "0001-shared-image-storage.patch",
     "0002-retain-encoded-png.patch",
     "0003-borrowed-grid-rows.patch",
-    "0004-native-image-size.patch"
+    "0004-native-image-size.patch",
+    "0005-core-checkpoints.patch"
   ]
 }

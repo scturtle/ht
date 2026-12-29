@@ -1,4 +1,4 @@
-# qwertty-term-vt 0.5.1: client patches
+# qwertty-term-vt 0.5.1: shared client and Core patches
 
 `just vendor-vt` prepares the only VT implementation selected by Cargo's
 `[patch.crates-io]`. `scripts/prepare_qwertty.py` checks the original registry
@@ -31,9 +31,16 @@ and rerun the recipe to rebuild from scratch. Change patches, not registry files
    alone cannot distinguish native pixels from an exact grid fit. Remove when
    the resolver exposes the requested sizing mode.
 
-For upgrades, update both qwertty pins in `Cargo.toml`, verify the registry
-checksum and rebase the patches. Run `just vendor-vt`, refresh `Cargo.lock`,
-then run `just test-vt`, `just check` and the graphics smoke gates. The client
+5. `0005-core-checkpoints.patch` — expose the keyboard flag ring, bounded
+   PNG decoding and capture without the graphics registry. Core keeps
+   cursor movement and grid placeholders but emits no newer image records
+   in its v1 checkpoints. Remove when all three operations are public.
+   Verify with `just test-core` and `just smoke keyboard graphics reconnect`.
+
+For upgrades, update the VT and input pins in both Cargo manifests, verify the
+registry checksum and rebase the patches. Run `just vendor-vt`, refresh
+`Cargo.lock`, the Core lock patch and license notices, then run `just test-vt`,
+`just test-core`, `just check` and the graphics smoke gates. The client
 regressions in `src/vt/png_forward_tests.rs` and
 `src/kitty_graphics/surface_collector_tests.rs` cover byte identity, invalid
 input, storage pressure, shared ownership and 4K transaction budgeting.

@@ -21,10 +21,10 @@ A working installation needs **two binaries**, built independently. The build
 recipes target static musl on the host architecture (`x86_64` or `aarch64`),
 so neither binary requires glibc at runtime.
 
-| Component | Sources | Zig | Output |
-|---|---|---|---|
-| Client (`ht`) | this workspace + `qwertty-term-vt` + `qwertty-term-input` | not needed | `target/<arch>-unknown-linux-musl/release/ht` |
-| Core (`hc`) | herdr-core | 0.16.0 | `.local/hc/bin/herdr-core` |
+| Component | Native VT adapter | Output |
+|---|---|---|
+| Client (`ht`) | [src/vt/](src/vt/) | `target/<arch>-unknown-linux-musl/release/ht` |
+| Core (`hc`) | [scripts/core-runtime/vt/](scripts/core-runtime/vt/) | `.local/hc/bin/herdr-core` |
 
 ### 1. Prepare dependencies
 
@@ -38,15 +38,17 @@ root, add the musl standard library for the pinned toolchain:
 rustup target add "$(uname -m)-unknown-linux-musl"
 ```
 
-### 2. Prepare Zig for Core only
+### 2. Prepare the Rust terminal engine
 
-Core's build ignores `ZIG`. Install Zig 0.16.0 at `.local/toolchain/zig/0.16.0/zig`.
-The client uses the native Rust APIs of [qwertty-term](https://github.com/joshka/qwertty-term) through
-`src/vt/`; Cargo resolves the engine without Zig, bindgen or libclang.
-Client recipes automatically run `just vendor-vt` (Python 3 and GNU patch).
-Run it once before invoking Cargo directly. It verifies the pinned crate from
-Cargo's cache or crates.io and applies the [local patches](vendor/qwertty-term-vt.md)
-under `.local/qwertty-term-vt`, never in the registry.
+Both binaries use the same pinned [qwertty-term](https://github.com/joshka/qwertty-term)
+VT and input crates. Neither build requires Zig, bindgen or libclang.
+Python 3 and GNU patch are required. The client recipes run `just vendor-vt`;
+run it yourself before using Cargo directly. It verifies the crate from Cargo's
+cache or crates.io and applies the [local patches](vendor/qwertty-term-vt.md)
+under `.local/qwertty-term-vt`, never in the registry. The
+[Core builder](scripts/core-runtime/README.md) stages the same sources
+independently inside its verified bundle.
+
 Kitty uploads share immutable buffers through the client. Validated PNGs are
 forwarded unchanged when smaller than their pixels and within the storage limit.
 No producer file needs to remain available after upload.
@@ -68,8 +70,8 @@ When invoking Cargo directly for the client, pass
 
 ### Working directories
 
-Keep `.local/toolchain/` and `.local/core-tui/` (trial runtime home and personal
-config). Core rebuilds `.local/hc/` on demand. Client Cargo outputs stay in `target/`.
+Keep `.local/core-tui/` (trial runtime home and personal config). Core rebuilds
+`.local/hc/` on demand. Client Cargo outputs stay in `target/`.
 
 ## Run
 

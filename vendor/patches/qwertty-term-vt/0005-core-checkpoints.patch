@@ -1,0 +1,53 @@
+--- a/src/kitty/image.rs
++++ b/src/kitty/image.rs
+@@ -148,7 +148,8 @@
+     decode_png_limited(data, MAX_SIZE)
+ }
+
+-fn decode_png_limited(data: &[u8], limit: usize) -> Result<DecodedPng, Error> {
++/// Like `decode_png`, but let the embedder impose a smaller allocation budget.
++pub fn decode_png_limited(data: &[u8], limit: usize) -> Result<DecodedPng, Error> {
+     let mut decoder = png::Decoder::new(std::io::Cursor::new(data));
+     decoder.set_transformations(png::Transformations::normalize_to_color8());
+     // Reject oversize IHDRs before the decoder or caller allocates a frame.
+--- a/src/saved_state/mod.rs
++++ b/src/saved_state/mod.rs
+@@ -116,6 +116,12 @@
+     /// Capture the grid, terminal settings and cursor state of both screens.
+     /// A bare terminal has no parser suffix. Compare continuation separately.
+     pub fn capture(t: &Terminal) -> Self {
++        Self::capture_with_graphics(t, true)
++    }
++
++    /// Omit image storage for peers whose v1 format only carries grid placeholders.
++    /// Cursor movement and scrollback from placements are still captured.
++    pub fn capture_with_graphics(t: &Terminal, graphics: bool) -> Self {
+         let header = Header::capture(t);
+         let mut screens = Vec::new();
+         for (key, name) in KEYS.into_iter().enumerate() {
+@@ -129,7 +135,11 @@
+             screens.push(Screen {
+                 header,
+                 rows,
+-                graphics: Graphics::capture(s, key as u16, history.len()),
++                graphics: if graphics {
++                    Graphics::capture(s, key as u16, history.len())
++                } else {
++                    Graphics::default()
++                },
+                 history,
+                 active,
+             });
+--- a/src/screen/kitty_key.rs
++++ b/src/screen/kitty_key.rs
+@@ -83,8 +83,9 @@
+ }
+
+ impl FlagStack {
+-    pub(crate) fn snapshot(self) -> (u8, [u8; 8]) {
++    /// Current ring index and every retained flag slot, for VT replay.
++    pub fn snapshot(self) -> (u8, [u8; 8]) {
+         (self.idx, self.flags.map(Flags::int))
+     }
+
+     const LEN: usize = 8;

@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tarfile
 import tempfile
 import urllib.request
@@ -32,7 +33,7 @@ def archive(crate, digest):
     return io.BytesIO(data)
 
 
-def prepare():
+def inputs():
     manifest = (ROOT / f"vendor/{NAME}.json").read_bytes()
     spec = json.loads(manifest)
     if sorted(spec["patches"]) != sorted(p.name for p in PATCHES.glob("*.patch")):
@@ -41,21 +42,30 @@ def prepare():
     identity = hashlib.sha256(manifest)
     for patch in patches:
         identity.update(hashlib.sha256(patch).digest())
-    stamp = DEST / ".herdr-source"
-    if stamp.is_file() and stamp.read_text() == identity.hexdigest():
-        return
+    return spec, patches, identity.hexdigest()
 
+
+def stage(work, spec, patches):
     crate = f"{NAME}-{spec['version']}"
+    with tarfile.open(fileobj=archive(crate, spec["sha256"])) as packed:
+        packed.extractall(work, filter="data")
+    source = Path(work) / crate
+    for patch in patches:
+        subprocess.run(
+            ["patch", "--batch", "--forward", "--fuzz=0", "--no-backup-if-mismatch", "-p1"],
+            cwd=source, input=patch, check=True, stdout=sys.stderr,
+        )
+    return source
+
+
+def prepare():
+    spec, patches, identity = inputs()
+    stamp = DEST / ".herdr-source"
+    if stamp.is_file() and stamp.read_text() == identity:
+        return
     with tempfile.TemporaryDirectory(dir=DEST.parent, prefix="vt-") as work:
-        with tarfile.open(fileobj=archive(crate, spec["sha256"])) as packed:
-            packed.extractall(work, filter="data")
-        source = Path(work) / crate
-        for patch in patches:
-            subprocess.run(
-                ["patch", "--batch", "--forward", "--fuzz=0", "--no-backup-if-mismatch", "-p1"],
-                cwd=source, input=patch, check=True,
-            )
-        (source / stamp.name).write_text(identity.hexdigest())
+        source = stage(work, spec, patches)
+        (source / stamp.name).write_text(identity)
         if DEST.exists():
             if not stamp.is_file():
                 raise SystemExit(f"refusing to replace unmanaged directory: {DEST}")

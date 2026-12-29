@@ -126,11 +126,11 @@ index 4f43d9f..baa9698 100644
 +        let size = proto::Size { cols, rows, cell: display.and_then(|d| d.cell).filter(|[w, h]| *w > 0 && *h > 0) };
 +        // Same-grid focus changes and FACTS can change pixels. This scalar cache
 +        // keeps the per-key activity path from sending redundant holder frames.
-+        if st.pty_sizes.get(&id) != Some(&size) {
-+            if let Some(link) = st.link(id) {
-+                link.send(&proto::json_frame(proto::RESIZE, id, &size));
-+                st.pty_sizes.insert(id, size);
-+            }
++        if st.pty_sizes.get(&id) != Some(&size)
++            && let Some(link) = st.link(id)
++        {
++            link.send(&proto::json_frame(proto::RESIZE, id, &size));
++            st.pty_sizes.insert(id, size);
 +        }
          let rec = st.reg.terminals.get_mut(&id).expect("live terminal");
 -        if (rec.cols, rec.rows) == (cols, rows) || cols == 0 || rows == 0 {

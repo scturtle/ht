@@ -11,6 +11,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 BUILDER = Path(__file__).resolve().parents[2] / "scripts/core-runtime/build.py"
 
@@ -27,15 +28,39 @@ class SourcePreparationTests(unittest.TestCase):
         inputs = self.root / "inputs"
         (inputs / "core/vendor/ghostty").mkdir(parents=True)
         (inputs / "core/README").write_text("old\n")
-        (inputs / "ghostty").mkdir()
-        (inputs / "ghostty/README").write_text("pinned Ghostty fixture\n")
-        manifest = {"patches": ["fixture.patch"]}
-        for name in ("core", "ghostty"):
-            archive = self.root / f"{name}.tar.gz"
-            with tarfile.open(archive, "w:gz") as output:
-                output.add(inputs / name, arcname=name)
-            manifest[name] = {"commit": "fixture", "url": archive.as_uri(),
-                              "sha256": hashlib.sha256(archive.read_bytes()).hexdigest()}
+        (inputs / "core/crates/ghostty-vt").mkdir(parents=True)
+        (inputs / "core/crates/ghostty-vt/build.rs").write_text("unused")
+        (inputs / "core/crates/herdr-core").mkdir()
+        (inputs / "core/crates/herdr-core/THIRD-PARTY-NOTICES").write_text("==== obsolete\n==== musl fixture\n")
+        (self.here / "vt/src").mkdir(parents=True)
+        (self.here / "vt/src/lib.rs").write_text("adapter")
+        (self.here / "vt-notices.txt").write_text("native VT\n")
+        shutil.copy2(BUILDER.parent.parent / "prepare_qwertty.py", self.here.parent)
+        crate = "qwertty-term-vt-1"
+        (inputs / crate).mkdir()
+        (inputs / crate / "README").write_text("before\n")
+        registry = self.root / "cargo/registry/cache/fixture"
+        registry.mkdir(parents=True)
+        cargo_home = patch.dict(os.environ, CARGO_HOME=str(self.root / "cargo"))
+        cargo_home.start()
+        self.addCleanup(cargo_home.stop)
+        vt_archive = registry / f"{crate}.crate"
+        with tarfile.open(vt_archive, "w:gz") as output:
+            output.add(inputs / crate, arcname=crate)
+        vt_patches = self.root / "vendor/patches/qwertty-term-vt"
+        vt_patches.mkdir(parents=True)
+        self.vt_patch = vt_patches / "fixture.patch"
+        self.vt_patch.write_text("--- a/README\n+++ b/README\n@@ -1 +1 @@\n-before\n+patched\n")
+        (self.root / "vendor/qwertty-term-vt.json").write_text(json.dumps({
+            "version": "1", "sha256": hashlib.sha256(vt_archive.read_bytes()).hexdigest(),
+            "patches": ["fixture.patch"],
+        }))
+        archive = self.root / "core.tar.gz"
+        with tarfile.open(archive, "w:gz") as output:
+            output.add(inputs / "core", arcname="core")
+        manifest = {"patches": ["fixture.patch"],
+                    "core": {"commit": "fixture", "url": archive.as_uri(),
+                             "sha256": hashlib.sha256(archive.read_bytes()).hexdigest()}}
         (self.here / "source.json").write_text(json.dumps(manifest))
         patches = self.here / "patches"
         patches.mkdir()
@@ -54,12 +79,29 @@ class SourcePreparationTests(unittest.TestCase):
         source = Path(prepared.stdout.strip())
         self.assertEqual((source / "README").read_text(), "new\n")
         self.assertIn("patching file", prepared.stderr)
+        self.assertFalse((source / "vendor/ghostty").exists())
+        self.assertFalse((source / "crates/ghostty-vt").exists())
+        self.assertEqual((source / "vendor/qwertty-term-vt/README").read_text(), "patched\n")
+        self.assertEqual((source / "crates/core-vt/src/lib.rs").read_text(), "adapter")
+        self.assertEqual((source / "crates/herdr-core/THIRD-PARTY-NOTICES").read_text(),
+                         "native VT\n\n==== musl fixture\n")
+
+    def test_engine_and_adapter_are_both_part_of_the_bundle(self):
+        first = self.prepare()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.vt_patch.write_text(self.vt_patch.read_text().replace("+patched", "+different"))
+        second = self.prepare()
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertNotEqual(first.stdout, second.stdout)
+        self.assertEqual((Path(second.stdout.strip()) / "vendor/qwertty-term-vt/README").read_text(), "different\n")
+        (self.here / "vt/src/lib.rs").write_text("new adapter")
+        third = self.prepare()
+        self.assertEqual(third.returncode, 0, third.stderr)
+        self.assertNotEqual(second.stdout, third.stdout)
 
     def test_build_publishes_the_musl_artifact_instead_of_a_stale_host_build(self):
         tools = self.root / ".local/toolchain"
-        zig = tools / "zig/0.16.0/zig"
-        zig.parent.mkdir(parents=True)
-        zig.touch()
+        tools.mkdir(parents=True)
         cargo = tools / "cargo"
         cargo.write_text(f"#!{sys.executable}\n" + '''\
 import os
@@ -69,7 +111,7 @@ import sys
 args = sys.argv[1:]
 assert args[0] == "build" and "--locked" in args and "--release" in args
 assert args[args.index("-p") + 1] == "herdr-core"
-assert Path(os.environ["ZIG"]) == Path(sys.argv[0]).with_name("zig") / "0.16.0/zig"
+assert not (Path.cwd() / "crates/ghostty-vt").exists()
 artifacts = Path(os.environ["CARGO_TARGET_DIR"])
 target = args[args.index("--target") + 1]
 for prefix, payload in [(artifacts, "stale host build"), (artifacts / target, target)]:
@@ -87,6 +129,25 @@ for prefix, payload in [(artifacts, "stale host build"), (artifacts / target, ta
         self.assertEqual(built.stdout.strip(), str(output))
         self.assertEqual(output.read_text(), f"{platform.machine()}-unknown-linux-musl")
         self.assertTrue(os.access(output, os.X_OK))
+
+        output.write_text("stable")
+        trial = self.root / "trial"
+        built = subprocess.run([sys.executable, str(self.builder), "build", "--cache-dir", str(trial)],
+                               env=env, capture_output=True, text=True, timeout=15)
+        self.assertEqual(built.returncode, 0, built.stderr)
+        self.assertEqual(Path(built.stdout.strip()), trial / "bin/herdr-core")
+        self.assertEqual((trial / "bin/herdr-core").read_text(), f"{platform.machine()}-unknown-linux-musl")
+        self.assertEqual(output.read_text(), "stable")
+
+    def test_concurrent_prepares_publish_one_verified_bundle(self):
+        command = [sys.executable, str(self.builder), "prepare"]
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as first:
+            second = self.prepare()
+            path, error = first.communicate(timeout=15)
+            self.assertEqual(first.returncode, 0, error)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(path, second.stdout)
+        self.assertEqual((Path(path.strip()) / "README").read_text(), "new\n")
 
     def test_cached_prepare_is_stable_and_never_discards_edits(self):
         prepared = self.prepare()

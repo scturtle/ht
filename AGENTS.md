@@ -77,9 +77,12 @@ and run `just test-vt` after patch changes. Never edit Cargo's registry.
 Keep image payloads shared through host output. The VT charges both decoded
 pixels and any retained PNG against its storage limit.
 
-Only the pinned Core source bundle under `scripts/core-runtime/` vendors
-libghostty. It needs exactly Zig 0.16.0; `scripts/core-runtime/build.py`
-ignores the caller's `ZIG` and uses `.local/toolchain/zig/0.16.0/zig`.
+The pinned Core uses its own adapter in `scripts/core-runtime/vt/`. Its
+builder stages the same Rust engine from the shared manifest and patches,
+not from the client's generated tree. Keep both Cargo locks and the Core
+VT notices in sync. Run `just test-core` for Core changes. Use
+`python3 scripts/core-runtime/build.py build --cache-dir target/trial-hc`
+to verify a candidate without replacing the default Core binary.
 
 ## Testing
 

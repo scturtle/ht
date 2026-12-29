@@ -4,16 +4,11 @@
     "url": "https://codeload.github.com/herdrdev/herdr-core/tar.gz/refs/tags/v0.1.23",
     "sha256": "1f37912409e40df1214345201cd7cbe74cc6e429ed093864125cbde6d10595cd"
   },
-  "ghostty": {
-    "commit": "1e5cdb865807abc990181efb8ebfa9122955cce2",
-    "url": "https://codeload.github.com/ghostty-org/ghostty/tar.gz/1e5cdb865807abc990181efb8ebfa9122955cce2",
-    "sha256": "3157b5a1ddc11040763a772a154b709ed7939a9626c3d1cd9207ebbab3fd2811"
-  },
   "patches": [
     "0001-ordered-interactive-attach.patch",
-    "0002-keyboard-stack-replay.patch",
     "0006-single-winner-image-answers.patch",
     "0007-pty-pixel-geometry.patch",
-    "0008-retain-detached-size.patch"
+    "0008-retain-detached-size.patch",
+    "0009-native-qwertty.patch"
   ]
 }
