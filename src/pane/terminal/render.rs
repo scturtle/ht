@@ -70,7 +70,6 @@ impl PaneTerminal {
         let PaneCore {
             terminal,
             render_state,
-            decscusr_tracker,
             ..
         } = &mut *core;
         render_state.update(terminal);
@@ -144,7 +143,7 @@ impl PaneTerminal {
         render_state.finish_paint(area.height);
 
         (
-            cursor_state_from_render_state(render_state, decscusr_tracker),
+            cursor_state_from_render_state(render_state, terminal.cursor_shape_overridden()),
             links,
         )
     }

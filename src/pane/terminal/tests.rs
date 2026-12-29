@@ -1,13 +1,13 @@
 //! Terminal unit tests and test-only inspection/replay helpers.
 
-use super::read::{
-    finish_detection_text, finish_recent_snapshot, vt_detection_text_for_cache,
-    vt_recent_ansi_snapshot, vt_recent_read_range, vt_recent_text_for_terminal, vt_visible_text,
-};
 use super::render::{
     is_halfwidth_katakana_voiced_grapheme, vt_blank_symbol_for_width, vt_buffer_symbol_into,
     vt_cell_color, vt_cell_style, vt_color, vt_default_bg, vt_default_fg, vt_default_style,
     PaletteOverrides,
+};
+use super::test_reads::{
+    finish_detection_text, finish_recent_snapshot, vt_detection_text_for_cache,
+    vt_recent_ansi_snapshot, vt_recent_read_range, vt_recent_text_for_terminal, vt_visible_text,
 };
 use super::text::{RetainedTextBuffer, TerminalTextMatch};
 use super::viewport::decscusr_cursor_shape;
@@ -274,6 +274,16 @@ pub(crate) fn test_encode_key_for_app(
 }
 
 impl PaneTerminal {
+    fn assert_no_pending_replies(&self) {
+        assert!(self
+            .core
+            .lock()
+            .unwrap()
+            .terminal
+            .take_responses()
+            .is_empty());
+    }
+
     pub fn seed_history_ansi(&self, ansi: &str) {
         if ansi.is_empty() {
             return;
@@ -1439,7 +1449,7 @@ fn cursor_state_returns_terminal_default_after_decscusr_reset() {
 }
 
 #[test]
-fn cursor_shape_tracker_handles_split_decscusr_sequences() {
+fn cursor_shape_handles_split_decscusr_sequences() {
     let terminal = crate::vt::Terminal::new(80, 24, 0).unwrap();
     let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
@@ -1449,6 +1459,25 @@ fn cursor_shape_tracker_handles_split_decscusr_sequences() {
     pane.process_pty_bytes(pane_id, b"q");
 
     assert_eq!(pane.cursor_state().unwrap().shape, 5);
+}
+
+#[test]
+fn cursor_shape_follows_native_declaration_across_screens_and_resets() {
+    let pane = PaneTerminal::new(crate::vt::Terminal::new(20, 4, 0).unwrap());
+    let id = PaneId::from_raw(1);
+    for (bytes, shape) in [
+        (b"\x1b[2 q".as_slice(), 2), // Explicit block, even if it looks like the default.
+        (b"\x1b[?1049h\x1b[5 q", 5),
+        // Shape belongs to the screen, but blink mode is terminal-wide.
+        (b"\x1b[?1049l", 1),
+        (b"\x1b[ q", 0),
+        (b"\x1b[7 q", 0),
+    ] {
+        for byte in bytes {
+            pane.process_pty_bytes(id, std::slice::from_ref(byte));
+        }
+        assert_eq!(pane.cursor_state().unwrap().shape, shape);
+    }
 }
 
 #[test]
@@ -2664,7 +2693,40 @@ fn resize_reflow_keeps_scrolled_viewport_and_bottom_detection_sane() {
 }
 
 #[test]
-fn resize_recovery_does_not_replay_history_when_visible_screen_was_blank() {
+fn resize_does_not_replay_history_over_a_blank_tail_or_an_unfinished_query() {
+    let pane = PaneTerminal::new(crate::vt::Terminal::new(12, 4, 1 << 20).unwrap());
+    let id = PaneId::from_raw(1);
+    pane.process_pty_bytes(id, b"above\r\n\r\n\r\n\x1b[6");
+
+    assert!(pane.resize(2, 7, 8, 16).is_empty());
+    assert_eq!(pane.visible_text(), "");
+    let result = pane.process_pty_bytes(id, b"n");
+    assert_eq!(
+        result.terminal_responses,
+        [Bytes::from_static(b"\x1b[2;1R")]
+    );
+
+    pane.resize(6, 20, 8, 16);
+    assert_eq!(pane.visible_text(), "above\n");
+    assert_eq!(pane.recent_text(20), "above\n");
+}
+
+#[test]
+fn resize_preserves_an_intentionally_blank_scrolled_viewport() {
+    let mut terminal = crate::vt::Terminal::new(12, 3, 1 << 20).unwrap();
+    terminal.write(b"top\r\n\r\n\r\n\r\n\r\nbottom");
+    let pane = PaneTerminal::new(terminal);
+    pane.scroll_up(1);
+    assert_eq!(pane.visible_text(), "");
+    pane.resize(3, 12, 9, 18);
+    assert_eq!(pane.scroll_metrics().unwrap().offset_from_bottom, 1);
+    assert_eq!(pane.visible_text(), "");
+    pane.scroll_reset();
+    assert!(pane.visible_text().contains("bottom"));
+}
+
+#[test]
+fn resize_keeps_a_cleared_screen_blank() {
     let mut terminal = crate::vt::Terminal::new(20, 3, 10_000).unwrap();
     terminal.write(b"old history\r\n\x1b[2J\x1b[H");
     let pane = PaneTerminal::new(terminal);
@@ -2680,7 +2742,7 @@ fn resize_recovery_does_not_replay_history_when_visible_screen_was_blank() {
 }
 
 #[test]
-fn resize_recovery_does_not_replay_scrolled_history_over_blank_bottom() {
+fn resize_does_not_replay_scrolled_history_over_blank_bottom() {
     let mut terminal = crate::vt::Terminal::new(20, 3, 10_000).unwrap();
     write_numbered_lines(&mut terminal, 20);
     terminal.write(b"\x1b[2J\x1b[H");
@@ -3064,7 +3126,18 @@ fn process_pty_bytes_does_not_advertise_unsupported_glyph_protocol() {
     let result = pane.process_pty_bytes(pane_id, b"\x1b_25a1;s\x1b\\");
 
     assert!(result.terminal_responses.is_empty());
-    assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+    pane.assert_no_pending_replies();
+}
+
+#[test]
+fn replies_from_before_attachment_do_not_leak_into_resize_or_live_output() {
+    let mut terminal = crate::vt::Terminal::new(12, 4, 0).unwrap();
+    terminal.write(b"abc\x1b[6n");
+    let pane = PaneTerminal::new(terminal);
+    assert!(pane.resize(4, 12, 8, 16).is_empty());
+    let result = pane.process_pty_bytes(PaneId::from_raw(1), b"\x1b[5n");
+    assert_eq!(result.terminal_responses, [Bytes::from_static(b"\x1b[0n")]);
+    pane.assert_no_pending_replies();
 }
 
 #[test]
@@ -3077,7 +3150,7 @@ fn process_pty_bytes_returns_vt_query_responses_without_queuing_input() {
 
     assert_eq!(result.terminal_responses.len(), 1);
     assert!(String::from_utf8_lossy(&result.terminal_responses[0]).contains('R'));
-    assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+    pane.assert_no_pending_replies();
 }
 
 #[test]
@@ -3100,7 +3173,7 @@ fn process_pty_bytes_returns_xtgettcap_truecolor_query_responses_without_queuing
             expected_xtgettcap_response("73657472676262", Some(b"\\E[48:2:%p1%d:%p2%d:%p3%dm")),
         ]
     );
-    assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+    pane.assert_no_pending_replies();
 }
 
 #[test]
@@ -3122,7 +3195,7 @@ fn mixed_protocol_responses_are_identical_at_every_chunk_boundary() {
                 pane.process_pty_bytes(PaneId::from_raw(1), chunk)
                     .terminal_responses,
             );
-            assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+            pane.assert_no_pending_replies();
         }
         replies
     }
@@ -3204,7 +3277,7 @@ fn process_pty_bytes_returns_fragmented_c1_xtgettcap_once_in_order() {
                 ],
                 "query={query:?}, fragmented={fragmented}"
             );
-            assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+            pane.assert_no_pending_replies();
         }
     }
 }
@@ -3217,10 +3290,10 @@ fn process_pty_bytes_returns_split_xtgettcap_query_response() {
 
     let result = pane.process_pty_bytes(pane_id, b"\x1bP+q4");
     assert!(result.terminal_responses.is_empty());
-    assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+    pane.assert_no_pending_replies();
     let result = pane.process_pty_bytes(pane_id, b"d73");
     assert!(result.terminal_responses.is_empty());
-    assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+    pane.assert_no_pending_replies();
     // qwertty unhooks DCS on ESC, before the final ST backslash.
     // Splitting ST must not lose the reply or emit it again on completion.
     let result = pane.process_pty_bytes(pane_id, b"\x1b");
@@ -3232,10 +3305,10 @@ fn process_pty_bytes_returns_split_xtgettcap_query_response() {
             Some(b"\\E]52;%p1%s;%p2%s\\007")
         )]
     );
-    assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+    pane.assert_no_pending_replies();
     let result = pane.process_pty_bytes(pane_id, b"\\");
     assert!(result.terminal_responses.is_empty());
-    assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+    pane.assert_no_pending_replies();
 }
 
 #[test]
@@ -3252,7 +3325,7 @@ fn process_pty_bytes_orders_device_attribute_reply_before_following_xtgettcap_re
         result.terminal_responses[1],
         expected_xtgettcap_response("5463", None)
     );
-    assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+    pane.assert_no_pending_replies();
 }
 
 #[test]
@@ -3269,7 +3342,7 @@ fn process_pty_bytes_orders_xtgettcap_reply_before_following_device_attribute_re
         expected_xtgettcap_response("5463", None)
     );
     assert!(String::from_utf8_lossy(&result.terminal_responses[1]).contains('c'));
-    assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+    pane.assert_no_pending_replies();
 }
 
 #[test]
@@ -3296,7 +3369,7 @@ fn process_pty_bytes_orders_xtgettcap_reply_before_following_default_color_reply
             Bytes::from_static(b"\x1b]11;rgb:0000/2b2b/3636\x1b\\"),
         ]
     );
-    assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+    pane.assert_no_pending_replies();
 }
 
 #[test]
@@ -3323,7 +3396,7 @@ fn host_theme_update_preserves_child_default_color_override() {
         result.terminal_responses,
         vec![Bytes::from_static(b"\x1b]11;rgb:1111/2222/3333\x07")]
     );
-    assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+    pane.assert_no_pending_replies();
 }
 
 #[test]
@@ -3350,7 +3423,7 @@ fn child_default_color_reset_restores_cached_host_color() {
         result.terminal_responses,
         vec![Bytes::from_static(b"\x1b]11;rgb:aaaa/bbbb/cccc\x1b\\")]
     );
-    assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+    pane.assert_no_pending_replies();
 }
 
 #[test]
@@ -3365,7 +3438,7 @@ fn process_pty_bytes_recovers_xtgettcap_after_osc_bel_terminator() {
         result.terminal_responses,
         vec![expected_xtgettcap_response("5463", None)]
     );
-    assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+    pane.assert_no_pending_replies();
 }
 
 #[test]
@@ -3394,7 +3467,7 @@ fn process_pty_bytes_orders_default_color_reset_reply_before_xtgettcap() {
             expected_xtgettcap_response("436F", Some(b"256")),
         ]
     );
-    assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+    pane.assert_no_pending_replies();
 }
 
 #[test]
@@ -3406,7 +3479,7 @@ fn process_pty_bytes_ignores_unknown_and_unsupported_xtgettcap_queries() {
     let result = pane.process_pty_bytes(pane_id, b"\x1bP+q6E6F7065;4D7\x1b\\");
 
     assert!(result.terminal_responses.is_empty());
-    assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+    pane.assert_no_pending_replies();
 }
 
 #[test]
@@ -3428,7 +3501,7 @@ fn process_pty_bytes_returns_underline_color_xtgettcap_query_responses() {
             ),
         ]
     );
-    assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+    pane.assert_no_pending_replies();
 }
 
 #[test]
@@ -3497,7 +3570,7 @@ fn process_pty_bytes_orders_default_color_reply_before_following_device_attribut
         Bytes::from_static(b"\x1b]11;rgb:0000/2b2b/3636\x1b\\")
     );
     assert!(String::from_utf8_lossy(&result.terminal_responses[1]).contains('c'));
-    assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+    pane.assert_no_pending_replies();
 }
 
 #[test]
@@ -3522,7 +3595,7 @@ fn process_pty_bytes_returns_host_palette_color_without_queuing_input() {
         result.terminal_responses,
         vec![Bytes::from_static(b"\x1b]4;0;rgb:1111/2222/3333\x1b\\")]
     );
-    assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+    pane.assert_no_pending_replies();
 }
 
 #[test]
@@ -3610,17 +3683,17 @@ fn process_pty_bytes_returns_split_palette_color_query_response() {
 
     let result = pane.process_pty_bytes(pane_id, b"\x1b]4;25");
     assert!(result.terminal_responses.is_empty());
-    assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+    pane.assert_no_pending_replies();
     let result = pane.process_pty_bytes(pane_id, b"5;?\x1b");
     assert!(result.terminal_responses.is_empty());
-    assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+    pane.assert_no_pending_replies();
     let result = pane.process_pty_bytes(pane_id, b"\\");
 
     assert_eq!(
         result.terminal_responses,
         vec![expected_osc_rgb_response("4;255", color)]
     );
-    assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+    pane.assert_no_pending_replies();
 }
 
 #[test]
@@ -3640,7 +3713,7 @@ fn process_pty_bytes_ignores_malformed_and_preserves_multi_palette_queries() {
             .count(),
         2
     );
-    assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+    pane.assert_no_pending_replies();
 }
 
 #[test]
@@ -3671,7 +3744,7 @@ fn process_pty_bytes_orders_palette_reply_before_following_terminal_replies() {
         Bytes::from_static(b"\x1b]11;rgb:0000/2b2b/3636\x1b\\")
     );
     assert!(String::from_utf8_lossy(&result.terminal_responses[2]).contains('c'));
-    assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+    pane.assert_no_pending_replies();
 }
 
 #[test]
@@ -3695,7 +3768,7 @@ fn process_pty_bytes_returns_default_color_query_responses_without_queuing_input
         result.terminal_responses,
         vec![Bytes::from_static(b"\x1b]11;rgb:0000/2b2b/3636\x1b\\")]
     );
-    assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+    pane.assert_no_pending_replies();
 }
 
 #[test]
@@ -3746,7 +3819,7 @@ fn process_pty_bytes_preserves_untracked_multi_color_query_responses() {
     assert!(!core.theme.child_foreground_changed);
     assert!(!core.theme.child_background_changed);
     drop(core);
-    assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+    pane.assert_no_pending_replies();
 }
 
 #[test]
@@ -3766,7 +3839,7 @@ fn process_pty_bytes_preserves_earlier_aggregate_palette_reply() {
         2
     );
     assert!(result.terminal_responses[1].starts_with(b"\x1b]4;0;rgb:"));
-    assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+    pane.assert_no_pending_replies();
 }
 
 #[test]
@@ -3780,7 +3853,7 @@ fn process_pty_bytes_preserves_vt_reply_for_child_color_override() {
 
     assert_eq!(result.terminal_responses.len(), 1);
     assert!(result.terminal_responses[0].starts_with(b"\x1b]10;rgb:1111/2222/3333"));
-    assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+    pane.assert_no_pending_replies();
 }
 
 #[test]
@@ -3817,7 +3890,7 @@ fn process_pty_bytes_returns_cursor_color_query_response_from_foreground_fallbac
         result.terminal_responses,
         vec![Bytes::from_static(b"\x1b]12;rgb:6565/7b7b/8383\x1b\\")]
     );
-    assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+    pane.assert_no_pending_replies();
 }
 
 #[test]
@@ -3842,7 +3915,7 @@ fn process_pty_bytes_returns_cursor_color_query_response_from_child_foreground()
         result.terminal_responses,
         vec![Bytes::from_static(b"\x1b]12;rgb:1111/2222/3333\x1b\\")]
     );
-    assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+    pane.assert_no_pending_replies();
 }
 
 #[test]
@@ -3867,7 +3940,7 @@ fn process_pty_bytes_returns_explicit_cursor_color_query_response() {
         result.terminal_responses,
         vec![Bytes::from_static(b"\x1b]12;rgb:1111/2222/3333\x1b\\")]
     );
-    assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+    pane.assert_no_pending_replies();
 }
 
 #[test]
@@ -3899,7 +3972,7 @@ fn process_pty_bytes_returns_default_color_query_responses_in_order() {
             Bytes::from_static(b"\x1b]12;rgb:6565/7b7b/8383\x1b\\"),
         ]
     );
-    assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+    pane.assert_no_pending_replies();
 }
 
 #[test]
@@ -3919,17 +3992,17 @@ fn process_pty_bytes_returns_split_default_color_query_response() {
 
     let result = pane.process_pty_bytes(pane_id, b"\x1b]11");
     assert!(result.terminal_responses.is_empty());
-    assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+    pane.assert_no_pending_replies();
     let result = pane.process_pty_bytes(pane_id, b";?\x1b");
     assert!(result.terminal_responses.is_empty());
-    assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+    pane.assert_no_pending_replies();
     let result = pane.process_pty_bytes(pane_id, b"\\");
 
     assert_eq!(
         result.terminal_responses,
         vec![Bytes::from_static(b"\x1b]11;rgb:fdfd/f6f6/e3e3\x1b\\")]
     );
-    assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+    pane.assert_no_pending_replies();
 }
 
 #[test]
@@ -3949,17 +4022,17 @@ fn process_pty_bytes_returns_split_cursor_color_query_response() {
 
     let result = pane.process_pty_bytes(pane_id, b"\x1b]12");
     assert!(result.terminal_responses.is_empty());
-    assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+    pane.assert_no_pending_replies();
     let result = pane.process_pty_bytes(pane_id, b";?\x1b");
     assert!(result.terminal_responses.is_empty());
-    assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+    pane.assert_no_pending_replies();
     let result = pane.process_pty_bytes(pane_id, b"\\");
 
     assert_eq!(
         result.terminal_responses,
         vec![Bytes::from_static(b"\x1b]12;rgb:fdfd/f6f6/e3e3\x1b\\")]
     );
-    assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+    pane.assert_no_pending_replies();
 }
 
 #[test]
@@ -3982,14 +4055,14 @@ fn process_pty_bytes_tracks_default_color_set_and_reset_before_replying() {
         result.terminal_responses,
         vec![Bytes::from_static(b"\x1b]11;rgb:1111/2222/3333\x07")]
     );
-    assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+    pane.assert_no_pending_replies();
 
     let result = pane.process_pty_bytes(pane_id, b"\x1b]111\x07\x1b]11;?\x07");
     assert_eq!(
         result.terminal_responses,
         vec![Bytes::from_static(b"\x1b]11;rgb:fdfd/f6f6/e3e3\x1b\\")]
     );
-    assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
+    pane.assert_no_pending_replies();
 }
 
 #[test]

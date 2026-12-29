@@ -1,11 +1,8 @@
-//! Resize recovery, scroll viewport and cursor presentation state.
-//! Preserve resize replay ordering and keep all terminal accesses under the same lock.
+//! Resize, scroll anchoring and cursor presentation.
 
 use bytes::Bytes;
 
-use super::read::{vt_detection_text, vt_recent_ansi, vt_visible_text, DEFAULT_DETECTION_ROWS};
 use super::{PaneTerminal, ScrollMetrics, TerminalCursorState};
-use crate::pane::cursor::DecscusrTracker;
 
 impl PaneTerminal {
     pub fn resize(
@@ -15,51 +12,25 @@ impl PaneTerminal {
         cell_width_px: u32,
         cell_height_px: u32,
     ) -> Vec<Bytes> {
-        if let Ok(mut core) = self.core.lock() {
-            let bar = core.terminal.scrollbar();
-            let offset_from_bottom = bar.total.saturating_sub(bar.offset + bar.len);
-            let bottom_before_resize = vt_detection_text(&core.terminal)
-                .map(|text| !text.trim().is_empty())
-                .unwrap_or(false);
-            let resize_recovery_probe_lines = usize::from(rows)
-                .saturating_mul(8)
-                .max(DEFAULT_DETECTION_ROWS);
-            let replay_ansi = if core.terminal.active_screen() == crate::vt::ActiveScreen::Primary
-                && bottom_before_resize
-            {
-                vt_recent_ansi(&core.terminal, resize_recovery_probe_lines, true)
-                    .ok()
-                    .filter(|ansi| !ansi.trim().is_empty())
-            } else {
-                None
-            };
-
-            let _ = core
-                .terminal
-                .resize(cols, rows, cell_width_px, cell_height_px);
-            let terminal_responses = self.drain_pending_pty_responses();
-
-            let bottom_is_blank = vt_detection_text(&core.terminal)
-                .map(|text| text.trim().is_empty())
-                .unwrap_or(false);
-            if bottom_is_blank {
-                if let Some(ansi) = replay_ansi.as_deref() {
-                    core.terminal.scroll_viewport_bottom();
-                    core.terminal.write(ansi.as_bytes());
-                }
-            }
-            vt_set_scroll_offset_from_bottom(&mut core.terminal, offset_from_bottom);
-            if offset_from_bottom > 0 {
-                let mut remaining = offset_from_bottom.min(resize_recovery_probe_lines);
-                while remaining > 0 && vt_visible_text(&mut core).trim().is_empty() {
-                    core.terminal.scroll_viewport_delta(1);
-                    remaining -= 1;
-                }
-            }
-            terminal_responses
-        } else {
-            Vec::new()
+        let Ok(mut core) = self.core.lock() else {
+            return Vec::new();
+        };
+        let terminal = &mut core.terminal;
+        let bar = terminal.scrollbar();
+        let offset = bar.total.saturating_sub(bar.offset + bar.len);
+        // Native reflow owns the grid. A blank viewport is valid, not a reason
+        // to feed formatted history back through a possibly mid-sequence parser.
+        if terminal
+            .resize(cols, rows, cell_width_px, cell_height_px)
+            .is_ok()
+        {
+            vt_set_scroll_offset_from_bottom(terminal, offset);
         }
+        terminal
+            .take_responses()
+            .into_iter()
+            .map(Bytes::from)
+            .collect()
     }
 
     /// Returns whether restoring the row limit actually renumbered history.
@@ -128,11 +99,10 @@ impl PaneTerminal {
         let super::PaneCore {
             terminal,
             render_state,
-            decscusr_tracker,
             ..
         } = &mut *core;
         render_state.update(terminal);
-        cursor_state_from_render_state(render_state, decscusr_tracker)
+        cursor_state_from_render_state(render_state, terminal.cursor_shape_overridden())
     }
 }
 
@@ -151,11 +121,11 @@ pub(super) fn decscusr_cursor_shape(style: crate::vt::CursorVisualStyle, blinkin
 
 pub(super) fn cursor_state_from_render_state(
     render_state: &crate::vt::RenderState,
-    decscusr_tracker: &DecscusrTracker,
+    shape_overridden: bool,
 ) -> Option<TerminalCursorState> {
     let cursor = render_state.cursor();
     let viewport = cursor.viewport?;
-    let shape = if decscusr_tracker.cursor_shape_overridden() {
+    let shape = if shape_overridden {
         decscusr_cursor_shape(cursor.visual_style, cursor.blinking)
     } else {
         0

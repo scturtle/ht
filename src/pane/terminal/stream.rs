@@ -31,23 +31,7 @@ impl PaneTerminal {
             debug!(pane = pane_id.raw(), "received kitty graphics sequence");
         }
 
-        let mut terminal_responses = Vec::new();
-        core.default_color_event_tracker.observe(bytes);
-        core.c1_xtgettcap_tracker.observe(bytes);
-        let c1_xtgettcap_responses = core.c1_xtgettcap_tracker.drain_pending();
-        core.decscusr_tracker.observe(bytes);
-        let in_progress_default_color_event = core.default_color_event_tracker.in_progress_event();
-        let default_color_events = core.default_color_event_tracker.drain_pending();
-        let write_started = crate::render_prof::timer();
-        self.write_pty_bytes_with_ordered_responses(
-            &mut core,
-            bytes,
-            default_color_events,
-            in_progress_default_color_event,
-            c1_xtgettcap_responses,
-            &mut terminal_responses,
-        );
-        crate::render_prof::duration_since("pty.vt_write", write_started);
+        let terminal_responses = core.write_with_replies(bytes);
 
         let synchronized_output = core.terminal.mode_get(crate::vt::Mode::SynchronizedOutput);
         crate::render_prof::event(if synchronized_output {

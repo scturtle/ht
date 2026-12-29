@@ -49,6 +49,28 @@ fn history_profile_feed() {
 
 #[test]
 #[ignore = "run via just bench-history"]
+fn history_profile_pane_resize() {
+    // Measure the full pane path, including scroll anchoring and PTY replies,
+    // separately from the engine-only reflow benchmark below.
+    let mut terminal = Terminal::new(COLS, ROWS, 8 * MIB).unwrap();
+    terminal
+        .write(&b"\x1b[32mlog\x1b[0m: a line of text in the scrollback buffer\r\n".repeat(1000));
+    let pane = PaneTerminal::new(terminal);
+    pane.scroll_up(100);
+    for (label, widths) in [("pane_pixels", [COLS, COLS]), ("pane_reflow", [80, COLS])] {
+        measure(label, || {
+            for _ in 0..20 {
+                for (width, pixels) in widths.into_iter().zip([9, 8]) {
+                    assert!(pane.resize(ROWS, width, pixels, 16).is_empty());
+                }
+            }
+        });
+        assert_eq!(pane.scroll_metrics().unwrap().offset_from_bottom, 100);
+    }
+}
+
+#[test]
+#[ignore = "run via just bench-history"]
 fn history_profile_reads() {
     let count = std::env::var("HT_PROFILE_ROWS").map_or(10_000, |s| s.parse::<usize>().unwrap());
     assert!((256..=100_000).contains(&count));

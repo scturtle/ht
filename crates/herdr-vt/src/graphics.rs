@@ -111,10 +111,12 @@ impl Terminal {
             .set_apc_max_bytes(apc::Protocol::Kitty, Some(APC_MAX_BYTES));
     }
 
-    pub fn kitty_graphics_generation(&self) -> u64 {
+    #[cfg(test)]
+    pub(super) fn kitty_graphics_generation(&self) -> u64 {
         self.engine().screen().kitty_images.generation
     }
-    pub fn kitty_graphics_may_have_placements(&self) -> bool {
+    #[cfg(test)]
+    pub(super) fn kitty_graphics_may_have_placements(&self) -> bool {
         let generation = self.kitty_graphics_generation();
         generation != 0 && self.role.kitty_empty_generation.get() != Some(generation)
     }
@@ -135,7 +137,8 @@ impl Terminal {
             })
             .collect()
     }
-    pub fn kitty_image_placements(&self) -> Result<Vec<KittyImagePlacement>, Error> {
+    #[cfg(test)]
+    pub(super) fn kitty_image_placements(&self) -> Result<Vec<KittyImagePlacement>, Error> {
         self.kitty_image_placements_with_data_filter(|_| true)
     }
 

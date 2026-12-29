@@ -59,7 +59,8 @@ hidden-pane/retained-render early exits.
 change widens work in one of these loops.
 
 `just bench-history` measures native stream ingestion, range reads, search
-and reflow at 120 columns. Set `HT_PROFILE_ROWS=100000` for a deep history
+and reflow at 120 columns, plus full pane pixel and grid resizes.
+Set `HT_PROFILE_ROWS=100000` for a deep history
 (default 10000). These are ignored release tests, not timing assertions.
 Use borrowed screen rows for sequential reads; do not resolve history from
 the top for every cell or build per-cell owned strings under the pane lock.
@@ -78,7 +79,7 @@ Keep image payloads shared through host output. The VT charges both decoded
 pixels and any retained PNG against its storage limit.
 
 The shared `TerminalState` has two roles: `Terminal` (client) and
-`CoreTerminal` (PTY owner). Keep callbacks and access to image files
+`CoreTerminal` (PTY owner). Keep host effects and access to image files
 role-specific. Core must never consume a viewer's temporary file or shared
 memory. Its builder copies the shared crate and stages the same Rust engine
 from the manifest and patches, not from the client's generated tree.

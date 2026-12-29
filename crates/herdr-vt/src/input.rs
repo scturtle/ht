@@ -9,19 +9,6 @@ pub use qwertty_term_input::{
     mouse_encode::{self, Event as MouseEvent, Pos as MousePosition, Size as MouseSize},
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FocusEvent {
-    Gained,
-    Lost,
-}
-
-pub fn encode_focus(event: FocusEvent) -> &'static [u8] {
-    match event {
-        FocusEvent::Gained => b"\x1b[I",
-        FocusEvent::Lost => b"\x1b[O",
-    }
-}
-
 impl<R> TerminalState<R> {
     pub fn key_options(&self) -> key_encode::Options {
         self.engine().key_encode_options()

@@ -1,9 +1,6 @@
 //! Local pane preferences, reflow and retained image delivery.
-use super::{
-    Error, RgbColor, TERM, Terminal, TerminalCompressionResult, client_effects::Host, graphics,
-};
+use super::{Error, RgbColor, TERM, Terminal, client_effects::Host, graphics};
 use qwertty_term_vt::{
-    compress::CompressionMode,
     page::Capacity,
     screen::{Scroll, semantic::Redraw},
     stream::{Size, Stream, TerminalHandler},
@@ -44,12 +41,9 @@ impl Terminal {
             Host::default(),
         ))
     }
-    pub fn compression_activity(&self) -> u64 {
-        self.engine().compression_activity()
-    }
 
-    pub fn compress_incremental(&mut self) -> TerminalCompressionResult {
-        self.engine_mut().compress(CompressionMode::Incremental)
+    pub fn cursor_shape_overridden(&self) -> bool {
+        !self.engine().cursor.is_default
     }
 
     pub fn set_default_palette(&mut self, palette: &[RgbColor; 256]) {

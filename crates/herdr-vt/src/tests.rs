@@ -1,12 +1,13 @@
 use super::client_effects::MAX_CLIPBOARD_BYTES;
 use super::graphics::kitty_image_fingerprint;
+use super::link_selection::LinkTarget;
 use super::*;
 use qwertty_term_vt::{
     clipboard::{ClipboardWrite, Content, Location, WriteReply},
+    compress::{CompressionMode, CompressionResult},
     formatter::Format,
     point::Point,
 };
-use std::sync::{Arc, Mutex};
 
 fn write_numbered_lines(terminal: &mut Terminal, count: usize) {
     for i in 0..count {
@@ -36,19 +37,19 @@ fn first_rendered_row_text(terminal: &mut Terminal) -> String {
 #[test]
 fn incremental_compression_preserves_cold_scrollback() {
     let mut terminal = Terminal::new(80, 24, 20_000_000).unwrap();
-    let initial_activity = terminal.compression_activity();
+    let initial_activity = terminal.engine().compression_activity();
     let suffix = "x".repeat(66);
     for line in 1..=10_000 {
         terminal.write(format!("{line:05} {suffix}\r\n").as_bytes());
     }
-    assert_ne!(terminal.compression_activity(), initial_activity);
+    assert_ne!(terminal.engine().compression_activity(), initial_activity);
 
     let mut complete = false;
     for _ in 0..10_000 {
-        match terminal.compress_incremental() {
-            TerminalCompressionResult::Unsupported => return,
-            TerminalCompressionResult::Pending => {}
-            TerminalCompressionResult::Complete => {
+        match terminal.engine_mut().compress(CompressionMode::Incremental) {
+            CompressionResult::Unsupported => return,
+            CompressionResult::Pending => {}
+            CompressionResult::Complete => {
                 complete = true;
                 break;
             }
@@ -303,9 +304,6 @@ fn kitty_graphics_direct_rgba_placement_is_queryable() {
 #[test]
 fn kitty_graphics_queries_require_explicit_enablement() {
     let mut terminal = Terminal::new(10, 5, 0).unwrap();
-    let responses = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
-    let sink = responses.clone();
-    terminal.set_write_pty_callback(move |bytes| sink.lock().unwrap().extend_from_slice(bytes));
     // The reporter's direct, compressed RGBA capability probe followed by DA1.
     let query = b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=32,o=z;eAFjYGBgAAAABAAB\x1b\\\x1b[c";
 
@@ -317,7 +315,6 @@ fn kitty_graphics_queries_require_explicit_enablement() {
             if reset {
                 terminal.write(b"\x1bc");
             }
-            responses.lock().unwrap().clear();
             terminal.write(query);
             let expected: &[u8] = if enabled {
                 b"\x1b_Gi=31;OK\x1b\\\x1b[?62;22c"
@@ -325,7 +322,7 @@ fn kitty_graphics_queries_require_explicit_enablement() {
                 b"\x1b[?62;22c"
             };
             assert_eq!(
-                responses.lock().unwrap().as_slice(),
+                terminal.take_responses().concat(),
                 expected,
                 "enabled={enabled}, reset={reset}"
             );
@@ -489,28 +486,31 @@ fn unicode_width_helpers_match_terminal_layout_rules() {
         (&[0x11_0000, 'A' as u32], 1, 1),
     ];
     for &(codepoints, consumed, width) in cases {
-        assert_eq!(unicode_grapheme_width(codepoints), (consumed, width));
+        let result = qwertty_term_vt::unicode::grapheme_width(codepoints);
+        assert_eq!((result.len, result.width), (consumed, width));
     }
 }
 
 #[test]
-fn focus_encoding_matches_expected_sequences() {
-    assert_eq!(encode_focus(FocusEvent::Gained), b"\x1b[I");
-    assert_eq!(encode_focus(FocusEvent::Lost), b"\x1b[O");
+fn focus_reporting_is_negotiated_per_terminal() {
+    let mut terminal = Terminal::new(8, 3, 0).unwrap();
+    assert!(!terminal.mode_get(Mode::FocusEvent));
+    terminal.write(b"\x1b[?1004h");
+    assert!(terminal.mode_get(Mode::FocusEvent));
+    terminal.write(b"\x1b[?1004l");
+    assert!(!terminal.mode_get(Mode::FocusEvent));
 }
 
 #[test]
-fn terminal_callbacks_report_pty_responses() {
+fn terminal_queues_individual_replies_in_order_until_taken() {
     let mut terminal = Terminal::new(8, 3, 100).unwrap();
-    let responses = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
-    let sink = responses.clone();
-    terminal.set_write_pty_callback(move |bytes| sink.lock().unwrap().extend_from_slice(bytes));
-
     terminal.write(b"\x1b[6n\x1b]7;file:///tmp/herdr\x07");
-
-    let output = responses.lock().unwrap().clone();
-    assert!(!output.is_empty());
-    assert!(String::from_utf8_lossy(&output).contains("R"));
+    terminal.write(b"A\x1b[6n\x1b[5n");
+    assert_eq!(
+        terminal.take_responses(),
+        [b"\x1b[1;1R".as_slice(), b"\x1b[1;2R", b"\x1b[0n"]
+    );
+    assert!(terminal.take_responses().is_empty());
 }
 
 #[test]
@@ -859,17 +859,12 @@ fn clipboard_queries_never_disclose_contents_and_split_writes_complete_once() {
         let bytes = [b"\x1b]52;c;YQBi".as_slice(), suffix].concat();
         for split in 0..=bytes.len() {
             let mut terminal = Terminal::new(10, 3, 0).unwrap();
-            let replies = Arc::new(Mutex::new(Vec::new()));
-            let captured = Arc::clone(&replies);
-            terminal.set_write_pty_callback(move |bytes| {
-                captured.lock().unwrap().extend_from_slice(bytes)
-            });
             terminal.write(&bytes[..split]);
             terminal.write(&bytes[split..]);
             assert_eq!(terminal.take_clipboard_writes(), vec![b"a\0b".to_vec()]);
             terminal.write(b"\x1b]52;c;?\x07\x1b]52;p;YQBi\x07");
             assert!(terminal.take_clipboard_writes().is_empty());
-            assert!(replies.lock().unwrap().is_empty());
+            assert!(terminal.take_responses().is_empty());
         }
     }
 }

@@ -5,22 +5,21 @@ use bytes::Bytes;
 
 use crate::terminal::osc_rgb_response;
 
-use super::{PaneCore, PaneTerminal};
+use super::PaneCore;
 use crate::pane::{
     osc::{DefaultColorEvent, DefaultColorQuery, DefaultColorTrackedEvent},
     xtgettcap::C1XtgettcapResponse,
 };
 
-impl PaneTerminal {
-    pub(super) fn write_pty_bytes_with_ordered_responses(
-        &self,
-        core: &mut PaneCore,
-        bytes: &[u8],
-        default_color_events: Vec<DefaultColorTrackedEvent>,
-        in_progress_default_color_event: Option<DefaultColorEvent>,
-        c1_xtgettcap_responses: Vec<C1XtgettcapResponse>,
-        terminal_responses: &mut Vec<Bytes>,
-    ) {
+impl PaneCore {
+    pub(super) fn write_with_replies(&mut self, bytes: &[u8]) -> Vec<Bytes> {
+        self.default_color_event_tracker.observe(bytes);
+        self.c1_xtgettcap_tracker.observe(bytes);
+        let in_progress_default_color_event = self.default_color_event_tracker.in_progress_event();
+        let default_color_events = self.default_color_event_tracker.drain_pending();
+        let c1_xtgettcap_responses = self.c1_xtgettcap_tracker.drain_pending();
+        let write_started = crate::render_prof::timer();
+        let mut terminal_responses = Vec::new();
         // Only legacy C1 replies need merging; ordinary XTGETTCAP remains native.
         let mut events: Vec<_> = default_color_events
             .into_iter()
@@ -39,25 +38,25 @@ impl PaneTerminal {
                 // Suppress only the unhook byte's replies, not earlier native queries.
                 let prefix_end = end_offset.saturating_sub(1).max(written);
                 if prefix_end > written {
-                    core.terminal.write(&bytes[written..prefix_end]);
-                    terminal_responses.extend(self.drain_pending_pty_responses());
+                    self.terminal.write(&bytes[written..prefix_end]);
+                    terminal_responses
+                        .extend(self.terminal.take_responses().into_iter().map(Bytes::from));
                     written = prefix_end;
                 }
             }
             let mut vt_responses = Vec::new();
             if end_offset > written {
-                core.terminal.write(&bytes[written..end_offset]);
-                vt_responses = self.drain_pending_pty_responses();
+                self.terminal.write(&bytes[written..end_offset]);
+                vt_responses = self.terminal.take_responses();
                 written = end_offset;
             }
-            match event {
+            let replacement = match event {
                 OrderedColorOrC1Event::Color(event) => {
-                    let replacement = respond_to_default_color_event(core, event.event);
+                    let replacement = respond_to_default_color_event(self, event.event);
                     if replacement.is_some() {
                         remove_last_matching_vt_color_reply(&mut vt_responses, event.event);
                     }
-                    terminal_responses.extend(vt_responses);
-                    terminal_responses.extend(replacement);
+                    replacement
                 }
                 OrderedColorOrC1Event::C1(response) => {
                     if response.suppress_native {
@@ -65,31 +64,25 @@ impl PaneTerminal {
                             !reply.starts_with(b"\x1bP1+r") && !reply.starts_with(b"\x1bP0+r")
                         });
                     }
-                    terminal_responses.extend(vt_responses);
-                    if !response.suppress_native {
-                        terminal_responses.push(response.bytes);
-                    }
+                    (!response.suppress_native).then_some(response.bytes)
                 }
-            }
+            };
+            terminal_responses.extend(vt_responses.into_iter().map(Bytes::from));
+            terminal_responses.extend(replacement);
         }
 
         if written < bytes.len() {
-            core.terminal.write(&bytes[written..]);
-            let mut vt_responses = self.drain_pending_pty_responses();
+            self.terminal.write(&bytes[written..]);
+            let mut vt_responses = self.terminal.take_responses();
             if let Some(event) = in_progress_default_color_event {
-                if default_color_event_response(core, event).is_some() {
+                if default_color_event_response(self, event).is_some() {
                     remove_last_matching_vt_color_reply(&mut vt_responses, event);
                 }
             }
-            terminal_responses.extend(vt_responses);
+            terminal_responses.extend(vt_responses.into_iter().map(Bytes::from));
         }
-    }
-
-    pub(super) fn drain_pending_pty_responses(&self) -> Vec<Bytes> {
-        self.pending_pty_responses
-            .lock()
-            .map(|mut responses| std::mem::take(&mut *responses))
-            .unwrap_or_default()
+        crate::render_prof::duration_since("pty.vt_write", write_started);
+        terminal_responses
     }
 }
 
@@ -107,7 +100,7 @@ impl OrderedColorOrC1Event {
     }
 }
 
-fn remove_last_matching_vt_color_reply(responses: &mut Vec<Bytes>, event: DefaultColorEvent) {
+fn remove_last_matching_vt_color_reply(responses: &mut Vec<Vec<u8>>, event: DefaultColorEvent) {
     if let Some(index) = responses
         .iter()
         .rposition(|response| is_matching_vt_color_reply(response, event))
@@ -116,7 +109,7 @@ fn remove_last_matching_vt_color_reply(responses: &mut Vec<Bytes>, event: Defaul
     }
 }
 
-fn is_matching_vt_color_reply(response: &Bytes, event: DefaultColorEvent) -> bool {
+fn is_matching_vt_color_reply(response: &[u8], event: DefaultColorEvent) -> bool {
     let prefix = match event {
         DefaultColorEvent::Query(query) => format!("\x1b]{};rgb:", query.osc_number()),
         DefaultColorEvent::PaletteQuery(index) => format!("\x1b]4;{index};rgb:"),

@@ -1,12 +1,10 @@
 //! Synchronous host effects. The stream owns the handler and its queues.
-use super::{ColorScheme, Terminal};
+use super::Terminal;
 use qwertty_term_vt::{
     clipboard::{ClipboardWrite, Location, WriteReply},
     stream::{EffectKind, Effects, Size, TerminalHandler},
 };
 use std::mem;
-
-type WritePtyCallback = dyn FnMut(&[u8]) + Send;
 
 // Match the 8 MiB OSC capture ceiling: base64 expands three bytes to four.
 // OSC 52's selector, separator and trailing NUL also occupy that capture, so
@@ -16,11 +14,10 @@ pub(super) const MAX_CLIPBOARD_BYTES: usize = 6 * 1024 * 1024;
 
 #[derive(Default)]
 pub(super) struct Host {
-    write_pty: Option<Box<WritePtyCallback>>,
+    responses: Vec<Vec<u8>>,
     bell_count: u16,
     clipboard_writes: Vec<Vec<u8>>,
     pub(super) size: Option<Size>,
-    color_scheme: Option<ColorScheme>,
 }
 
 impl Effects for Host {
@@ -30,24 +27,18 @@ impl Effects for Host {
             EffectKind::WritePty
                 | EffectKind::Bell
                 | EffectKind::ClipboardWrite
-                | EffectKind::ColorScheme
                 | EffectKind::Size
                 | EffectKind::Xtversion
         )
     }
     fn write_pty(&mut self, _: &mut TerminalHandler, bytes: &[u8]) {
-        if let Some(callback) = &mut self.write_pty {
-            callback(bytes)
-        }
+        self.responses.push(bytes.to_vec());
     }
     fn bell(&mut self, _: &mut TerminalHandler) {
         self.bell_count = self.bell_count.saturating_add(1);
     }
     fn size(&mut self, _: &mut TerminalHandler) -> Option<Size> {
         self.size
-    }
-    fn color_scheme(&mut self, _: &mut TerminalHandler) -> Option<ColorScheme> {
-        self.color_scheme
     }
     fn clipboard_write(
         &mut self,
@@ -92,14 +83,10 @@ impl Terminal {
             .effect_handler_mut::<Host>()
             .expect("Terminal installs one permanent Host")
     }
-    pub fn set_write_pty_callback<F>(&mut self, callback: F)
-    where
-        F: FnMut(&[u8]) + Send + 'static,
-    {
-        self.host().write_pty = Some(Box::new(callback));
-    }
-    pub fn set_color_scheme(&mut self, color_scheme: Option<ColorScheme>) -> Option<ColorScheme> {
-        mem::replace(&mut self.host().color_scheme, color_scheme)
+
+    /// Keep reply boundaries so the pane can replace individual query answers.
+    pub fn take_responses(&mut self) -> Vec<Vec<u8>> {
+        mem::take(&mut self.host().responses)
     }
 
     pub fn take_bell_count(&mut self) -> u16 {

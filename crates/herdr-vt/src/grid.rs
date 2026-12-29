@@ -113,6 +113,13 @@ impl<R> super::TerminalState<R> {
 }
 
 impl Terminal {
+    pub fn viewport_hyperlink_uri(&self, x: u16, y: u32) -> Result<Option<String>, Error> {
+        Ok(self
+            .grid_ref(Point::viewport(x, y))?
+            .hyperlink_uri()
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
+    }
+
     pub fn screen_cell_width(&self, x: u16, y: u32) -> Result<CellWide, Error> {
         Ok(self.grid_ref(Point::screen(x, y))?.cell().wide())
     }
@@ -192,6 +199,7 @@ impl Terminal {
         Ok(rows)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn read_text_viewport(
         &self,
         start: (u16, u32),
@@ -208,6 +216,7 @@ impl Terminal {
         )
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn read_ansi_viewport(
         &self,
         start: (u16, u32),
@@ -240,6 +249,7 @@ impl Terminal {
         )
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn read_ansi_screen(
         &self,
         start: (u16, u32),

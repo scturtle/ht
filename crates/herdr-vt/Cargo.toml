@@ -9,7 +9,7 @@ publish = false
 workspace = true
 
 [features]
-# Point-by-point reference reads and allocation counters for ht's test binary.
+# Reference reads, render inspection and allocation counters for ht's test binary.
 test-support = []
 
 [dependencies]

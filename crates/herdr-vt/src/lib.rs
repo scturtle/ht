@@ -14,6 +14,7 @@ mod graphics;
 mod grid;
 mod input;
 mod keyboard_replay;
+#[cfg(test)]
 mod link_selection;
 mod paint;
 mod render;
@@ -27,10 +28,8 @@ pub use grid::ScreenRow;
 #[cfg(any(test, feature = "test-support"))]
 pub use grid::{ScreenTextCell, ScreenTextRow};
 pub use input::*;
-pub use link_selection::{LinkRegion, LinkTarget};
 pub use qwertty_term_vt::{
-    color::Rgb as RgbColor, compress::CompressionResult as TerminalCompressionResult,
-    page::Wide as CellWide, stream::ColorScheme, terminal::ScreenKey as ActiveScreen,
+    color::Rgb as RgbColor, page::Wide as CellWide, terminal::ScreenKey as ActiveScreen,
 };
 pub use render::*;
 
@@ -72,14 +71,6 @@ pub fn unicode_codepoint_width(codepoint: u32) -> u8 {
     } else {
         qwertty_term_vt::unicode::codepoint_width(codepoint)
     }
-}
-
-pub fn unicode_grapheme_width(codepoints: &[u32]) -> (usize, u8) {
-    if codepoints.is_empty() {
-        return (0, 0);
-    }
-    let result = qwertty_term_vt::unicode::grapheme_width(codepoints);
-    (result.len, result.width)
 }
 
 /// ht pane, with local scrollback preferences and image delivery caches.
@@ -193,6 +184,7 @@ impl<R> TerminalState<R> {
     pub fn rows(&self) -> u16 {
         self.engine().rows()
     }
+    #[cfg(any(test, feature = "test-support"))]
     pub fn cursor_y(&self) -> u16 {
         self.engine().screen().cursor().y
     }

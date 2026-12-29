@@ -88,6 +88,7 @@ impl RenderState {
         self.reverse_colors = reverse;
         self.state.update(engine);
     }
+    #[cfg(any(test, feature = "test-support"))]
     pub fn cols(&self) -> u16 {
         self.state.cols
     }
@@ -100,6 +101,7 @@ impl RenderState {
     pub fn colors(&self) -> &render::Colors {
         &self.state.colors
     }
+    #[cfg(any(test, feature = "test-support"))]
     pub fn dirty(&self) -> Dirty {
         self.state.dirty
     }
@@ -111,6 +113,7 @@ impl RenderState {
             .map(RenderRow)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn dirty_rows(&self) -> impl Iterator<Item = (u16, RenderRow<'_>)> {
         let full = self.dirty() == Dirty::Full;
         (0u16..)
@@ -142,9 +145,11 @@ impl RenderState {
 #[derive(Clone, Copy)]
 pub struct RenderRow<'a>(&'a Row);
 impl<'a> RenderRow<'a> {
+    #[cfg(any(test, feature = "test-support"))]
     pub fn dirty(self) -> bool {
         self.0.dirty
     }
+    #[cfg(any(test, feature = "test-support"))]
     pub fn selection(self) -> Option<[u16; 2]> {
         self.0.selection
     }
@@ -216,7 +221,8 @@ impl RenderCell<'_> {
             }
         }
     }
-    pub fn grapheme_text(self) -> String {
+    #[cfg(test)]
+    pub(super) fn grapheme_text(self) -> String {
         let mut text = String::new();
         self.grapheme_text_into(&mut text);
         text

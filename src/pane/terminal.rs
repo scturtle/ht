@@ -1,7 +1,7 @@
 //! Pane terminal facade, shared state and initialization.
 //! Stream, input, viewport, reads and rendering live in focused child modules.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use bytes::Bytes;
 #[cfg(test)]
@@ -28,12 +28,13 @@ mod history_profile;
 mod migration_tests;
 
 #[cfg(test)]
+mod test_reads;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
 pub(crate) use tests::test_encode_key_for_app;
 
-use super::cursor::DecscusrTracker;
 use super::{
     osc::{DefaultColorEventTracker, OscDebugTracker},
     xtgettcap::C1XtgettcapQueryTracker,
@@ -65,6 +66,7 @@ pub(crate) struct ProcessBytesResult {
     pub terminal_responses: Vec<Bytes>,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct TerminalReadSnapshot {
     pub text: String,
@@ -77,7 +79,6 @@ pub(crate) struct PaneTerminal {
     pub(super) scroll_metrics_reads: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     pub(super) detection_text_reads: std::sync::atomic::AtomicUsize,
-    pending_pty_responses: Arc<Mutex<Vec<Bytes>>>,
 }
 
 pub(crate) struct PaneCore {
@@ -89,7 +90,6 @@ pub(crate) struct PaneCore {
     pub default_color_event_tracker: DefaultColorEventTracker,
     c1_xtgettcap_tracker: C1XtgettcapQueryTracker,
     pub osc_debug_tracker: OscDebugTracker,
-    decscusr_tracker: DecscusrTracker,
 }
 
 impl PaneTerminal {
@@ -97,13 +97,8 @@ impl PaneTerminal {
         // The parser must store kitty images; without this it consumes the
         // sequences but retains no image.
         terminal.enable_kitty_graphics();
-        let pending_pty_responses = Arc::new(Mutex::new(Vec::new()));
-        let callback_responses = pending_pty_responses.clone();
-        terminal.set_write_pty_callback(move |bytes| {
-            if let Ok(mut responses) = callback_responses.lock() {
-                responses.push(Bytes::copy_from_slice(bytes));
-            }
-        });
+        // Output parsed before attachment is not a live query.
+        terminal.take_responses();
 
         let render_state = crate::vt::RenderState::default();
         // Callers pass a terminal with unset default colors, so an updated render
@@ -129,9 +124,7 @@ impl PaneTerminal {
                 default_color_event_tracker: DefaultColorEventTracker::default(),
                 c1_xtgettcap_tracker: C1XtgettcapQueryTracker::default(),
                 osc_debug_tracker: OscDebugTracker::default(),
-                decscusr_tracker: DecscusrTracker::default(),
             }),
-            pending_pty_responses,
         }
     }
 }
