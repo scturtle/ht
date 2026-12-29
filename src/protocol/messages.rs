@@ -362,7 +362,7 @@ pub struct GraphicsAssetKey {
     pub image_height: u32,
     pub format: GraphicsFormat,
     pub data_len: u64,
-    pub data_fingerprint: u64,
+    pub data_version: u64,
 }
 
 /// Image bytes newly needed by this connection's complete desired scene.

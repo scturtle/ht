@@ -53,7 +53,7 @@ fn quiet_png_is_decoded_once_and_shared_without_reencoding() {
         .kitty_image_placements_with_data_filter(|_| false)
         .unwrap();
     assert!(metadata[0].data.is_none());
-    assert_eq!(metadata[0].data_fingerprint, placement.data_fingerprint);
+    assert_eq!(metadata[0].data_version, placement.data_version);
     assert_eq!(PNG_DECODE_CALLS.get(), before + 1);
 }
 
@@ -95,7 +95,7 @@ fn updating_root_pixels_releases_png_and_preserves_queued_uploads() {
     terminal.write(b"\x1b_Ga=f,i=7,r=1,f=24,s=1,v=1,q=2;AAD/\x1b\\");
     let edited = terminal.kitty_image_placements().unwrap().pop().unwrap();
     assert_eq!(edited.format, KittyImageFormat::Rgba);
-    assert_ne!(original.data_fingerprint, edited.data_fingerprint);
+    assert_ne!(original.data_version, edited.data_version);
     assert_eq!(&edited.data.unwrap()[..4], &[0, 0, 255, 255]);
     assert_eq!(
         terminal.engine().screen().kitty_images.total_bytes,

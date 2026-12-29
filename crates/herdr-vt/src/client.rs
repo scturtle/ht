@@ -20,7 +20,7 @@ pub struct TerminalScrollbar {
 pub struct Client {
     scrollback_target: usize,
     pub(super) kitty_empty_generation: Cell<Option<u64>>,
-    pub(super) kitty_fingerprints: RefCell<HashMap<u32, graphics::KittyImageFingerprintEntry>>,
+    pub(super) kitty_versions: RefCell<HashMap<u32, graphics::ImageVersion>>,
 }
 
 impl Terminal {
@@ -31,7 +31,7 @@ impl Terminal {
         let role = Client {
             scrollback_target: usize::MAX,
             kitty_empty_generation: Cell::new(Some(engine.screen().kitty_images.generation)),
-            kitty_fingerprints: RefCell::default(),
+            kitty_versions: RefCell::default(),
         };
         let mut handler = TerminalHandler::new(engine);
         handler.set_terminfo_name(TERM.as_bytes());

@@ -89,6 +89,9 @@ bench-history: (_profile "history_profile_")
 # Profile full PTY processing including ordered replies, without painting.
 bench-pty: (_profile "pty_profile_")
 
+# Real PNG and file-backed RGBA input through inline Kitty output.
+bench-graphics: (_profile "graphics_profile::")
+
 # Profile full and retained text and static-image updates.
 bench-retained-graphics: (_profile "render_scale_profile_retained_graphics")
 

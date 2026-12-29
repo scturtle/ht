@@ -97,7 +97,7 @@ fn client_shell_graphics_follow_final_shell_origin_and_local_overlay_visibility(
         image_height: 1,
         format: crate::protocol::GraphicsFormat::Rgba,
         data_len: 4,
-        data_fingerprint: 17,
+        data_version: 17,
     };
     surface.graphics = crate::protocol::GraphicsScene {
         assets: vec![crate::protocol::GraphicsAsset {

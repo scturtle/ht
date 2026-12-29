@@ -8,7 +8,7 @@ use qwertty_term_vt::{
 use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
-    sync::Arc,
+    sync::{Arc, Weak},
 };
 
 pub const KITTY_UNICODE_PLACEHOLDER: u32 = kitty::unicode::PLACEHOLDER;
@@ -33,7 +33,7 @@ pub struct KittyImagePlacement {
     pub image_height: u32,
     pub format: KittyImageFormat,
     pub data_len: usize,
-    pub data_fingerprint: u64,
+    pub data_version: u64,
     pub data: Option<Arc<Vec<u8>>>,
     pub render: KittyPlacementRenderInfo,
 }
@@ -46,13 +46,72 @@ pub struct KittyImageDescriptor {
     pub image_height: u32,
     pub format: KittyImageFormat,
     pub data_len: usize,
-    pub data_fingerprint: u64,
+    pub data_version: u64,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(super) struct KittyImageFingerprintEntry {
-    pub(super) generation: u64,
-    fingerprint: u64,
+/// Generation stamps are process-wide, including across screen switches.
+/// Keep a duplicate retransmission on the same delivery version while a
+/// consumer still owns those bytes. Never pin an extra image in the VT.
+#[derive(Default)]
+pub(super) struct ImageVersion {
+    generation: u64,
+    version: u64,
+    layout: Option<(u32, u32, KittyImageFormat)>,
+    bytes: Weak<Vec<u8>>,
+}
+
+// musl's variable-length memcmp walks a byte at a time. Fixed blocks
+// let LLVM vectorize the comparison without sampling or unsafe loads.
+fn same_bytes(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let (a, tail_a) = a.as_chunks::<32>();
+    let (b, tail_b) = b.as_chunks::<32>();
+    a.iter().zip(b).all(|(a, b)| a == b) && tail_a == tail_b
+}
+
+#[test]
+fn exact_comparison_includes_partial_blocks() {
+    let data = [42; 97];
+    for n in [0, 1, 31, 32, 33, 64, 95, 96, 97] {
+        let mut other = data[..n].to_vec();
+        assert!(same_bytes(&data[..n], &other));
+        if n > 0 {
+            assert!(!same_bytes(&data[..n - 1], &other));
+            for i in 0..n {
+                other[i] ^= 1;
+                assert!(!same_bytes(&data[..n], &other), "len {n}, index {i}");
+                other[i] ^= 1;
+            }
+        }
+    }
+}
+
+impl ImageVersion {
+    fn observe(
+        &mut self,
+        generation: u64,
+        layout: (u32, u32, KittyImageFormat),
+        data: &Arc<Vec<u8>>,
+    ) -> u64 {
+        if self.generation != generation {
+            // Compare only replacements, once per generation. Keep the weak
+            // reference to the delivered allocation across identical uploads.
+            if self.layout != Some(layout)
+                || !self
+                    .bytes
+                    .upgrade()
+                    .is_some_and(|old| Arc::ptr_eq(&old, data) || same_bytes(&old, data))
+            {
+                self.layout = Some(layout);
+                self.version = generation;
+                self.bytes = Arc::downgrade(data);
+            }
+            self.generation = generation;
+        }
+        self.version
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,11 +180,11 @@ impl Terminal {
         generation != 0 && self.role.kitty_empty_generation.get() != Some(generation)
     }
 
-    /// Current fingerprint of each stored image, placed or not, when it is known
-    /// without hashing pixels. `None` means deleted or replaced since last seen.
-    pub fn kitty_image_fingerprints(&self, image_ids: &[u32]) -> Vec<Option<u64>> {
+    /// Only retain a hidden image if its generation still matches the
+    /// delivery version we last observed. Never read pixels for this check.
+    pub fn kitty_image_versions(&self, image_ids: &[u32]) -> Vec<Option<u64>> {
         let storage = &self.engine().screen().kitty_images;
-        let cache = self.role.kitty_fingerprints.borrow();
+        let cache = self.role.kitty_versions.borrow();
         image_ids
             .iter()
             .map(|id| {
@@ -133,7 +192,7 @@ impl Terminal {
                 cache
                     .get(id)
                     .filter(|entry| entry.generation == image.generation)
-                    .map(|entry| entry.fingerprint)
+                    .map(|entry| entry.version)
             })
             .collect()
     }
@@ -156,7 +215,7 @@ impl Terminal {
             return Ok(Vec::new());
         }
         self.role
-            .kitty_fingerprints
+            .kitty_versions
             .borrow_mut()
             .retain(|id, _| storage.images.contains_key(id));
         if storage.placements.is_empty() {
@@ -198,21 +257,13 @@ impl Terminal {
                 _ => return Err(Error("unsupported Kitty pixel format")),
             };
             let placement_id = placement_id(&p);
-            let data_fingerprint = {
-                let mut cache = self.role.kitty_fingerprints.borrow_mut();
-                let entry = cache
-                    .entry(p.image_id)
-                    .or_insert(KittyImageFingerprintEntry {
-                        generation: 0,
-                        fingerprint: 0,
-                    });
-                if entry.generation != image.generation {
-                    entry.fingerprint =
-                        kitty_image_fingerprint(bytes, image.width, image.height, format);
-                    entry.generation = image.generation;
-                }
-                entry.fingerprint
-            };
+            let data_version = self
+                .role
+                .kitty_versions
+                .borrow_mut()
+                .entry(p.image_id)
+                .or_default()
+                .observe(image.generation, (image.width, image.height, format), bytes);
             let descriptor = KittyImageDescriptor {
                 image_id: p.image_id,
                 placement_id,
@@ -220,7 +271,7 @@ impl Terminal {
                 image_height: image.height,
                 format,
                 data_len: bytes.len(),
-                data_fingerprint,
+                data_version,
             };
             placements.push(KittyImagePlacement {
                 image_id: p.image_id,
@@ -232,7 +283,7 @@ impl Terminal {
                 image_height: image.height,
                 format,
                 data_len: bytes.len(),
-                data_fingerprint,
+                data_version,
                 data: needs_data(descriptor).then(|| Arc::clone(bytes)),
                 render: KittyPlacementRenderInfo {
                     native_size: p.native_size,
@@ -273,20 +324,4 @@ fn placement_id(p: &kitty::RenderImagePlacement) -> u32 {
     )
         .hash(&mut hash);
     1 + (hash.finish() as u32 % 900_000)
-}
-// Hashes the full payload. Callers cache the result per image id and only
-// recompute it when the image generation changes.
-pub(super) fn kitty_image_fingerprint(
-    data: &[u8],
-    image_width: u32,
-    image_height: u32,
-    format: KittyImageFormat,
-) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    data.len().hash(&mut hasher);
-    image_width.hash(&mut hasher);
-    image_height.hash(&mut hasher);
-    format.hash(&mut hasher);
-    data.hash(&mut hasher);
-    hasher.finish()
 }

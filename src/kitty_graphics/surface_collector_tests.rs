@@ -4,7 +4,7 @@ use super::*;
 use crate::layout::PaneId;
 use crate::pane::PaneTerminal;
 
-/// One 2x1 RGBA image placed at the cursor, exactly as a program uploads it.
+/// One 1x1 RGBA image placed at the cursor, exactly as a program uploads it.
 const UPLOAD: &[u8] = b"\x1b[H\x1b_Ga=T,f=32,i=7,p=1,s=1,v=1,c=1,r=1,q=2;/wAA/w==\x1b\\";
 const CELL: HostCellSize = HostCellSize {
     width_px: 8,
@@ -64,6 +64,45 @@ fn an_uploaded_image_becomes_one_asset_and_one_placement_at_its_pane_origin() {
     assert!(again.assets.is_empty(), "{again:?}");
     assert_eq!(again.placements, scene.placements);
     assert!(!cache.has_pending());
+}
+
+#[test]
+fn repeated_uploads_reuse_resident_bytes_but_not_a_changed_pixel() {
+    use crate::kitty_graphics::GraphicsOperation;
+    let pane = pane(20, 5);
+    let mut state = ClientState::new();
+    state.set_scope("retransmit");
+    let mut delivered = DeliveryCache::default();
+    let mut frame = |input: &[u8], uploads: usize| {
+        pane.process_pty_bytes(PaneId::from_raw(1), input);
+        let (scene, next) = collect_for(&pane, Rect::new(0, 0, 20, 5), &delivered);
+        assert_eq!(scene.assets.len(), uploads);
+        delivered = next;
+        state.set_scene(scene);
+        let out = state.encode_output((0, 0), CELL, &Occlusion::default());
+        let sent = out
+            .operations
+            .iter()
+            .filter(|op| matches!(op, GraphicsOperation::Upload { .. }))
+            .count();
+        assert_eq!(sent, uploads);
+        String::from_utf8(out.into_inline_bytes()).unwrap()
+    };
+
+    frame(UPLOAD, 1);
+    for _ in 0..3 {
+        let commands = frame(UPLOAD, 0);
+        assert!(!commands.contains("a=d,"));
+        assert!(commands.contains("a=p,"));
+    }
+    let changed = frame(
+        b"\x1b[H\x1b_Ga=T,f=32,i=7,p=1,s=1,v=1,c=1,r=1,q=2;/wAB/w==\x1b\\",
+        1,
+    );
+    assert!(changed.contains("/wAB/w=="));
+    assert!(changed.contains("a=d,d=I,"));
+    frame(b"\x1b_Ga=d,d=I,i=7,q=2\x1b\\", 0);
+    frame(UPLOAD, 1);
 }
 
 #[test]

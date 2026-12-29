@@ -20,7 +20,7 @@ impl ClientState {
     }
 }
 
-fn asset(pane_id: &str, fingerprint: u64, data: Vec<u8>) -> GraphicsAsset {
+fn asset(pane_id: &str, version: u64, data: Vec<u8>) -> GraphicsAsset {
     GraphicsAsset {
         key: GraphicsAssetKey {
             source: GraphicsSource {
@@ -31,7 +31,7 @@ fn asset(pane_id: &str, fingerprint: u64, data: Vec<u8>) -> GraphicsAsset {
             image_height: 1,
             format: GraphicsFormat::Rgba,
             data_len: data.len() as u64,
-            data_fingerprint: fingerprint,
+            data_version: version,
         },
         data: Arc::new(data),
     }
@@ -121,7 +121,7 @@ fn metadata_only_replacement_reuses_only_matching_geometry() {
     state.set_scene(scene(image.clone(), 0, 0));
     state.encode((0, 0), cell, &Occlusion::default());
     let mut next = image.clone();
-    next.key.data_fingerprint += 1;
+    next.key.data_version += 1;
     let mut metadata = scene(next.clone(), 0, 0);
     metadata.assets.clear();
     state.set_scene(metadata);
@@ -132,7 +132,7 @@ fn metadata_only_replacement_reuses_only_matching_geometry() {
     let fallback = String::from_utf8(state.encode((0, 0), cell, &Occlusion::default())).unwrap();
     assert!(fallback.contains("a=t,"));
     assert!(fallback.contains(&format!("a=p,i={base},")));
-    next.key.data_fingerprint += 1;
+    next.key.data_version += 1;
     let mut moved = scene(next.clone(), 1, 0);
     moved.assets.clear();
     state.set_scene(moved);
@@ -232,7 +232,7 @@ fn occlusion_keeps_shared_asset_placements_and_restores_without_upload() {
                     image_height: 1,
                     format_code: 32,
                     data_len: 4,
-                    data_fingerprint: 1,
+                    data_version: 1,
                 },
             );
         }
@@ -548,7 +548,7 @@ fn graphics_occlusion_render_scale_profile() {
             state.encode_output((0, 0), cell, &Occlusion::default());
             let mut samples = Vec::new();
             for revision in 1..=105 {
-                graphics.placements[0].asset.data_fingerprint = revision;
+                graphics.placements[0].asset.data_version = revision;
                 graphics.assets[0].key = graphics.placements[0].asset.clone();
                 let mut pending = graphics.clone();
                 pending.assets.clear();

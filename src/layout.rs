@@ -16,7 +16,7 @@ impl PaneId {
         self.0
     }
 
-    /// Reconstruct from a saved u32 (persistence only).
+    #[cfg(test)]
     pub fn from_raw(id: u32) -> Self {
         Self(id)
     }

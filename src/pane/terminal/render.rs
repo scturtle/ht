@@ -37,11 +37,11 @@ impl PaneTerminal {
             .unwrap_or_default()
     }
 
-    pub(crate) fn kitty_image_fingerprints(&self, image_ids: &[u32]) -> Vec<Option<u64>> {
+    pub(crate) fn kitty_image_versions(&self, image_ids: &[u32]) -> Vec<Option<u64>> {
         self.core
             .lock()
             .ok()
-            .map(|core| core.terminal.kitty_image_fingerprints(image_ids))
+            .map(|core| core.terminal.kitty_image_versions(image_ids))
             .unwrap_or_else(|| vec![None; image_ids.len()])
     }
 

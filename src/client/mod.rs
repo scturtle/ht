@@ -10,6 +10,8 @@ mod events;
 mod frame_output;
 #[cfg(test)]
 mod frame_output_tests;
+#[cfg(test)]
+mod graphics_profile;
 mod host_terminal;
 mod identity;
 mod input;

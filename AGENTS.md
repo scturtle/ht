@@ -61,6 +61,10 @@ change widens work in one of these loops.
 Use `just bench-pty` to profile the complete client PTY write path, including
 lock acquisition and responses, at 256-byte and 16 KiB chunk sizes.
 
+Use `just bench-graphics` to measure PTY input, image collection, host
+planning and inline output separately for PNGs, file-backed RGBA updates,
+moves, deletion and retained placements. It excludes the outer PTY and SSH.
+
 `just bench-history` measures native stream ingestion, range reads, search
 and reflow at 120 columns, plus full pane pixel and grid resizes.
 Set `HT_PROFILE_ROWS=100000` for a deep history

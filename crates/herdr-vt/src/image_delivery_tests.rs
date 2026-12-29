@@ -40,7 +40,7 @@ fn decoded_upload_remains_bytes_backed() {
         engine.shared_render_data().unwrap()
     ));
     assert_eq!(payload.as_slice(), bytes);
-    assert_eq!(placements[0].data_fingerprint, metadata[0].data_fingerprint);
+    assert_eq!(placements[0].data_version, metadata[0].data_version);
 }
 
 #[test]

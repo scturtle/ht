@@ -1,5 +1,4 @@
 use super::client_effects::MAX_CLIPBOARD_BYTES;
-use super::graphics::kitty_image_fingerprint;
 use super::link_selection::LinkTarget;
 use super::*;
 use qwertty_term_vt::{
@@ -132,72 +131,42 @@ fn kitty_file_image_survives_source_mutation_and_unlink() {
 }
 
 #[test]
-fn kitty_image_fingerprint_covers_full_payload() {
-    let mut data = vec![1u8; 4096 * 4];
-    let original = kitty_image_fingerprint(&data, 100, 50, KittyImageFormat::Png);
+fn kitty_delivery_versions_track_replacements_without_retaining_pixels() {
+    use base64::Engine as _;
+    let mut terminal = Terminal::new(10, 5, 0).unwrap();
+    terminal.enable_kitty_graphics();
+    let mut upload = |data: &[u8]| {
+        let encoded = base64::engine::general_purpose::STANDARD.encode(data);
+        terminal.write(
+            format!("\x1b[H\x1b_Ga=T,f=32,i=7,p=3,s=64,v=32,c=8,r=4,C=1,q=2;{encoded}\x1b\\")
+                .as_bytes(),
+        );
+        terminal.kitty_image_placements().unwrap().pop().unwrap()
+    };
 
+    let mut data = vec![1u8; 64 * 32 * 4];
+    let first = upload(&data);
+    let bytes = std::sync::Arc::downgrade(first.data.as_ref().unwrap());
+    for _ in 0..3 {
+        assert_eq!(upload(&data).data_version, first.data_version);
+    }
     data[4096 + 123] = 2;
-    let changed_outside_sampled_windows =
-        kitty_image_fingerprint(&data, 100, 50, KittyImageFormat::Png);
-    assert_ne!(original, changed_outside_sampled_windows);
-}
-
-#[test]
-fn kitty_image_fingerprint_refreshes_on_retransmission() {
-    let mut terminal = Terminal::new(10, 5, 0).unwrap();
-    terminal.enable_kitty_graphics();
-    terminal.write(b"\x1b_Ga=T,f=32,t=d,i=7,p=3,s=1,v=1,c=10,r=5,q=2;/wAA/w==\x1b\\");
-    let first = terminal
-        .kitty_image_placements_with_data_filter(|_| true)
-        .unwrap();
-    assert_eq!(first.len(), 1);
-    let first_generation = terminal
-        .role
-        .kitty_fingerprints
-        .borrow()
-        .get(&7)
-        .unwrap()
-        .generation;
-    assert_ne!(first_generation, 0);
-
-    // Retransmission removes old placements; transmit-and-display replaces it.
-    terminal.write(b"\x1b[H\x1b_Ga=T,f=32,t=d,i=7,p=3,s=1,v=1,c=10,r=5,q=2;AAAAAA==\x1b\\");
-    let second = terminal
-        .kitty_image_placements_with_data_filter(|_| true)
-        .unwrap();
-    assert_eq!(second.len(), 1);
-    assert_ne!(first[0].data_fingerprint, second[0].data_fingerprint);
-    let second_generation = terminal
-        .role
-        .kitty_fingerprints
-        .borrow()
-        .get(&7)
-        .unwrap()
-        .generation;
-    assert_ne!(first_generation, second_generation);
-
-    // No retransmission, so the fingerprint and generation stay stable.
-    let third = terminal
-        .kitty_image_placements_with_data_filter(|_| true)
-        .unwrap();
-    assert_eq!(second[0].data_fingerprint, third[0].data_fingerprint);
+    let changed = upload(&data);
+    assert_ne!(first.data_version, changed.data_version);
+    drop(first);
+    assert!(bytes.upgrade().is_none());
     assert_eq!(
-        terminal
-            .role
-            .kitty_fingerprints
-            .borrow()
-            .get(&7)
-            .unwrap()
-            .generation,
-        second_generation
+        terminal.kitty_image_versions(&[7]),
+        [Some(changed.data_version)]
     );
+    assert_eq!(terminal.kitty_image_placements().unwrap(), [changed]);
 }
 
 #[test]
-fn kitty_image_fingerprint_survives_hidden_placements_until_the_image_is_deleted() {
+fn kitty_image_version_survives_hidden_placements_until_the_image_is_deleted() {
     let mut terminal = Terminal::new(10, 5, 0).unwrap();
     terminal.enable_kitty_graphics();
-    let cached = |terminal: &Terminal| terminal.role.kitty_fingerprints.borrow().contains_key(&7);
+    let cached = |terminal: &Terminal| terminal.role.kitty_versions.borrow().contains_key(&7);
     terminal.write(b"\x1b_Ga=T,f=32,t=d,i=7,p=3,s=1,v=1,c=10,r=5,q=2;/wAA/w==\x1b\\");
     assert_eq!(
         terminal
@@ -215,7 +184,7 @@ fn kitty_image_fingerprint_survives_hidden_placements_until_the_image_is_deleted
             .unwrap()
             .is_empty()
     );
-    assert!(cached(&terminal), "a hidden image must not be re-hashed");
+    assert!(cached(&terminal), "a hidden image must retain its version");
 
     terminal.write(b"\x1b_Ga=d,d=I,i=7,q=2\x1b\\");
     let _ = terminal.kitty_image_placements_with_data_filter(|_| false);

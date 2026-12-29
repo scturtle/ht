@@ -19,7 +19,6 @@ use std::sync::Arc;
 const KITTY_CHUNK_BYTES: usize = 3072;
 pub(crate) const HEADLESS_GRAPHICS_TRANSACTION_BUDGET: usize =
     crate::protocol::MAX_GRAPHICS_FRAME_SIZE - crate::protocol::MAX_FRAME_SIZE;
-const HOST_IMAGE_ID_BASE: u32 = 10_000;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct HostCellSize {
@@ -34,27 +33,18 @@ impl HostCellSize {
 }
 
 #[derive(Debug)]
-pub(crate) struct HostPlacement {
-    pane_id: PaneId,
-    host_image_id: Option<u32>,
+struct Placement<K> {
     area: Rect,
     cell_size: HostCellSize,
-    source_key: HostSourceKey,
+    key: K,
     placement: KittyImagePlacement,
     scrollback_offset: u32,
 }
 
-#[derive(Debug, Clone, Hash, PartialEq, Eq)]
-pub(crate) enum HostSourceKey {
-    Terminal {
-        pane_id: PaneId,
-        image_id: u32,
-    },
-    ClientSurface {
-        scope: String,
-        source: crate::protocol::GraphicsSource,
-    },
-}
+// Pane collection uses terminal IDs. Only the final, scoped Kitty IDs
+// reach the encoder; the surface owns the mapping and image lifetime.
+type TerminalSource = (PaneId, u32);
+type HostPlacement = Placement<(u32, u32)>;
 
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub(crate) struct ImageSignature {
@@ -62,7 +52,7 @@ pub(crate) struct ImageSignature {
     image_height: u32,
     format_code: u32,
     data_len: usize,
-    data_fingerprint: u64,
+    data_version: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,8 +81,6 @@ struct ClippedPlacement {
 pub(crate) struct HostGraphicsCache {
     images: HashMap<u32, ImageSignature>,
     placements: HashMap<(u32, u32), PlacementSignature>,
-    /// Host image currently backing each (pane, source image id) pair.
-    sources: HashMap<HostSourceKey, u32>,
     replay_placements: bool,
     replayed_placements: HashSet<(u32, u32)>,
 }
@@ -108,11 +96,7 @@ fn encode_placement_update(
     placement: &HostPlacement,
 ) -> Option<GraphicsOutput> {
     let (clipped, format_code) = clipped_placement(placement)?;
-    let host_id = placement
-        .host_image_id
-        .unwrap_or_else(|| host_image_id(placement.pane_id, &placement.placement));
-    let placement_id = host_placement_id(&placement.source_key, &placement.placement);
-    let key = (host_id, placement_id);
+    let key @ (host_id, placement_id) = placement.key;
     let image_signature = image_signature(placement, format_code);
     let placement_signature = PlacementSignature {
         clipped,
@@ -122,10 +106,7 @@ fn encode_placement_update(
     let image_current = cache.images.get(&host_id) == Some(&image_signature);
     let placement_current = cache.placements.get(&key) == Some(&placement_signature)
         && (!cache.replay_placements || cache.replayed_placements.contains(&key));
-    if image_current
-        && placement_current
-        && cache.sources.get(&placement.source_key) == Some(&host_id)
-    {
+    if image_current && placement_current {
         return None;
     }
 
@@ -151,16 +132,13 @@ fn encode_placement_update(
         cache.images.insert(host_id, image_signature);
     }
 
-    release_superseded_source_image(&mut bytes, cache, placement.source_key.clone(), host_id);
-    if !placement_current {
-        encode_display_placement(
-            &mut bytes,
-            clipped,
-            host_id,
-            placement_id,
-            placement.placement.z,
-        );
-    }
+    encode_display_placement(
+        &mut bytes,
+        clipped,
+        host_id,
+        placement_id,
+        placement.placement.z,
+    );
     cache.placements.insert(key, placement_signature);
     if cache.replay_placements {
         cache.replayed_placements.insert(key);
@@ -169,51 +147,15 @@ fn encode_placement_update(
     Some(output)
 }
 
-fn release_superseded_source_image(
-    bytes: &mut Vec<u8>,
-    cache: &mut HostGraphicsCache,
-    source: HostSourceKey,
-    host_id: u32,
-) {
-    let Some(previous) = cache.sources.insert(source, host_id) else {
-        return;
-    };
-    if previous == host_id || cache.sources.values().any(|id| *id == previous) {
-        return;
-    }
-    encode_delete_image(bytes, previous);
-    cache.images.remove(&previous);
-    cache.placements.retain(|(id, _), _| *id != previous);
-    cache.replayed_placements.retain(|(id, _)| *id != previous);
-}
-
-/// Encodes every placement change for one frame in a single linear pass.
+/// Retire stale placements before displaying replacements for this frame.
 fn encode_graphics_output(
     cache: &mut HostGraphicsCache,
     placements: &[HostPlacement],
 ) -> GraphicsOutput {
-    let desired_sources = placements
-        .iter()
-        .map(|placement| placement.source_key.clone())
-        .collect::<HashSet<_>>();
     let desired_placements = placements
         .iter()
-        .filter_map(|placement| {
-            clipped_placement(placement).map(|_| {
-                let host_id = placement
-                    .host_image_id
-                    .unwrap_or_else(|| host_image_id(placement.pane_id, &placement.placement));
-                (
-                    host_id,
-                    host_placement_id(&placement.source_key, &placement.placement),
-                )
-            })
-        })
+        .filter_map(|placement| clipped_placement(placement).map(|_| placement.key))
         .collect::<HashSet<_>>();
-    cache
-        .sources
-        .retain(|source, _| desired_sources.contains(source));
-
     let mut output = GraphicsOutput::default();
     let mut stale = cache
         .placements
@@ -254,30 +196,25 @@ impl HostGraphicsCache {
 
     pub(crate) fn clear_bytes(&mut self) -> Vec<u8> {
         let mut bytes = Vec::new();
-        for id in self.images.keys().copied().collect::<Vec<_>>() {
+        for &id in self.images.keys() {
             encode_delete_image(&mut bytes, id);
         }
         self.images.clear();
         self.placements.clear();
-        self.sources.clear();
         self.reset_replay();
         bytes
     }
 }
 
-/// Collector restored from the original server implementation: the client owns
-/// the authoritative qwertty images now, so panes are supplied by the caller.
-///
-/// One entry per pane the surface draws, with that pane's own inner rect. Image
-/// data is fetched only when this connection has not delivered the equivalent
-/// signature yet; qwertty stays the authoritative store.
-pub(crate) fn collect_visible_placements<'a>(
-    panes: impl IntoIterator<Item = (PaneId, Rect, &'a crate::pane::PaneTerminal)>,
+/// Collect each pane at its inner rect. Only request a payload on the
+/// first placement of an image version not yet delivered to this client.
+fn collect_visible_placements<'a>(
+    panes: impl IntoIterator<Item = (PaneId, &'a str, Rect, &'a crate::pane::PaneTerminal)>,
     cell_size: HostCellSize,
-    delivered_images: &HashMap<HostSourceKey, ImageSignature>,
-) -> Vec<HostPlacement> {
+    delivered_images: &HashMap<TerminalSource, ImageSignature>,
+) -> Vec<Placement<&'a str>> {
     let mut placements = Vec::new();
-    for (pane_id, inner_rect, terminal) in panes {
+    for (pane_id, public_id, inner_rect, terminal) in panes {
         let mut requested_images = HashSet::new();
         let pane_placements = terminal.kitty_image_placements_with_data_filter(|descriptor| {
             terminal_image_needs_data(pane_id, descriptor, delivered_images, &mut requested_images)
@@ -290,15 +227,10 @@ pub(crate) fn collect_visible_placements<'a>(
             .map(|m| m.offset_from_bottom as u32)
             .unwrap_or(0);
         for placement in pane_placements {
-            placements.push(HostPlacement {
-                pane_id,
-                host_image_id: None,
+            placements.push(Placement {
+                key: public_id,
                 area: inner_rect,
                 cell_size,
-                source_key: HostSourceKey::Terminal {
-                    pane_id,
-                    image_id: placement.image_id,
-                },
                 placement,
                 scrollback_offset,
             });
@@ -307,39 +239,18 @@ pub(crate) fn collect_visible_placements<'a>(
     placements
 }
 
-fn host_image_id(pane_id: PaneId, placement: &KittyImagePlacement) -> u32 {
-    let format_code = kitty_format_code(placement.format);
-    host_image_id_for_signature(
-        pane_id,
-        ImageSignature {
-            image_width: placement.image_width,
-            image_height: placement.image_height,
-            format_code,
-            data_len: placement.data_len,
-            data_fingerprint: placement.data_fingerprint,
-        },
-    )
-}
-
-fn host_image_id_for_signature(pane_id: PaneId, signature: ImageSignature) -> u32 {
+fn host_placement_id(
+    scope: &str,
+    source: &crate::protocol::GraphicsSource,
+    piece: u32,
+    logical_id: u32,
+) -> u32 {
     let mut hasher = DefaultHasher::new();
-    pane_id.raw().hash(&mut hasher);
-    signature.hash(&mut hasher);
-    HOST_IMAGE_ID_BASE + ((hasher.finish() as u32) % 900_000)
-}
-
-fn host_placement_id(source_key: &HostSourceKey, placement: &KittyImagePlacement) -> u32 {
-    let mut hasher = DefaultHasher::new();
-    match source_key {
-        HostSourceKey::Terminal { pane_id, .. } => pane_id.raw().hash(&mut hasher),
-        HostSourceKey::ClientSurface { scope, source } => {
-            "client.surface".hash(&mut hasher);
-            scope.hash(&mut hasher);
-            source.hash(&mut hasher);
-        }
-    }
-    placement.image_id.hash(&mut hasher);
-    placement.placement_id.hash(&mut hasher);
+    "client.surface".hash(&mut hasher);
+    scope.hash(&mut hasher);
+    source.hash(&mut hasher);
+    piece.hash(&mut hasher);
+    logical_id.hash(&mut hasher);
     1 + ((hasher.finish() as u32) % 900_000)
 }
 
@@ -410,7 +321,7 @@ fn append_placement_controls(control: &mut Vec<u8>, clipped: ClippedPlacement) {
     }
 }
 
-fn clipped_placement(placement: &HostPlacement) -> Option<(ClippedPlacement, u32)> {
+fn clipped_placement<K>(placement: &Placement<K>) -> Option<(ClippedPlacement, u32)> {
     if placement.area.width == 0 || placement.area.height == 0 {
         tracing::debug!(
             area_w = placement.area.width,
@@ -581,7 +492,7 @@ fn image_signature(placement: &HostPlacement, format_code: u32) -> ImageSignatur
         image_height: placement.placement.image_height,
         format_code,
         data_len: placement.placement.data_len,
-        data_fingerprint: placement.placement.data_fingerprint,
+        data_version: placement.placement.data_version,
     }
 }
 
@@ -594,7 +505,7 @@ fn image_signature_from_descriptor(
         image_height: descriptor.image_height,
         format_code,
         data_len: descriptor.data_len,
-        data_fingerprint: descriptor.data_fingerprint,
+        data_version: descriptor.data_version,
     }
 }
 
@@ -616,18 +527,26 @@ pub(crate) fn write_kitty_data(
     control: &str,
     data: &[u8],
 ) -> std::io::Result<()> {
+    let mut encoded = [0u8; KITTY_CHUNK_BYTES / 3 * 4];
     let mut chunks = data.chunks(KITTY_CHUNK_BYTES).peekable();
-    let Some(first) = chunks.next() else {
-        return Ok(());
-    };
-    let more = if chunks.peek().is_some() { 1 } else { 0 };
-    let encoded = base64::engine::general_purpose::STANDARD.encode(first);
-    write!(out, "\x1b_G{control},m={more};{encoded}\x1b\\")?;
-
+    let mut header = control;
     while let Some(chunk) = chunks.next() {
-        let more = if chunks.peek().is_some() { 1 } else { 0 };
-        let encoded = base64::engine::general_purpose::STANDARD.encode(chunk);
-        write!(out, "\x1b_Gm={more};{encoded}\x1b\\")?;
+        let len = base64::engine::general_purpose::STANDARD
+            .encode_slice(chunk, &mut encoded)
+            .map_err(std::io::Error::other)?;
+        out.write_all(b"\x1b_G")?;
+        if !header.is_empty() {
+            out.write_all(header.as_bytes())?;
+            out.write_all(b",")?;
+            header = "";
+        }
+        out.write_all(if chunks.peek().is_some() {
+            b"m=1;"
+        } else {
+            b"m=0;"
+        })?;
+        out.write_all(&encoded[..len])?;
+        out.write_all(b"\x1b\\")?;
     }
     Ok(())
 }
@@ -635,15 +554,12 @@ pub(crate) fn write_kitty_data(
 fn terminal_image_needs_data(
     pane_id: PaneId,
     descriptor: KittyImageDescriptor,
-    delivered_images: &HashMap<HostSourceKey, ImageSignature>,
-    requested_images: &mut HashSet<(HostSourceKey, ImageSignature)>,
+    delivered_images: &HashMap<TerminalSource, ImageSignature>,
+    requested_images: &mut HashSet<(TerminalSource, ImageSignature)>,
 ) -> bool {
     let format_code = kitty_format_code(descriptor.format);
     let signature = image_signature_from_descriptor(descriptor, format_code);
-    let source = HostSourceKey::Terminal {
-        pane_id,
-        image_id: descriptor.image_id,
-    };
+    let source = (pane_id, descriptor.image_id);
     delivered_images.get(&source).copied() != Some(signature)
         && requested_images.insert((source, signature))
 }
@@ -651,6 +567,31 @@ fn terminal_image_needs_data(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inline_chunks_match_kitty_wire_format_without_per_chunk_allocations() {
+        const CONTROL: &str = "a=t,t=d,f=32,i=7,q=2";
+        for len in [0, 1, 3071, 3072, 3073, 6144, 6146] {
+            let data = (0..len).map(|i| i as u8).collect::<Vec<_>>();
+            let mut expected = Vec::new();
+            for (i, chunk) in data.chunks(3072).enumerate() {
+                let header = if i == 0 {
+                    format!("{CONTROL},")
+                } else {
+                    String::new()
+                };
+                let more = usize::from((i + 1) * 3072 < len);
+                let payload = base64::engine::general_purpose::STANDARD.encode(chunk);
+                write!(expected, "\x1b_G{header}m={more};{payload}\x1b\\").unwrap();
+            }
+            let mut actual = Vec::with_capacity(expected.len());
+            let (_, allocations) = crate::vt::test_allocations::count(|| {
+                write_kitty_data(&mut actual, CONTROL, &data).unwrap();
+            });
+            assert_eq!(actual, expected);
+            assert_eq!(allocations, 0);
+        }
+    }
 
     #[test]
     fn updates_share_one_upload_across_placements() {
@@ -666,7 +607,7 @@ mod tests {
             first.placement.data = Some(Arc::clone(&data));
             let mut second = test_placement(3, 0);
             second.placement = first.placement.clone();
-            second.placement.placement_id += 1;
+            second.key.1 += 1;
             let placements = [first, second];
             let mut cache = HostGraphicsCache::default();
             let output = encode_graphics_output(&mut cache, &placements);
@@ -686,17 +627,12 @@ mod tests {
 
     fn test_placement(viewport_col: i32, viewport_row: i32) -> HostPlacement {
         HostPlacement {
-            pane_id: PaneId::from_raw(1),
-            host_image_id: None,
             area: Rect::new(0, 0, 20, 10),
             cell_size: HostCellSize {
                 width_px: 10,
                 height_px: 10,
             },
-            source_key: HostSourceKey::Terminal {
-                pane_id: PaneId::from_raw(1),
-                image_id: 7,
-            },
+            key: (77, 3),
             scrollback_offset: 0,
             placement: KittyImagePlacement {
                 image_id: 7,
@@ -708,7 +644,7 @@ mod tests {
                 image_height: 30,
                 format: KittyImageFormat::Rgba,
                 data_len: 30 * 30 * 4,
-                data_fingerprint: 42,
+                data_version: 42,
                 data: Some(Arc::new(vec![255; 30 * 30 * 4])),
                 render: crate::vt::KittyPlacementRenderInfo {
                     native_size: false,
@@ -741,18 +677,15 @@ mod tests {
     }
 
     #[test]
-    fn terminal_placement_id_preserves_legacy_identity() {
-        let placement = test_placement(0, 0);
-        let mut legacy = DefaultHasher::new();
-        placement.pane_id.raw().hash(&mut legacy);
-        placement.placement.image_id.hash(&mut legacy);
-        placement.placement.placement_id.hash(&mut legacy);
-        let expected = 1 + ((legacy.finish() as u32) % 900_000);
-
-        assert_eq!(
-            host_placement_id(&placement.source_key, &placement.placement),
-            expected
-        );
+    fn surface_placement_ids_preserve_piece_identity() {
+        let source = crate::protocol::GraphicsSource {
+            pane_id: "t1".into(),
+            image_id: 7,
+        };
+        let id = host_placement_id("session", &source, 1, 3);
+        assert_ne!(id, host_placement_id("session", &source, 2, 3));
+        assert_ne!(id, host_placement_id("session", &source, 1, 4));
+        assert_ne!(id, host_placement_id("other", &source, 1, 3));
     }
 
     #[test]
@@ -831,16 +764,11 @@ mod tests {
 
     #[test]
     fn changed_image_without_data_keeps_the_previous_image() {
-        // Client surfaces keep one host image id per source across revisions.
-        let placement = || {
-            let mut placement = test_placement(0, 0);
-            placement.host_image_id = Some(77);
-            placement
-        };
+        let placement = || test_placement(0, 0);
         let mut cache = HostGraphicsCache::default();
         let _ = encode_graphics_output(&mut cache, &[placement()]);
         let mut pending = placement();
-        pending.placement.data_fingerprint = 43;
+        pending.placement.data_version = 43;
         pending.placement.data = None;
         let images = cache.images.clone();
         let placements = cache.placements.clone();
@@ -891,18 +819,16 @@ mod tests {
         let terminal = |id| {
             let mut placement = test_placement(0, 0);
             placement.placement.image_id = id;
-            placement.placement.data_fingerprint = u64::from(id);
-            placement.source_key = HostSourceKey::Terminal {
-                pane_id: placement.pane_id,
-                image_id: id,
-            };
+            placement.placement.data_version = u64::from(id);
+            placement.key.0 = id;
             placement
         };
-        let second = terminal(99).source_key;
+        let second = terminal(99).key;
         let mut cache = HostGraphicsCache::default();
         for id in 1..=3 {
             let _ = encode_graphics_output(&mut cache, &[terminal(id), terminal(99)]);
-            assert!(cache.sources.contains_key(&second));
+            assert!(cache.images.contains_key(&second.0));
+            assert!(cache.placements.contains_key(&second));
         }
     }
 
@@ -916,7 +842,7 @@ mod tests {
             image_height: 2234,
             format: KittyImageFormat::Rgba,
             data_len: 3456 * 2234 * 4,
-            data_fingerprint: 42,
+            data_version: 42,
         };
         let mut requested = HashSet::new();
         assert!(terminal_image_needs_data(
@@ -935,10 +861,7 @@ mod tests {
         ));
 
         let signature = image_signature_from_descriptor(descriptor, 32);
-        let source = HostSourceKey::Terminal {
-            pane_id,
-            image_id: descriptor.image_id,
-        };
+        let source = (pane_id, descriptor.image_id);
         let delivered = HashMap::from([(source, signature)]);
         let mut requested = HashSet::new();
         assert!(!terminal_image_needs_data(
@@ -948,7 +871,7 @@ mod tests {
             &mut requested,
         ));
         let mut changed = descriptor;
-        changed.data_fingerprint += 1;
+        changed.data_version += 1;
         assert!(terminal_image_needs_data(
             pane_id,
             changed,

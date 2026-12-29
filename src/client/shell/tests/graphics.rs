@@ -13,7 +13,7 @@ fn image(pane_id: &str, x: u16, y: u16, id: u32) -> (GraphicsAsset, GraphicsPlac
         image_height: 1,
         format: GraphicsFormat::Rgba,
         data_len: 4,
-        data_fingerprint: u64::from(id),
+        data_version: u64::from(id),
     };
     (
         GraphicsAsset {

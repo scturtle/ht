@@ -8,7 +8,7 @@ use ratatui::layout::Rect;
 
 use super::{
     clipped_placement, encode_graphics_output, source_span, HostCellSize, HostGraphicsCache,
-    HostPlacement, HostSourceKey, ImageSignature,
+    HostPlacement, ImageSignature,
 };
 use crate::layout::PaneId;
 #[cfg(test)]
@@ -181,7 +181,6 @@ impl GridPiece {
 #[derive(Debug, Default)]
 pub(crate) struct ClientState {
     scope: String,
-    scene: GraphicsScene,
     display_scene: GraphicsScene,
     assets: HashMap<GraphicsAssetKey, Arc<Vec<u8>>>,
     host: HostGraphicsCache,
@@ -229,13 +228,11 @@ pub(crate) fn collect_scene_with_limit(
     if !cell_size.is_known() {
         return (GraphicsScene::default(), DeliveryCache::default());
     }
-    let mut public_ids = HashMap::new();
     let mut public_panes = HashMap::new();
     // The original mapped every pane of the workspace, not only the ones the
     // composed surface draws: offscreen retention needs the hidden ones too.
     for pane in surface.iter().chain(retained) {
         public_panes.insert(pane.public_id, pane.id);
-        public_ids.entry(pane.id).or_insert(pane.public_id);
     }
 
     // Reconstruct the small source-signature index expected by the collector.
@@ -245,19 +242,13 @@ pub(crate) fn collect_scene_with_limit(
     for key in &delivered.assets {
         let signature = image_signature_from_asset(key);
         if let Some(pane_id) = public_panes.get(key.source.pane_id.as_str()) {
-            delivered_terminal_images.insert(
-                HostSourceKey::Terminal {
-                    pane_id: *pane_id,
-                    image_id: key.source.image_id,
-                },
-                signature,
-            );
+            delivered_terminal_images.insert((*pane_id, key.source.image_id), signature);
         }
     }
     let host_placements = super::collect_visible_placements(
         surface
             .iter()
-            .map(|pane| (pane.id, pane.inner_rect, pane.terminal)),
+            .map(|pane| (pane.id, pane.public_id, pane.inner_rect, pane.terminal)),
         cell_size,
         &delivered_terminal_images,
     );
@@ -268,18 +259,12 @@ pub(crate) fn collect_scene_with_limit(
         if placements.len() == placement_limit.min(MAX_SURFACE_GRAPHICS_PLACEMENTS) {
             break;
         }
-        let HostSourceKey::Terminal { image_id, .. } = &placement.source_key else {
-            continue;
-        };
         let Some((clipped, _)) = clipped_placement(&placement) else {
             continue;
         };
-        let Some(&pane_id) = public_ids.get(&placement.pane_id) else {
-            continue;
-        };
         let source = GraphicsSource {
-            pane_id: pane_id.to_owned(),
-            image_id: *image_id,
+            pane_id: placement.key.to_owned(),
+            image_id: placement.placement.image_id,
         };
         let asset = asset_key(source, &placement.placement);
         if let Some(data) = placement.placement.data {
@@ -321,7 +306,7 @@ pub(crate) fn collect_scene_with_limit(
     };
     let mut assets = Vec::new();
     let mut available = asset_data.into_iter().collect::<Vec<_>>();
-    available.sort_by_key(|(key, _)| format!("{:?}", key.source));
+    available.sort_by_cached_key(|(key, _)| format!("{:?}", key.source));
     let mut payload_bytes = 0usize;
     for (key, data) in available {
         if next.assets.contains(&key) {
@@ -345,8 +330,9 @@ pub(crate) fn collect_scene_with_limit(
         });
         next.assets.insert(key);
     }
-    assets.sort_by_key(|asset| format!("{:?}", asset.key.source));
-    placements.sort_by_key(|placement| {
+    // Assets already follow the order of available. Cache the existing
+    // source ordering once per placement, not on every sort comparison.
+    placements.sort_by_cached_key(|placement| {
         (
             format!("{:?}", placement.asset.source),
             placement.logical_placement_id,
@@ -408,11 +394,11 @@ fn offscreen_assets(
             .iter()
             .map(|key| key.source.image_id)
             .collect::<Vec<_>>();
-        for (key, fingerprint) in keys
+        for (key, version) in keys
             .into_iter()
-            .zip(pane.terminal.kitty_image_fingerprints(&image_ids))
+            .zip(pane.terminal.kitty_image_versions(&image_ids))
         {
-            if fingerprint == Some(key.data_fingerprint) {
+            if version == Some(key.data_version) {
                 live.insert(key);
             }
         }
@@ -440,7 +426,7 @@ fn asset_key(source: GraphicsSource, placement: &KittyImagePlacement) -> Graphic
         image_height: placement.image_height,
         format: placement.format,
         data_len: placement.data_len as u64,
-        data_fingerprint: placement.data_fingerprint,
+        data_version: placement.data_version,
     }
 }
 
@@ -450,7 +436,7 @@ impl ClientState {
     }
 
     fn image_id(&self, key: &GraphicsAssetKey) -> u32 {
-        native_host_image_id(&self.scope, key)
+        native_host_image_id(&self.scope, &key.source)
     }
 
     pub(crate) fn set_scope(&mut self, scope: &str) {
@@ -458,7 +444,6 @@ impl ClientState {
             return;
         }
         self.scope = scope.to_owned();
-        self.scene = GraphicsScene::default();
         self.display_scene = GraphicsScene::default();
         self.assets.clear();
         self.stale_images.clear();
@@ -474,23 +459,22 @@ impl ClientState {
         }
     }
 
-    pub(crate) fn set_scene(&mut self, mut scene: GraphicsScene) {
-        let placed = scene
-            .placements
-            .iter()
-            .map(|placement| placement.asset.clone())
-            .collect::<HashSet<_>>();
-        for asset in std::mem::take(&mut scene.assets) {
-            if asset.data.len() as u64 == asset.key.data_len && placed.contains(&asset.key) {
-                self.assets.insert(asset.key, asset.data);
+    pub(crate) fn set_scene(&mut self, mut next: GraphicsScene) {
+        if next == self.display_scene {
+            return;
+        }
+        if !next.assets.is_empty() {
+            let placed = next
+                .placements
+                .iter()
+                .map(|p| &p.asset)
+                .collect::<HashSet<_>>();
+            for asset in std::mem::take(&mut next.assets) {
+                if asset.data.len() as u64 == asset.key.data_len && placed.contains(&asset.key) {
+                    self.assets.insert(asset.key, asset.data);
+                }
             }
         }
-        self.scene = scene;
-        self.refresh_display_scene();
-    }
-
-    fn refresh_display_scene(&mut self) {
-        let mut next = self.scene.clone();
         let previous_placements = self
             .display_scene
             .placements
@@ -565,15 +549,9 @@ impl ClientState {
             .map(|key| self.image_id(key))
             .collect::<Vec<_>>();
         self.stale_images.extend(stale);
-        let owned = self
-            .scene
-            .placements
-            .iter()
-            .map(|p| &p.asset)
-            .chain(self.scene.retained_assets.iter())
-            .chain(desired.iter().copied())
-            .collect::<HashSet<_>>();
-        self.assets.retain(|key, _| owned.contains(key));
+        // Fallback swaps only keys whose bytes are missing. The resolved
+        // scene therefore covers every asset we can actually own.
+        self.assets.retain(|key, _| desired.contains(key));
         self.display_scene = next;
     }
 
@@ -591,7 +569,6 @@ impl ClientState {
                 super::encode_delete_image(&mut bytes, image_id);
             }
             self.host.placements.retain(|(id, _), _| *id != image_id);
-            self.host.sources.retain(|_, id| *id != image_id);
             self.host
                 .replayed_placements
                 .retain(|(id, _)| *id != image_id);
@@ -625,7 +602,6 @@ impl ClientState {
                             piece,
                             index as u32,
                         )?;
-                        host.host_image_id = Some(this.image_id(&placement.asset));
                         host.placement.data = this.assets.get(&placement.asset).map(Arc::clone);
                         Some(host)
                     })
@@ -638,11 +614,11 @@ impl ClientState {
     }
 }
 
-fn native_host_image_id(scope: &str, key: &GraphicsAssetKey) -> u32 {
+fn native_host_image_id(scope: &str, source: &GraphicsSource) -> u32 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     scope.hash(&mut hasher);
-    key.source.hash(&mut hasher);
-    // Keep native IDs separate from the direct API namespace.
+    source.hash(&mut hasher);
+    // Keep the existing scoped ID range across image revisions.
     0x4000_0000 | (hasher.finish() as u32 & 0x1fff_ffff)
 }
 
@@ -698,22 +674,19 @@ fn client_host_piece(
         // A different host cell size can put a piece past the last native pixel.
         return None;
     }
-    let source_key = HostSourceKey::ClientSurface {
-        scope: scope.to_owned(),
-        source: placement.asset.source.clone(),
-    };
-    let signature = image_signature_from_asset(&placement.asset);
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    scope.hash(&mut hasher);
-    placement.asset.source.hash(&mut hasher);
-    signature.hash(&mut hasher);
-    let raw = hasher.finish();
-    let pane_id = PaneId::from_raw((raw as u32).max(1));
+    let source = &placement.asset.source;
+    let key = (
+        native_host_image_id(scope, source),
+        super::host_placement_id(
+            scope,
+            source,
+            1 + piece_index,
+            placement.logical_placement_id,
+        ),
+    );
     let cols = piece.cols.min(u32::from(u16::MAX)) as u16;
     let rows = piece.rows.min(u32::from(u16::MAX)) as u16;
     Some(HostPlacement {
-        pane_id,
-        host_image_id: None,
         area: Rect::new(
             origin
                 .0
@@ -727,10 +700,9 @@ fn client_host_piece(
             rows,
         ),
         cell_size,
-        source_key,
+        key,
         placement: KittyImagePlacement {
-            // Only feeds the host placement id, so each piece gets its own.
-            image_id: 1 + piece_index,
+            image_id: source.image_id,
             placement_id: placement.logical_placement_id,
             z: placement.z,
             x_offset: if piece.col == 0 {
@@ -747,7 +719,7 @@ fn client_host_piece(
             image_height: placement.asset.image_height,
             format: placement.asset.format,
             data_len: usize::try_from(placement.asset.data_len).unwrap_or(usize::MAX),
-            data_fingerprint: placement.asset.data_fingerprint,
+            data_version: placement.asset.data_version,
             data: None,
             render: KittyPlacementRenderInfo {
                 native_size: placement.native_size,
@@ -781,7 +753,7 @@ fn image_signature_from_asset(key: &GraphicsAssetKey) -> ImageSignature {
         image_height: key.image_height,
         format_code: super::kitty_format_code(key.format),
         data_len: usize::try_from(key.data_len).unwrap_or(usize::MAX),
-        data_fingerprint: key.data_fingerprint,
+        data_version: key.data_version,
     }
 }
 
