@@ -19,8 +19,7 @@ ROOT = HERE.parents[1]
 CACHE = ROOT / ".local/hc"
 
 # The pinned Core bundle vendors libghostty-vt from before 1.0 and needs exactly
-# Zig 0.16; Herdr's own vendored tree is on 1.0 and needs 0.17. Core therefore
-# ignores the caller's ZIG and always uses the sibling 0.16 checkout.
+# Zig 0.16. Ignore the caller's ZIG and always use that checkout.
 CORE_ZIG = ROOT / ".local/toolchain/zig/0.16.0/zig"
 
 

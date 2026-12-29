@@ -23,6 +23,8 @@ pub(crate) use text::{
 };
 
 #[cfg(test)]
+mod history_profile;
+#[cfg(test)]
 mod migration_tests;
 
 #[cfg(test)]
@@ -69,8 +71,8 @@ pub(crate) struct TerminalReadSnapshot {
     pub truncated: bool,
 }
 
-pub(crate) struct GhosttyPaneTerminal {
-    pub(super) core: Mutex<GhosttyPaneCore>,
+pub(crate) struct PaneTerminal {
+    pub(super) core: Mutex<PaneCore>,
     #[cfg(test)]
     pub(super) scroll_metrics_reads: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
@@ -78,12 +80,11 @@ pub(crate) struct GhosttyPaneTerminal {
     pending_pty_responses: Arc<Mutex<Vec<Bytes>>>,
 }
 
-pub(crate) struct GhosttyPaneCore {
+pub(crate) struct PaneCore {
     #[cfg(test)]
     pub dirty_collection_hook: Option<Box<dyn FnOnce() + Send>>,
-    pub terminal: crate::ghostty::Terminal,
-    key_encoder: crate::ghostty::KeyEncoder,
-    pub render_state: crate::ghostty::RenderState,
+    pub terminal: crate::vt::Terminal,
+    pub render_state: crate::vt::RenderState,
     theme: ThemeState,
     pub default_color_event_tracker: DefaultColorEventTracker,
     c1_xtgettcap_tracker: C1XtgettcapQueryTracker,
@@ -91,41 +92,34 @@ pub(crate) struct GhosttyPaneCore {
     decscusr_tracker: DecscusrTracker,
 }
 
-impl GhosttyPaneTerminal {
-    pub fn new(mut terminal: crate::ghostty::Terminal) -> std::io::Result<Self> {
+impl PaneTerminal {
+    pub fn new(mut terminal: crate::vt::Terminal) -> Self {
         // The parser must store kitty images; without this it consumes the
         // sequences but retains no image.
-        terminal
-            .enable_kitty_graphics()
-            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        terminal.enable_kitty_graphics();
         let pending_pty_responses = Arc::new(Mutex::new(Vec::new()));
         let callback_responses = pending_pty_responses.clone();
-        terminal
-            .set_write_pty_callback(move |bytes| {
-                if let Ok(mut responses) = callback_responses.lock() {
-                    responses.push(Bytes::copy_from_slice(bytes));
-                }
-            })
-            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        terminal.set_write_pty_callback(move |bytes| {
+            if let Ok(mut responses) = callback_responses.lock() {
+                responses.push(Bytes::copy_from_slice(bytes));
+            }
+        });
 
-        let render_state =
-            crate::ghostty::RenderState::new().map_err(|e| std::io::Error::other(e.to_string()))?;
+        let render_state = crate::vt::RenderState::default();
         // Callers pass a terminal with unset default colors, so an updated render
         // state would report the same baseline as an empty one. Updating here would
         // build a cell snapshot at the spawn size, which hidden panes keep alive.
-        let initial_colors = render_state.colors().ok();
-        let initial_default_foreground = initial_colors.map(|colors| colors.foreground);
-        let initial_default_background = initial_colors.map(|colors| colors.background);
-        Ok(Self {
+        let initial_default_foreground = Some(render_state.colors().foreground);
+        let initial_default_background = Some(render_state.colors().background);
+        Self {
             #[cfg(test)]
             scroll_metrics_reads: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             detection_text_reads: std::sync::atomic::AtomicUsize::new(0),
-            core: Mutex::new(GhosttyPaneCore {
+            core: Mutex::new(PaneCore {
                 #[cfg(test)]
                 dirty_collection_hook: None,
                 terminal,
-                key_encoder: crate::ghostty::KeyEncoder::new().map_err(std::io::Error::other)?,
                 render_state,
                 theme: ThemeState {
                     initial_foreground: initial_default_foreground,
@@ -138,6 +132,6 @@ impl GhosttyPaneTerminal {
                 decscusr_tracker: DecscusrTracker::default(),
             }),
             pending_pty_responses,
-        })
+        }
     }
 }

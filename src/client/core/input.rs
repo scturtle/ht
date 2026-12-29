@@ -1,4 +1,4 @@
-//! Same semantic input and Ghostty encoders as pane input, without a PTY writer.
+//! Same semantic input and qwertty encoders as pane input, without a PTY writer.
 use super::{view::View, CoreEvent};
 use crate::input::TerminalKey;
 use crate::protocol::PaneInput;

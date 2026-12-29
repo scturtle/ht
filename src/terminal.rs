@@ -3,7 +3,7 @@
 
 use bytes::Bytes;
 
-/// Ghostty and the ANSI writer must agree on the two cells occupied by this pair.
+/// qwertty and the ANSI writer must agree on the two cells occupied by this pair.
 pub(crate) fn is_halfwidth_katakana_voiced_grapheme(symbol: &str) -> bool {
     let mut chars = symbol.chars();
     matches!(chars.next(), Some('\u{ff66}'..='\u{ff9d}'))

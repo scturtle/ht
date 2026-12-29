@@ -1,5 +1,5 @@
 // Compatibility for legacy raw-C1 XTGETTCAP only. Ordinary ESC P ... ESC \
-// requests are answered exclusively by libghostty. Keep bytes untouched: C1
+// requests are answered exclusively by the VT engine. Keep bytes untouched: C1
 // normalization across the stream could corrupt UTF-8 or binary string payloads.
 use bytes::Bytes;
 
@@ -218,7 +218,7 @@ fn xtgettcap_response(cap_hex: &[u8]) -> Option<Bytes> {
 }
 
 fn xtgettcap_value(cap_hex: &[u8]) -> Option<Option<&'static [u8]>> {
-    // Mirror only the Ghostty terminfo capabilities that this pane path can stand behind.
+    // Mirror only the qwertty terminfo capabilities that this pane path can stand behind.
     match cap_hex {
         b"5463" => Some(None),
         b"524742" => Some(Some(b"8")),

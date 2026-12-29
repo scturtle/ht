@@ -5,7 +5,7 @@ use super::*;
 use crate::protocol::CellData;
 
 struct Harness {
-    pane: GhosttyPaneTerminal,
+    pane: PaneTerminal,
     width: u16,
     height: u16,
     effects: Effects,
@@ -22,7 +22,7 @@ struct Effects {
 struct Observation {
     geometry: (u16, u16),
     cells: Vec<CellData>,
-    text_rows: Vec<crate::ghostty::ScreenTextRow>,
+    text_rows: Vec<crate::vt::ScreenTextRow>,
     links: Vec<((u16, u16), String, String)>,
     cursor: TerminalCursorState,
     input: InputState,
@@ -33,9 +33,9 @@ struct Observation {
 
 impl Harness {
     fn new(width: u16, height: u16) -> Self {
-        let terminal = crate::ghostty::Terminal::new(width, height, 256).unwrap();
+        let terminal = crate::vt::Terminal::new(width, height, 256).unwrap();
         Self {
-            pane: GhosttyPaneTerminal::new(terminal).unwrap(),
+            pane: PaneTerminal::new(terminal),
             width,
             height,
             effects: Effects::default(),
@@ -314,17 +314,10 @@ fn sparse_dirty_patches_preserve_coordinates_and_clipped_rows() {
         assert!(patch.rows.iter().all(|(_, cells)| cells.len() == 8));
 
         let core = terminal.pane.core.lock().unwrap();
-        let mut iterator = crate::ghostty::RowIterator::new().unwrap();
-        let mut rows = core
-            .render_state
-            .populate_row_iterator(&mut iterator)
-            .unwrap();
-        let mut y = 0;
-        while rows.next() {
-            assert_eq!(rows.dirty().unwrap(), height == 3 && y == 4);
-            y += 1;
+        assert_eq!(core.render_state.rows().len(), 6);
+        for (y, row) in core.render_state.rows().enumerate() {
+            assert_eq!(row.dirty(), height == 3 && y == 4);
         }
-        assert_eq!(y, 6);
     }
 }
 
@@ -339,19 +332,12 @@ fn dirty_patch_fallback_keeps_previously_collected_rows_dirty() {
         TerminalDirtyPatchOutcome::Fallback
     ));
     let core = terminal.pane.core.lock().unwrap();
-    let mut iterator = crate::ghostty::RowIterator::new().unwrap();
-    let mut rows = core
+    let dirty: Vec<_> = core
         .render_state
-        .populate_row_iterator(&mut iterator)
-        .unwrap();
-    let mut dirty = Vec::new();
-    let mut y = 0;
-    while rows.next() {
-        if rows.dirty().unwrap() {
-            dirty.push(y);
-        }
-        y += 1;
-    }
+        .rows()
+        .enumerate()
+        .filter_map(|(y, row)| row.dirty().then_some(y))
+        .collect();
     assert_eq!(dirty, vec![1, 4]);
 }
 

@@ -425,7 +425,7 @@ mod setup {
 
         let guard = refresh_test_guard(true);
         let shift_enter = TerminalKey::new(KeyCode::Enter, KeyModifiers::SHIFT);
-        // libghostty stands in for the host terminal. `reset` models a host
+        // qwertty stands in for the host terminal. `reset` models a host
         // that lost its modes, like a reloaded VS Code window (#4985).
         for reset in [false, true] {
             let host = crate::pane::testing::Screen::new(80, 24);
@@ -457,18 +457,18 @@ mod setup {
     #[test]
     fn host_keyboard_protocol_refresh_keeps_the_outer_mode_across_repeated_refreshes() {
         let guard = refresh_test_guard(true);
-        let mut host = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
+        let mut host = crate::vt::Terminal::new(80, 24, 0).unwrap();
         // Something outside Herdr (a shell or wrapper) already set its own mode.
         host.write(b"\x1b[>1u");
         // Herdr's setup push.
         host.write(b"\x1b[>31u");
         for focus in [false, true, false] {
             host.write(&refresh_bytes(&guard, focus));
-            assert_eq!(host.kitty_keyboard_flags().unwrap(), 31);
+            assert_eq!(host.kitty_keyboard_flags(), 31);
         }
         // Herdr's one exit pop restores exactly the outer mode.
         host.write(b"\x1b[<1u");
-        assert_eq!(host.kitty_keyboard_flags().unwrap(), 1);
+        assert_eq!(host.kitty_keyboard_flags(), 1);
     }
 }
 
@@ -849,13 +849,13 @@ mod restore {
             restore_terminal_state_with(&mut bytes, keyboard, |_| Ok(()), || Ok(())).unwrap();
             assert_eq!(occurrences(&bytes, KEYBOARD_POP), usize::from(keyboard));
             assert_eq!(occurrences(&bytes, b"\x1b[>4;0m"), 0);
-            let mut host = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
+            let mut host = crate::vt::Terminal::new(80, 24, 0).unwrap();
             host.write(b"\x1b[>1u"); // Outer shell/wrapper.
             if keyboard {
                 host.write(b"\x1b[>31u"); // Herdr's one stack entry.
             }
             host.write(&bytes);
-            assert_eq!(host.kitty_keyboard_flags().unwrap(), 1);
+            assert_eq!(host.kitty_keyboard_flags(), 1);
         }
     }
 

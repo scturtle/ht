@@ -5,16 +5,16 @@ use bytes::Bytes;
 
 use crate::terminal::osc_rgb_response;
 
-use super::{GhosttyPaneCore, GhosttyPaneTerminal};
+use super::{PaneCore, PaneTerminal};
 use crate::pane::{
     osc::{DefaultColorEvent, DefaultColorQuery, DefaultColorTrackedEvent},
     xtgettcap::C1XtgettcapResponse,
 };
 
-impl GhosttyPaneTerminal {
+impl PaneTerminal {
     pub(super) fn write_pty_bytes_with_ordered_responses(
         &self,
-        core: &mut GhosttyPaneCore,
+        core: &mut PaneCore,
         bytes: &[u8],
         default_color_events: Vec<DefaultColorTrackedEvent>,
         in_progress_default_color_event: Option<DefaultColorEvent>,
@@ -44,31 +44,28 @@ impl GhosttyPaneTerminal {
                     written = prefix_end;
                 }
             }
-            let mut libghostty_responses = Vec::new();
+            let mut vt_responses = Vec::new();
             if end_offset > written {
                 core.terminal.write(&bytes[written..end_offset]);
-                libghostty_responses = self.drain_pending_pty_responses();
+                vt_responses = self.drain_pending_pty_responses();
                 written = end_offset;
             }
             match event {
                 OrderedColorOrC1Event::Color(event) => {
                     let replacement = respond_to_default_color_event(core, event.event);
                     if replacement.is_some() {
-                        remove_last_matching_libghostty_color_reply(
-                            &mut libghostty_responses,
-                            event.event,
-                        );
+                        remove_last_matching_vt_color_reply(&mut vt_responses, event.event);
                     }
-                    terminal_responses.extend(libghostty_responses);
+                    terminal_responses.extend(vt_responses);
                     terminal_responses.extend(replacement);
                 }
                 OrderedColorOrC1Event::C1(response) => {
                     if response.suppress_native {
-                        libghostty_responses.retain(|reply| {
+                        vt_responses.retain(|reply| {
                             !reply.starts_with(b"\x1bP1+r") && !reply.starts_with(b"\x1bP0+r")
                         });
                     }
-                    terminal_responses.extend(libghostty_responses);
+                    terminal_responses.extend(vt_responses);
                     if !response.suppress_native {
                         terminal_responses.push(response.bytes);
                     }
@@ -78,13 +75,13 @@ impl GhosttyPaneTerminal {
 
         if written < bytes.len() {
             core.terminal.write(&bytes[written..]);
-            let mut libghostty_responses = self.drain_pending_pty_responses();
+            let mut vt_responses = self.drain_pending_pty_responses();
             if let Some(event) = in_progress_default_color_event {
                 if default_color_event_response(core, event).is_some() {
-                    remove_last_matching_libghostty_color_reply(&mut libghostty_responses, event);
+                    remove_last_matching_vt_color_reply(&mut vt_responses, event);
                 }
             }
-            terminal_responses.extend(libghostty_responses);
+            terminal_responses.extend(vt_responses);
         }
     }
 
@@ -110,19 +107,16 @@ impl OrderedColorOrC1Event {
     }
 }
 
-fn remove_last_matching_libghostty_color_reply(
-    responses: &mut Vec<Bytes>,
-    event: DefaultColorEvent,
-) {
+fn remove_last_matching_vt_color_reply(responses: &mut Vec<Bytes>, event: DefaultColorEvent) {
     if let Some(index) = responses
         .iter()
-        .rposition(|response| is_matching_libghostty_color_reply(response, event))
+        .rposition(|response| is_matching_vt_color_reply(response, event))
     {
         responses.remove(index);
     }
 }
 
-fn is_matching_libghostty_color_reply(response: &Bytes, event: DefaultColorEvent) -> bool {
+fn is_matching_vt_color_reply(response: &Bytes, event: DefaultColorEvent) -> bool {
     let prefix = match event {
         DefaultColorEvent::Query(query) => format!("\x1b]{};rgb:", query.osc_number()),
         DefaultColorEvent::PaletteQuery(index) => format!("\x1b]4;{index};rgb:"),
@@ -132,10 +126,7 @@ fn is_matching_libghostty_color_reply(response: &Bytes, event: DefaultColorEvent
         && (response.ends_with(b"\x07") || response.ends_with(b"\x1b\\"))
 }
 
-fn respond_to_default_color_event(
-    core: &mut GhosttyPaneCore,
-    event: DefaultColorEvent,
-) -> Option<Bytes> {
+fn respond_to_default_color_event(core: &mut PaneCore, event: DefaultColorEvent) -> Option<Bytes> {
     match event {
         DefaultColorEvent::Query(_) | DefaultColorEvent::PaletteQuery(_) => {
             default_color_event_response(core, event)
@@ -153,10 +144,7 @@ fn respond_to_default_color_event(
     }
 }
 
-fn default_color_event_response(
-    core: &mut GhosttyPaneCore,
-    event: DefaultColorEvent,
-) -> Option<Bytes> {
+fn default_color_event_response(core: &mut PaneCore, event: DefaultColorEvent) -> Option<Bytes> {
     match event {
         DefaultColorEvent::Query(query) => default_color_query_response(query, core),
         DefaultColorEvent::PaletteQuery(index) => palette_color_query_response(index, core),
@@ -164,16 +152,13 @@ fn default_color_event_response(
     }
 }
 
-fn default_color_query_response(
-    query: DefaultColorQuery,
-    core: &mut GhosttyPaneCore,
-) -> Option<Bytes> {
+fn default_color_query_response(query: DefaultColorQuery, core: &mut PaneCore) -> Option<Bytes> {
     let color = match query {
         DefaultColorQuery::Foreground if !core.theme.child_foreground_changed => {
-            core.theme.host.foreground.map(host_theme_color_to_ghostty)
+            core.theme.host.foreground.map(host_theme_color_to_vt)
         }
         DefaultColorQuery::Background if !core.theme.child_background_changed => {
-            core.theme.host.background.map(host_theme_color_to_ghostty)
+            core.theme.host.background.map(host_theme_color_to_vt)
         }
         DefaultColorQuery::Cursor => cursor_color_query_color(core),
         _ => None,
@@ -186,32 +171,28 @@ fn default_color_query_response(
     ))
 }
 
-fn cursor_color_query_color(core: &mut GhosttyPaneCore) -> Option<crate::ghostty::RgbColor> {
+fn cursor_color_query_color(core: &mut PaneCore) -> Option<crate::vt::RgbColor> {
     let host_foreground = core.theme.host.foreground;
     let child_foreground_changed = core.theme.child_foreground_changed;
-    core.terminal
-        .effective_cursor_color()
-        .ok()
-        .flatten()
-        .or_else(|| {
-            if child_foreground_changed {
-                core.terminal.effective_foreground_color().ok().flatten()
-            } else {
-                host_foreground
-                    .map(host_theme_color_to_ghostty)
-                    .or_else(|| core.terminal.effective_foreground_color().ok().flatten())
-            }
-        })
+    core.terminal.effective_cursor_color().or_else(|| {
+        if child_foreground_changed {
+            core.terminal.effective_foreground_color()
+        } else {
+            host_foreground
+                .map(host_theme_color_to_vt)
+                .or_else(|| core.terminal.effective_foreground_color())
+        }
+    })
 }
 
-fn palette_color_query_response(index: u8, core: &mut GhosttyPaneCore) -> Option<Bytes> {
-    let GhosttyPaneCore {
+fn palette_color_query_response(index: u8, core: &mut PaneCore) -> Option<Bytes> {
+    let PaneCore {
         terminal,
         render_state,
         ..
     } = core;
-    render_state.update(terminal).ok()?;
-    let colors = render_state.colors().ok()?;
+    render_state.update(terminal);
+    let colors = render_state.colors();
     let color = colors.palette[usize::from(index)];
     Some(osc_rgb_response(
         &format!("4;{index}"),
@@ -221,8 +202,8 @@ fn palette_color_query_response(index: u8, core: &mut GhosttyPaneCore) -> Option
     ))
 }
 
-fn host_theme_color_to_ghostty(color: crate::terminal::RgbColor) -> crate::ghostty::RgbColor {
-    crate::ghostty::RgbColor {
+fn host_theme_color_to_vt(color: crate::terminal::RgbColor) -> crate::vt::RgbColor {
+    crate::vt::RgbColor {
         r: color.r,
         g: color.g,
         b: color.b,

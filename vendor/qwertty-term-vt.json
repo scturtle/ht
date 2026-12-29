@@ -1,0 +1,10 @@
+{
+  "version": "0.5.1",
+  "sha256": "ef47d5ad281fbb0d776f14103283affbbbaaa40cb673628b731aaf3d4f1a14d0",
+  "patches": [
+    "0001-shared-image-storage.patch",
+    "0002-retain-encoded-png.patch",
+    "0003-borrowed-grid-rows.patch",
+    "0004-native-image-size.patch"
+  ]
+}

@@ -1,0 +1,45 @@
+--- a/src/grid_ref.rs
++++ b/src/grid_ref.rs
+@@ -56,6 +56,42 @@
+         unsafe { self.pin.read().1 }
+     }
+
++    /// Metadata of the physical row containing this cell.
++    pub fn row(&self) -> crate::page::Row {
++        // SAFETY: As in `cell`.
++        unsafe { self.pin.read().0 }
++    }
++
++    /// Cells of this physical row, starting at column zero. An interrupted
++    /// reflow can leave a page narrower than the target grid.
++    pub fn row_cells(self) -> impl ExactSizeIterator<Item = Self> {
++        // SAFETY: The borrowed page is live, and each new pin is on the
++        // original row, bounded by both the grid and that page's width.
++        let cols = self
++            .pages
++            .cols()
++            .min(unsafe { (*self.pin.node).data.size.cols });
++        (0..cols).map(move |x| {
++            let mut cell = self;
++            cell.pin.x = x;
++            cell
++        })
++    }
++
++    /// Move one physical row, clamping the column to the destination page.
++    pub fn next_row(self) -> Option<Self> {
++        // SAFETY: The borrowed list keeps the node chain live and immutable.
++        let pin = unsafe { self.pin.down(1) }?;
++        Some(Self { pin, ..self })
++    }
++
++    /// Move one physical row, clamping the column to the destination page.
++    pub fn previous_row(self) -> Option<Self> {
++        // SAFETY: As in `next_row`.
++        let pin = unsafe { self.pin.up(1) }?;
++        Some(Self { pin, ..self })
++    }
++
+     pub fn style(&self) -> Style {
+         // SAFETY: As in `cell`.
+         unsafe { self.pin.style() }

@@ -5,26 +5,26 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::{buffer::Buffer, layout::Rect};
 use unicode_width::UnicodeWidthStr;
 
-use super::read::ghostty_cell_symbol;
+use super::read::vt_cell_symbol;
 use super::viewport::cursor_state_from_render_state;
-use super::{GhosttyPaneCore, GhosttyPaneTerminal, TerminalCursorState};
+use super::{PaneCore, PaneTerminal, TerminalCursorState};
 
-impl GhosttyPaneTerminal {
+impl PaneTerminal {
     #[cfg(test)]
     pub fn visible_hyperlinks(&self, area: Rect) -> Vec<((u16, u16), String, String)> {
         self.core
             .lock()
             .ok()
-            .and_then(|mut core| ghostty_visible_hyperlinks(&mut core, area).ok())
+            .and_then(|mut core| vt_visible_hyperlinks(&mut core, area).ok())
             .unwrap_or_default()
     }
 
     pub fn kitty_image_placements_with_data_filter<F>(
         &self,
         needs_data: F,
-    ) -> Vec<crate::ghostty::KittyImagePlacement>
+    ) -> Vec<crate::vt::KittyImagePlacement>
     where
-        F: FnMut(crate::ghostty::KittyImageDescriptor) -> bool,
+        F: FnMut(crate::vt::KittyImageDescriptor) -> bool,
     {
         self.core
             .lock()
@@ -41,7 +41,7 @@ impl GhosttyPaneTerminal {
         self.core
             .lock()
             .ok()
-            .and_then(|core| core.terminal.kitty_image_fingerprints(image_ids).ok())
+            .map(|core| core.terminal.kitty_image_fingerprints(image_ids))
             .unwrap_or_else(|| vec![None; image_ids.len()])
     }
 
@@ -61,110 +61,58 @@ impl GhosttyPaneTerminal {
         let Ok(mut core) = self.core.lock() else {
             return Default::default();
         };
-        if core
-            .terminal
-            .mode_get(crate::ghostty::MODE_SYNCHRONIZED_OUTPUT)
-            .unwrap_or(false)
-        {
+        if core.terminal.mode_get(crate::vt::Mode::SynchronizedOutput) {
             return Default::default();
         }
         let host_theme = core.theme.host;
         let initial_default_foreground = core.theme.initial_foreground;
         let initial_default_background = core.theme.initial_background;
-        let GhosttyPaneCore {
+        let PaneCore {
             terminal,
             render_state,
             decscusr_tracker,
             ..
         } = &mut *core;
-        if render_state.update(terminal).is_err() {
-            return Default::default();
-        }
-        let colors = render_state.colors().ok();
-        let default_bg = colors
-            .and_then(|c| ghostty_default_bg(c.background, host_theme, initial_default_background));
-        let default_fg = colors
-            .and_then(|c| ghostty_default_fg(c.foreground, host_theme, initial_default_foreground));
-        let resolved_fg = colors.map(|c| ghostty_color(c.foreground));
-        let resolved_bg = colors.map(|c| ghostty_color(c.background));
-        let palette_overrides = colors
-            .zip(terminal.default_palette().ok())
-            .and_then(|(colors, default)| PaletteOverrides::new(&colors.palette, &default));
+        render_state.update(terminal);
+        let colors = render_state.colors();
+        let default_bg = vt_default_bg(colors.background, host_theme, initial_default_background);
+        let default_fg = vt_default_fg(colors.foreground, host_theme, initial_default_foreground);
+        let resolved_fg = Some(vt_color(colors.foreground));
+        let resolved_bg = Some(vt_color(colors.background));
+        let palette_overrides = PaletteOverrides::new(&colors.palette, terminal.default_palette());
         let mut links = Vec::new();
-        let mut row_iterator = match crate::ghostty::RowIterator::new() {
-            Ok(iterator) => iterator,
-            Err(_) => return Default::default(),
-        };
-        let mut row_cells = match crate::ghostty::RowCells::new() {
-            Ok(cells) => cells,
-            Err(_) => return Default::default(),
-        };
+        let mut blank = ratatui::buffer::Cell::EMPTY;
+        blank
+            .set_symbol(" ")
+            .set_style(vt_default_style(default_fg, default_bg));
         {
-            let mut rows = match render_state.populate_row_iterator(&mut row_iterator) {
-                Ok(rows) => rows,
-                Err(_) => return Default::default(),
-            };
-            let mut grapheme_bytes = Vec::new();
             let mut symbol_scratch = String::new();
-            let mut blank_style = None;
             let mut y = 0u16;
-            while y < area.height && rows.next() {
-                // Dense application rows should not pay another FFI lookup for
-                // every cell. A scalar tail probe enables the optimization only
-                // where a row has unused trailing space; repopulation resets the
-                // iterator before the actual paint, including column zero.
-                let fast_blank_row = if FAST_BLANKS && area.width > 0 {
-                    rows.populate_cells(&mut row_cells)
-                        .ok()
-                        .is_some_and(|mut probe| {
-                            probe.select(area.width - 1).is_ok()
-                                && probe.is_default_blank().unwrap_or(false)
-                        })
-                } else {
-                    false
-                };
-                let mut cells = match rows.populate_cells(&mut row_cells) {
-                    Ok(cells) => cells,
-                    Err(_) => break,
-                };
+            for row in render_state.rows().take(usize::from(area.height)) {
+                // Probe the tail before checking for blank cells across a whole row.
+                let fast_blank_row = FAST_BLANKS
+                    && area.width > 0
+                    && row
+                        .cells()
+                        .nth(usize::from(area.width - 1))
+                        .is_some_and(|cell| cell.is_default_blank());
                 let mut x = 0u16;
-                while x < area.width && cells.next() {
-                    // Per visible cell: one packed presentation fact replaces
-                    // style/grapheme FFI calls for never-written default blanks.
-                    // Cache only within this locked render, resolving colors via
-                    // the exact full path once (including live default colors).
-                    if fast_blank_row && cells.is_default_blank().unwrap_or(false) {
-                        let style = *blank_style.get_or_insert_with(|| {
-                            ghostty_cell_style(
-                                &cells,
-                                &crate::ghostty::CellBasicData::default(),
-                                default_fg,
-                                default_bg,
-                                resolved_fg,
-                                resolved_bg,
-                                palette_overrides.as_ref(),
-                            )
-                        });
-                        let cell = &mut buf[(area.x + x, area.y + y)];
-                        cell.reset();
-                        cell.set_symbol(" ");
-                        cell.set_style(style);
+                for cell in row.cells().take(usize::from(area.width)) {
+                    // Never-written cells need neither style nor grapheme lookup.
+                    if fast_blank_row && cell.is_default_blank() {
+                        buf[(area.x + x, area.y + y)] = blank.clone();
                         x += 1;
                         continue;
                     }
-                    let basic = cells.basic_data().unwrap_or_default();
+                    let basic = cell.basic_data();
                     // is_default_blank excludes linked cells. Preserve the raw
                     // grapheme for the post-paint check against substitutions.
                     if basic.has_hyperlink {
-                        if let (Ok(Some(uri)), Ok(symbol)) = (
-                            terminal.viewport_hyperlink_uri(x, y.into()),
-                            ghostty_cell_symbol(&cells),
-                        ) {
-                            links.push(((area.x + x, area.y + y), symbol, uri));
+                        if let Ok(Some(uri)) = terminal.viewport_hyperlink_uri(x, y.into()) {
+                            links.push(((area.x + x, area.y + y), vt_cell_symbol(cell), uri));
                         }
                     }
-                    let style = ghostty_cell_style(
-                        &cells,
+                    let style = vt_cell_style(
                         &basic,
                         default_fg,
                         default_bg,
@@ -172,19 +120,7 @@ impl GhosttyPaneTerminal {
                         resolved_bg,
                         palette_overrides.as_ref(),
                     );
-                    let symbol = match ghostty_buffer_symbol_into(
-                        &cells,
-                        basic.wide,
-                        &mut grapheme_bytes,
-                        &mut symbol_scratch,
-                    ) {
-                        Ok(symbol) => symbol,
-                        Err(_) => {
-                            symbol_scratch.clear();
-                            symbol_scratch.push_str(ghostty_blank_symbol_for_width(basic.wide));
-                            symbol_scratch.as_str()
-                        }
-                    };
+                    let symbol = vt_buffer_symbol_into(cell, basic.wide, &mut symbol_scratch);
                     let cell = &mut buf[(area.x + x, area.y + y)];
                     cell.reset();
                     cell.set_symbol(symbol);
@@ -192,22 +128,20 @@ impl GhosttyPaneTerminal {
                     x += 1;
                 }
                 while x < area.width {
-                    let cell = &mut buf[(area.x + x, area.y + y)];
-                    ghostty_reset_cell(cell, default_fg, default_bg);
+                    buf[(area.x + x, area.y + y)] = blank.clone();
                     x += 1;
                 }
                 y += 1;
             }
             while y < area.height {
                 for x in 0..area.width {
-                    let cell = &mut buf[(area.x + x, area.y + y)];
-                    ghostty_reset_cell(cell, default_fg, default_bg);
+                    buf[(area.x + x, area.y + y)] = blank.clone();
                 }
                 y += 1;
             }
         }
 
-        ghostty_clear_render_dirty(render_state, area.height);
+        render_state.finish_paint(area.height);
 
         (
             cursor_state_from_render_state(render_state, decscusr_tracker),
@@ -228,81 +162,54 @@ impl GhosttyPaneTerminal {
 
 type VisibleHyperlinks = Vec<((u16, u16), String, String)>;
 
-fn ghostty_clear_render_dirty(render_state: &mut crate::ghostty::RenderState, area_height: u16) {
-    if render_state.rows().is_ok_and(|rows| area_height >= rows) && render_state.clean().is_ok() {
-        return;
-    }
-    let Ok(mut row_iterator) = crate::ghostty::RowIterator::new() else {
-        return;
-    };
-    let Ok(mut rows) = render_state.populate_row_iterator(&mut row_iterator) else {
-        return;
-    };
-    let mut y = 0u16;
-    while y < area_height && rows.next() {
-        let _ = rows.clear_dirty();
-        y += 1;
-    }
-    let _ = render_state.set_dirty(crate::ghostty::Dirty::Clean);
-}
-
 // Independent full scan for the single-pass paint and migration tests.
 #[cfg(test)]
-fn ghostty_visible_hyperlinks(
-    core: &mut GhosttyPaneCore,
+fn vt_visible_hyperlinks(
+    core: &mut PaneCore,
     area: Rect,
-) -> Result<VisibleHyperlinks, crate::ghostty::Error> {
-    let GhosttyPaneCore {
+) -> Result<VisibleHyperlinks, crate::vt::Error> {
+    let PaneCore {
         terminal,
         render_state,
         ..
     } = core;
-    render_state.update(terminal)?;
-    let mut row_iterator = crate::ghostty::RowIterator::new()?;
-    let mut row_cells = crate::ghostty::RowCells::new()?;
-    let mut rows = render_state.populate_row_iterator(&mut row_iterator)?;
+    render_state.update(terminal);
     let mut links = Vec::new();
-    let mut y = 0u16;
-    while y < area.height && rows.next() {
-        let mut cells = rows.populate_cells(&mut row_cells)?;
-        let mut x = 0u16;
-        while x < area.width && cells.next() {
-            if cells.has_hyperlink()? {
+    for (y, row) in (0u16..area.height).zip(render_state.rows()) {
+        for (x, cell) in (0u16..area.width).zip(row.cells()) {
+            if cell.has_hyperlink() {
                 if let Some(uri) = terminal.viewport_hyperlink_uri(x, y.into())? {
-                    links.push(((area.x + x, area.y + y), ghostty_cell_symbol(&cells)?, uri));
+                    links.push(((area.x + x, area.y + y), vt_cell_symbol(cell), uri));
                 }
             }
-            x += 1;
         }
-        y += 1;
     }
     Ok(links)
 }
 
-pub(super) fn ghostty_blank_symbol_for_width(wide: crate::ghostty::CellWide) -> &'static str {
+pub(super) fn vt_blank_symbol_for_width(wide: crate::vt::CellWide) -> &'static str {
     match wide {
-        crate::ghostty::CellWide::Wide => "  ",
-        crate::ghostty::CellWide::SpacerTail => "",
-        crate::ghostty::CellWide::Narrow | crate::ghostty::CellWide::SpacerHead => " ",
+        crate::vt::CellWide::Wide => "  ",
+        crate::vt::CellWide::SpacerTail => "",
+        crate::vt::CellWide::Narrow | crate::vt::CellWide::SpacerHead => " ",
     }
 }
 
 pub(super) use crate::terminal::is_halfwidth_katakana_voiced_grapheme;
 
-pub(super) fn ghostty_buffer_symbol_into<'a>(
-    cells: &crate::ghostty::RowCellIter<'_>,
-    wide: crate::ghostty::CellWide,
-    grapheme_bytes: &mut Vec<u8>,
+pub(super) fn vt_buffer_symbol_into<'a>(
+    cell: crate::vt::RenderCell<'_>,
+    wide: crate::vt::CellWide,
     symbol_scratch: &'a mut String,
-) -> Result<&'a str, crate::ghostty::Error> {
+) -> &'a str {
     symbol_scratch.clear();
     match wide {
-        crate::ghostty::CellWide::SpacerTail => {}
-        crate::ghostty::CellWide::SpacerHead => symbol_scratch.push(' '),
-        crate::ghostty::CellWide::Narrow | crate::ghostty::CellWide::Wide => {
-            cells.grapheme_text_into(grapheme_bytes, symbol_scratch)?;
+        crate::vt::CellWide::SpacerTail => {}
+        crate::vt::CellWide::SpacerHead => symbol_scratch.push(' '),
+        crate::vt::CellWide::Narrow | crate::vt::CellWide::Wide => {
+            cell.grapheme_text_into(symbol_scratch);
             let hidden_kitty_placeholder = symbol_scratch.chars().next().map(u32::from)
-                == Some(crate::ghostty::KITTY_UNICODE_PLACEHOLDER);
+                == Some(crate::vt::KITTY_UNICODE_PLACEHOLDER);
             if hidden_kitty_placeholder || symbol_scratch.is_empty() {
                 symbol_scratch.clear();
                 symbol_scratch.push(' ');
@@ -311,39 +218,24 @@ pub(super) fn ghostty_buffer_symbol_into<'a>(
     }
 
     let expected_width = match wide {
-        crate::ghostty::CellWide::Wide => 2,
-        crate::ghostty::CellWide::Narrow | crate::ghostty::CellWide::SpacerHead => 1,
-        crate::ghostty::CellWide::SpacerTail => 0,
+        crate::vt::CellWide::Wide => 2,
+        crate::vt::CellWide::Narrow | crate::vt::CellWide::SpacerHead => 1,
+        crate::vt::CellWide::SpacerTail => 0,
     };
     let actual_width = symbol_scratch.width();
     if actual_width != expected_width
-        && !(wide == crate::ghostty::CellWide::Narrow && actual_width == 2)
-        && !(wide == crate::ghostty::CellWide::Wide
+        && !(wide == crate::vt::CellWide::Narrow && actual_width == 2)
+        && !(wide == crate::vt::CellWide::Wide
             && is_halfwidth_katakana_voiced_grapheme(symbol_scratch))
     {
         symbol_scratch.clear();
-        symbol_scratch.push_str(ghostty_blank_symbol_for_width(wide));
+        symbol_scratch.push_str(vt_blank_symbol_for_width(wide));
     }
 
-    Ok(symbol_scratch.as_str())
+    symbol_scratch.as_str()
 }
 
-fn ghostty_reset_cell(
-    cell: &mut ratatui::buffer::Cell,
-    default_fg: Option<Color>,
-    default_bg: Option<Color>,
-) {
-    cell.reset();
-    cell.set_symbol(" ");
-    if let Some(bg) = default_bg {
-        cell.set_bg(bg);
-    }
-    if let Some(fg) = default_fg {
-        cell.set_fg(fg);
-    }
-}
-
-pub(super) fn ghostty_default_style(default_fg: Option<Color>, default_bg: Option<Color>) -> Style {
+pub(super) fn vt_default_style(default_fg: Option<Color>, default_bg: Option<Color>) -> Style {
     let mut style = Style::default();
     if let Some(fg) = default_fg {
         style = style.fg(fg);
@@ -354,9 +246,8 @@ pub(super) fn ghostty_default_style(default_fg: Option<Color>, default_bg: Optio
     style
 }
 
-pub(super) fn ghostty_cell_style(
-    cells: &crate::ghostty::RowCellIter<'_>,
-    basic: &crate::ghostty::CellBasicData,
+pub(super) fn vt_cell_style(
+    basic: &crate::vt::CellBasicData,
     default_fg: Option<Color>,
     default_bg: Option<Color>,
     resolved_fg: Option<Color>,
@@ -366,16 +257,12 @@ pub(super) fn ghostty_cell_style(
     let mut fg = basic
         .style
         .fg_color
-        .map(|color| ghostty_cell_color(color, palette_overrides))
-        .or_else(|| cells.fg_color().ok().flatten().map(ghostty_color))
+        .map(|color| vt_cell_color(color, palette_overrides))
         .or(default_fg);
-    let mut bg = cells
-        .content_bg_color()
-        .ok()
-        .flatten()
-        .or(basic.style.bg_color)
-        .map(|color| ghostty_cell_color(color, palette_overrides))
-        .or_else(|| cells.bg_color().ok().flatten().map(ghostty_color))
+    let mut bg = basic
+        .style
+        .bg_color
+        .map(|color| vt_cell_color(color, palette_overrides))
         .or(default_bg);
     if basic.style.invisible {
         fg = bg.or(default_bg);
@@ -395,11 +282,11 @@ pub(super) fn ghostty_cell_style(
         std::mem::swap(&mut fg, &mut bg);
     }
 
-    let mut style = ghostty_default_style(fg, bg);
+    let mut style = vt_default_style(fg, bg);
     if let Some(underline_color) = basic
         .style
         .underline_color
-        .map(|color| ghostty_cell_color(color, palette_overrides))
+        .map(|color| vt_cell_color(color, palette_overrides))
     {
         style = style.underline_color(underline_color);
     }
@@ -426,43 +313,43 @@ pub(super) fn ghostty_cell_style(
     style.add_modifier(modifiers)
 }
 
-pub(super) fn ghostty_default_fg(
-    color: crate::ghostty::RgbColor,
+pub(super) fn vt_default_fg(
+    color: crate::vt::RgbColor,
     host_theme: crate::terminal::TerminalTheme,
-    initial_default_foreground: Option<crate::ghostty::RgbColor>,
+    initial_default_foreground: Option<crate::vt::RgbColor>,
 ) -> Option<Color> {
     if let Some(host_foreground) = host_theme.foreground {
         if host_foreground == terminal_theme_color(color) {
             None
         } else {
-            Some(ghostty_color(color))
+            Some(vt_color(color))
         }
     } else if initial_default_foreground.is_some_and(|initial| initial != color) {
-        Some(ghostty_color(color))
+        Some(vt_color(color))
     } else {
         None
     }
 }
 
-pub(super) fn ghostty_default_bg(
-    color: crate::ghostty::RgbColor,
+pub(super) fn vt_default_bg(
+    color: crate::vt::RgbColor,
     host_theme: crate::terminal::TerminalTheme,
-    initial_default_background: Option<crate::ghostty::RgbColor>,
+    initial_default_background: Option<crate::vt::RgbColor>,
 ) -> Option<Color> {
     if let Some(host_background) = host_theme.background {
         if host_background == terminal_theme_color(color) {
             None
         } else {
-            Some(ghostty_color(color))
+            Some(vt_color(color))
         }
     } else if initial_default_background.is_some_and(|initial| initial != color) {
-        Some(ghostty_color(color))
+        Some(vt_color(color))
     } else {
         None
     }
 }
 
-fn terminal_theme_color(color: crate::ghostty::RgbColor) -> crate::terminal::RgbColor {
+fn terminal_theme_color(color: crate::vt::RgbColor) -> crate::terminal::RgbColor {
     crate::terminal::RgbColor {
         r: color.r,
         g: color.g,
@@ -474,12 +361,12 @@ fn terminal_theme_color(color: crate::ghostty::RgbColor) -> crate::terminal::Rgb
 // host makes it resolve against the host's own palette, discarding the redefinition.
 // Only overridden entries become RGB; the rest stay indexed and keep following the
 // host theme. None when nothing was redefined, which is the common case.
-pub(super) struct PaletteOverrides([Option<crate::ghostty::RgbColor>; 256]);
+pub(super) struct PaletteOverrides([Option<crate::vt::RgbColor>; 256]);
 
 impl PaletteOverrides {
     pub(super) fn new(
-        active: &[crate::ghostty::RgbColor; 256],
-        default: &[crate::ghostty::RgbColor; 256],
+        active: &[crate::vt::RgbColor; 256],
+        default: &[crate::vt::RgbColor; 256],
     ) -> Option<Self> {
         let mut overrides = [None; 256];
         let mut any = false;
@@ -492,26 +379,26 @@ impl PaletteOverrides {
         any.then_some(Self(overrides))
     }
 
-    fn get(&self, index: u8) -> Option<crate::ghostty::RgbColor> {
+    fn get(&self, index: u8) -> Option<crate::vt::RgbColor> {
         self.0[usize::from(index)]
     }
 }
 
-pub(super) fn ghostty_cell_color(
-    color: crate::ghostty::CellColor,
+pub(super) fn vt_cell_color(
+    color: crate::vt::CellColor,
     palette_overrides: Option<&PaletteOverrides>,
 ) -> Color {
     match color {
-        crate::ghostty::CellColor::Palette(index) => {
+        crate::vt::CellColor::Palette(index) => {
             match palette_overrides.and_then(|overrides| overrides.get(index)) {
-                Some(color) => ghostty_color(color),
+                Some(color) => vt_color(color),
                 None => Color::Indexed(index),
             }
         }
-        crate::ghostty::CellColor::Rgb(color) => ghostty_color(color),
+        crate::vt::CellColor::Rgb(color) => vt_color(color),
     }
 }
 
-pub(super) fn ghostty_color(color: crate::ghostty::RgbColor) -> Color {
+pub(super) fn vt_color(color: crate::vt::RgbColor) -> Color {
     Color::Rgb(color.r, color.g, color.b)
 }

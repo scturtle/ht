@@ -1,6 +1,6 @@
 # 本地 Core 运行时
 
-本仓库使用带本地补丁的 **herdr-core v0.1.23**。版本和补丁顺序以 [`source.json`](source.json) 为准，其中记录了 Core 与其 Ghostty 子模块的提交、下载地址和 SHA-256。这里的 Ghostty 与 `ht` 使用的 `libghostty-vt` 是两套源码。
+本仓库使用带本地补丁的 **herdr-core v0.1.23**。版本和补丁顺序以 [`source.json`](source.json) 为准，其中记录了 Core 与其 Ghostty 子模块的提交、下载地址和 SHA-256。只有 Core 使用这套 Ghostty；`ht` 客户端使用 Rust 的 `qwertty-term-vt-compat`。
 
 ## 构建与验证
 

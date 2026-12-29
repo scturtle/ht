@@ -12,13 +12,13 @@ const CELL: HostCellSize = HostCellSize {
 };
 
 fn pane(width: u16, height: u16) -> PaneTerminal {
-    let mut terminal = crate::ghostty::Terminal::new(width, height, 0).unwrap();
-    terminal.enable_kitty_graphics().unwrap();
+    let mut terminal = crate::vt::Terminal::new(width, height, 0).unwrap();
+    terminal.enable_kitty_graphics();
     // A real attach resizes the pane to the client grid with its cell pixels.
     terminal
         .resize(width, height, CELL.width_px, CELL.height_px)
         .unwrap();
-    PaneTerminal::new(terminal).unwrap()
+    PaneTerminal::new(terminal)
 }
 
 fn collect_for(
@@ -32,7 +32,7 @@ fn collect_for(
         inner_rect: rect,
         terminal: pane,
     }];
-    let (scene, cache, _sources) = collect_scene(&panes, &[], CELL, delivered);
+    let (scene, cache) = collect_scene(&panes, &[], CELL, delivered);
     (scene, cache)
 }
 
@@ -103,6 +103,63 @@ fn adjacent_pixel_patches_keep_their_native_size_and_cell_offsets() {
 }
 
 #[test]
+fn compressed_4k_upload_shares_the_original_png_through_host_output() {
+    use crate::kitty_graphics::{GraphicsOperation, HEADLESS_GRAPHICS_TRANSACTION_BUDGET};
+
+    let (width, height) = (3840, 2160);
+    let pixel_bytes = (width * height * 4) as usize;
+    assert!(pixel_bytes > HEADLESS_GRAPHICS_TRANSACTION_BUDGET);
+    let mut png = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut png, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_compression(png::Compression::Fast);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&vec![42; pixel_bytes])
+            .unwrap();
+    }
+    let pane = pane(80, 24);
+    let mut upload = Vec::new();
+    super::super::write_kitty_data(&mut upload, "a=T,f=100,i=7,p=1,c=64,r=16,q=2", &png).unwrap();
+    for chunk in upload.chunks(4096) {
+        pane.process_pty_bytes(PaneId::from_raw(1), chunk);
+    }
+    let placement = pane
+        .kitty_image_placements_with_data_filter(|_| true)
+        .pop()
+        .unwrap();
+    let original = placement.data.unwrap();
+    let rect = Rect::new(0, 0, 80, 24);
+    let (scene, delivered) = collect_for(&pane, rect, &DeliveryCache::default());
+    assert_eq!(scene.assets.len(), 1);
+    let asset = &scene.assets[0];
+    assert_eq!(asset.key.format, GraphicsFormat::Png);
+    assert_eq!(asset.key.data_len, png.len() as u64);
+    assert!(Arc::ptr_eq(&asset.data, &original));
+    assert!(!delivered.has_pending());
+    assert!(collect_for(&pane, rect, &delivered).0.assets.is_empty());
+
+    let mut state = ClientState::default();
+    state.set_scope("png");
+    state.set_scene(scene);
+    let output = state.encode_output((0, 0), CELL, &Occlusion::default());
+    let mut uploads = output.operations.iter().filter_map(|op| match op {
+        GraphicsOperation::Upload { control, data } => Some((control, data)),
+        _ => None,
+    });
+    let (control, bytes) = uploads.next().unwrap();
+    assert!(control.contains("t=d,f=100,"));
+    assert!(Arc::ptr_eq(bytes, &original));
+    assert_eq!(bytes.as_slice(), png);
+    assert!(uploads.next().is_none());
+    assert!(String::from_utf8(output.into_inline_bytes())
+        .unwrap()
+        .contains("a=p,"));
+}
+
+#[test]
 fn a_pane_leaving_the_surface_retains_its_delivered_image() {
     let pane = pane(20, 5);
     pane.process_pty_bytes(PaneId::from_raw(1), UPLOAD);
@@ -115,13 +172,13 @@ fn a_pane_leaving_the_surface_retains_its_delivered_image() {
         inner_rect: Rect::default(),
         terminal: &pane,
     }];
-    let (hidden, _, _) = collect_scene(&[], &retained, CELL, &cache);
+    let (hidden, _) = collect_scene(&[], &retained, CELL, &cache);
     assert!(hidden.placements.is_empty());
     assert_eq!(hidden.retained_assets.len(), 1, "{hidden:?}");
 
     // A deleted image cannot be retained.
     pane.process_pty_bytes(PaneId::from_raw(1), b"\x1b_Ga=d,d=I,i=7,q=2\x1b\\");
-    let (gone, _, _) = collect_scene(&[], &retained, CELL, &cache);
+    let (gone, _) = collect_scene(&[], &retained, CELL, &cache);
     assert!(gone.retained_assets.is_empty(), "{gone:?}");
 }
 
@@ -135,7 +192,7 @@ fn unknown_cell_size_collects_nothing() {
         inner_rect: Rect::new(0, 0, 20, 5),
         terminal: &pane,
     }];
-    let (scene, cache, _) = collect_scene(
+    let (scene, cache) = collect_scene(
         &panes,
         &[],
         HostCellSize::default(),

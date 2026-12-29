@@ -3,14 +3,14 @@
 
 use tracing::{debug, error};
 
-use super::{GhosttyPaneTerminal, ProcessBytesResult};
+use super::{PaneTerminal, ProcessBytesResult};
 use crate::layout::PaneId;
 
-impl GhosttyPaneTerminal {
+impl PaneTerminal {
     pub fn process_pty_bytes(&self, pane_id: PaneId, bytes: &[u8]) -> ProcessBytesResult {
         crate::render_prof::counter("pty.bytes", bytes.len() as u64);
         let Ok(mut core) = self.core.lock() else {
-            error!(pane = pane_id.raw(), "ghostty core lock poisoned in reader");
+            error!(pane = pane_id.raw(), "pane core lock poisoned in reader");
             return ProcessBytesResult::default();
         };
 
@@ -47,12 +47,9 @@ impl GhosttyPaneTerminal {
             c1_xtgettcap_responses,
             &mut terminal_responses,
         );
-        crate::render_prof::duration_since("pty.ghostty_write", write_started);
+        crate::render_prof::duration_since("pty.vt_write", write_started);
 
-        let synchronized_output = core
-            .terminal
-            .mode_get(crate::ghostty::MODE_SYNCHRONIZED_OUTPUT)
-            .unwrap_or(false);
+        let synchronized_output = core.terminal.mode_get(crate::vt::Mode::SynchronizedOutput);
         crate::render_prof::event(if synchronized_output {
             "pty.synchronized_output_suppressed"
         } else {
@@ -71,20 +68,10 @@ impl GhosttyPaneTerminal {
     /// parser's paint hold; no PTY input, reply, keyboard or mouse mode changes.
     pub(crate) fn end_synchronized_output(&self) {
         let Ok(mut core) = self.core.lock() else {
-            error!("ghostty core lock poisoned while expiring synchronized output");
+            error!("pane core lock poisoned while expiring synchronized output");
             return;
         };
-        if core
-            .terminal
-            .mode_get(crate::ghostty::MODE_SYNCHRONIZED_OUTPUT)
-            .unwrap_or(false)
-        {
-            if let Err(error) = core
-                .terminal
-                .mode_set(crate::ghostty::MODE_SYNCHRONIZED_OUTPUT, false)
-            {
-                tracing::warn!(%error, "could not expire synchronized output");
-            }
-        }
+        core.terminal
+            .mode_set(crate::vt::Mode::SynchronizedOutput, false);
     }
 }

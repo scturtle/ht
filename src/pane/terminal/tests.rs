@@ -1,15 +1,13 @@
 //! Terminal unit tests and test-only inspection/replay helpers.
 
-use super::input::MODE_MOUSE_ANY_MOTION;
 use super::read::{
-    finish_detection_text, finish_recent_snapshot, ghostty_detection_text_for_cache,
-    ghostty_recent_ansi_snapshot, ghostty_recent_read_range, ghostty_recent_text_for_terminal,
-    ghostty_visible_text,
+    finish_detection_text, finish_recent_snapshot, vt_detection_text_for_cache,
+    vt_recent_ansi_snapshot, vt_recent_read_range, vt_recent_text_for_terminal, vt_visible_text,
 };
 use super::render::{
-    ghostty_blank_symbol_for_width, ghostty_buffer_symbol_into, ghostty_cell_color,
-    ghostty_cell_style, ghostty_color, ghostty_default_bg, ghostty_default_fg,
-    ghostty_default_style, is_halfwidth_katakana_voiced_grapheme, PaletteOverrides,
+    is_halfwidth_katakana_voiced_grapheme, vt_blank_symbol_for_width, vt_buffer_symbol_into,
+    vt_cell_color, vt_cell_style, vt_color, vt_default_bg, vt_default_fg, vt_default_style,
+    PaletteOverrides,
 };
 use super::text::{RetainedTextBuffer, TerminalTextMatch};
 use super::viewport::decscusr_cursor_shape;
@@ -18,10 +16,6 @@ use crate::protocol::CellData;
 use ratatui::style::{Color, Modifier, Style};
 use serde::{Deserialize, Serialize};
 use unicode_width::UnicodeWidthStr;
-
-const MODE_MOUSE_X10: u16 = 9;
-const MODE_MOUSE_PRESS_RELEASE: u16 = 1000;
-const MODE_MOUSE_BUTTON_MOTION: u16 = 1002;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TerminalDirtyPatch {
@@ -89,8 +83,8 @@ impl InputState {
     }
 }
 
-fn ghostty_collect_dirty_patch(
-    core: &mut GhosttyPaneCore,
+fn vt_collect_dirty_patch(
+    core: &mut PaneCore,
     area_width: u16,
     area_height: u16,
 ) -> TerminalDirtyPatchOutcome {
@@ -128,75 +122,42 @@ fn ghostty_collect_dirty_patch(
     let host_theme = core.theme.host;
     let initial_default_foreground = core.theme.initial_foreground;
     let initial_default_background = core.theme.initial_background;
-    let GhosttyPaneCore {
+    let PaneCore {
         terminal,
         render_state,
         ..
     } = core;
-    if render_state.update(terminal).is_err() {
-        fallback!("render_state_update_error");
+    render_state.update(terminal);
+    if render_state.dirty() == crate::vt::Dirty::False {
+        finish!(TerminalDirtyPatchOutcome::Clean);
     }
-    match render_state.dirty() {
-        Ok(crate::ghostty::Dirty::Clean) => finish!(TerminalDirtyPatchOutcome::Clean),
-        Ok(crate::ghostty::Dirty::Partial | crate::ghostty::Dirty::Full) => {}
-        Err(_) => fallback!("dirty_read_error"),
-    }
-
-    let colors = render_state.colors().ok();
-    let default_bg = colors
-        .and_then(|c| ghostty_default_bg(c.background, host_theme, initial_default_background));
-    let default_fg = colors
-        .and_then(|c| ghostty_default_fg(c.foreground, host_theme, initial_default_foreground));
-    let resolved_fg = colors.map(|c| ghostty_color(c.foreground));
-    let resolved_bg = colors.map(|c| ghostty_color(c.background));
-    let palette_overrides = colors
-        .zip(terminal.default_palette().ok())
-        .and_then(|(colors, default)| PaletteOverrides::new(&colors.palette, &default));
-    let Ok(mut row_iterator) = crate::ghostty::RowIterator::new() else {
-        fallback!("row_iterator_new_error");
-    };
-    let Ok(mut row_cells) = crate::ghostty::RowCells::new() else {
-        fallback!("row_cells_new_error");
-    };
-    let Ok(mut rows) = render_state.populate_row_iterator(&mut row_iterator) else {
-        fallback!("populate_rows_error");
-    };
-    let mut grapheme_bytes = Vec::new();
+    let colors = render_state.colors();
+    let default_bg = vt_default_bg(colors.background, host_theme, initial_default_background);
+    let default_fg = vt_default_fg(colors.foreground, host_theme, initial_default_foreground);
+    let resolved_fg = Some(vt_color(colors.foreground));
+    let resolved_bg = Some(vt_color(colors.background));
+    let palette_overrides = PaletteOverrides::new(&colors.palette, terminal.default_palette());
     let mut symbol_scratch = String::new();
     let mut patch_rows = Vec::new();
     let blank = blank_cell_data(default_fg, default_bg);
-    while let Some(y) = rows.next_dirty() {
+    for (y, row) in render_state.dirty_rows() {
         if y >= area_height {
             break;
         }
-        match rows.selection() {
-            Ok(None) => {}
-            Ok(Some(_)) => fallback!("row_selection_present"),
-            Err(_) => fallback!("row_selection_error"),
+        if row.selection().is_some() {
+            fallback!("row_selection_present");
         }
-        let Ok(mut cells) = rows.populate_cells(&mut row_cells) else {
-            fallback!("populate_cells_error");
-        };
         let mut patch_cells = Vec::with_capacity(usize::from(area_width));
-        let mut x = 0u16;
-        while x < area_width && cells.next() {
-            match cells.is_default_blank() {
-                Ok(true) => {
-                    patch_cells.push(blank.clone());
-                    x += 1;
-                    continue;
-                }
-                Ok(false) => {}
-                Err(_) => fallback!("raw_cell_error"),
+        for cell in row.cells().take(usize::from(area_width)) {
+            if cell.is_default_blank() {
+                patch_cells.push(blank.clone());
+                continue;
             }
-            let Ok(basic) = cells.basic_data() else {
-                fallback!("basic_data_error");
-            };
+            let basic = cell.basic_data();
             if basic.has_hyperlink {
                 fallback!("hyperlink_present");
             }
-            let style = ghostty_cell_style(
-                &cells,
+            let style = vt_cell_style(
                 &basic,
                 default_fg,
                 default_bg,
@@ -204,17 +165,8 @@ fn ghostty_collect_dirty_patch(
                 resolved_bg,
                 palette_overrides.as_ref(),
             );
-            let symbol = match ghostty_buffer_symbol_into(
-                &cells,
-                basic.wide,
-                &mut grapheme_bytes,
-                &mut symbol_scratch,
-            ) {
-                Ok(symbol) => symbol.to_owned(),
-                Err(_) => ghostty_blank_symbol_for_width(basic.wide).to_owned(),
-            };
+            let symbol = vt_buffer_symbol_into(cell, basic.wide, &mut symbol_scratch).to_owned();
             patch_cells.push(cell_data_from_style(symbol, style));
-            x += 1;
         }
         patch_cells.resize(usize::from(area_width), blank.clone());
         patch_rows.push((y, patch_cells));
@@ -223,37 +175,16 @@ fn ghostty_collect_dirty_patch(
     // Nothing above mutates dirty state. Only clear it after every row has
     // been collected successfully, so a safety fallback leaves the next
     // collection with the same information.
-    if !patch_rows.is_empty() {
-        let Ok(mut clear_row_iterator) = crate::ghostty::RowIterator::new() else {
-            fallback!("clear_row_iterator_new_error");
-        };
-        let Ok(mut clear_rows) = render_state.populate_row_iterator(&mut clear_row_iterator) else {
-            fallback!("clear_populate_rows_error");
-        };
-        while let Some(y) = clear_rows.next_dirty() {
-            if y >= area_height {
-                break;
-            }
-            if clear_rows.clear_dirty().is_err() {
-                fallback!("clear_dirty_error");
-            }
-        }
-    }
-    if render_state
-        .set_dirty(crate::ghostty::Dirty::Clean)
-        .is_err()
-    {
-        fallback!("set_clean_error");
-    }
+    render_state.finish_paint(area_height);
 
     finish!(TerminalDirtyPatchOutcome::Patch(TerminalDirtyPatch {
         rows: patch_rows
     }));
 }
 
-fn ghostty_visible_ansi(core: &GhosttyPaneCore) -> Result<String, crate::ghostty::Error> {
-    let rows = core.terminal.rows()?;
-    let cols = core.terminal.cols()?;
+fn vt_visible_ansi(core: &PaneCore) -> Result<String, crate::vt::Error> {
+    let rows = core.terminal.rows();
+    let cols = core.terminal.cols();
     if rows == 0 || cols == 0 {
         return Ok(String::new());
     }
@@ -264,27 +195,27 @@ fn ghostty_visible_ansi(core: &GhosttyPaneCore) -> Result<String, crate::ghostty
     )
 }
 
-fn ghostty_recent_text_snapshot(
-    terminal: &crate::ghostty::Terminal,
+fn vt_recent_text_snapshot(
+    terminal: &crate::vt::Terminal,
     lines: usize,
-) -> Result<TerminalReadSnapshot, crate::ghostty::Error> {
-    let text = ghostty_recent_text_for_terminal(terminal, lines)?;
+) -> Result<TerminalReadSnapshot, crate::vt::Error> {
+    let text = vt_recent_text_for_terminal(terminal, lines)?;
     Ok(finish_recent_snapshot(terminal, text, lines))
 }
 
-fn ghostty_recent_text_unwrapped_snapshot(
-    terminal: &crate::ghostty::Terminal,
+fn vt_recent_text_unwrapped_snapshot(
+    terminal: &crate::vt::Terminal,
     lines: usize,
-) -> Result<TerminalReadSnapshot, crate::ghostty::Error> {
-    let text = ghostty_recent_text_unwrapped_for_terminal(terminal, lines)?;
+) -> Result<TerminalReadSnapshot, crate::vt::Error> {
+    let text = vt_recent_text_unwrapped_for_terminal(terminal, lines)?;
     Ok(finish_recent_snapshot(terminal, text, lines))
 }
 
-fn ghostty_recent_text_unwrapped_for_terminal(
-    terminal: &crate::ghostty::Terminal,
+fn vt_recent_text_unwrapped_for_terminal(
+    terminal: &crate::vt::Terminal,
     lines: usize,
-) -> Result<String, crate::ghostty::Error> {
-    let Some((start, end, cols)) = ghostty_recent_read_range(terminal, lines)? else {
+) -> Result<String, crate::vt::Error> {
+    let Some((start, end, cols)) = vt_recent_read_range(terminal, lines)? else {
         return Ok(String::new());
     };
     terminal.read_text_screen(
@@ -294,35 +225,29 @@ fn ghostty_recent_text_unwrapped_for_terminal(
     )
 }
 
-pub(super) fn ghostty_normalize_buffer_symbol(
-    symbol: &str,
-    wide: crate::ghostty::CellWide,
-) -> String {
+pub(super) fn vt_normalize_buffer_symbol(symbol: &str, wide: crate::vt::CellWide) -> String {
     let expected_width = match wide {
-        crate::ghostty::CellWide::Wide => 2,
-        crate::ghostty::CellWide::Narrow | crate::ghostty::CellWide::SpacerHead => 1,
-        crate::ghostty::CellWide::SpacerTail => 0,
+        crate::vt::CellWide::Wide => 2,
+        crate::vt::CellWide::Narrow | crate::vt::CellWide::SpacerHead => 1,
+        crate::vt::CellWide::SpacerTail => 0,
     };
     let actual_width = symbol.width();
     if actual_width == expected_width {
         return symbol.to_string();
     }
 
-    if wide == crate::ghostty::CellWide::Narrow && actual_width == 2 {
+    if wide == crate::vt::CellWide::Narrow && actual_width == 2 {
         return symbol.to_string();
     }
-    if wide == crate::ghostty::CellWide::Wide && is_halfwidth_katakana_voiced_grapheme(symbol) {
+    if wide == crate::vt::CellWide::Wide && is_halfwidth_katakana_voiced_grapheme(symbol) {
         return symbol.to_string();
     }
 
-    ghostty_blank_symbol_for_width(wide).to_string()
+    vt_blank_symbol_for_width(wide).to_string()
 }
 
 fn blank_cell_data(default_fg: Option<Color>, default_bg: Option<Color>) -> CellData {
-    cell_data_from_style(
-        " ".to_string(),
-        ghostty_default_style(default_fg, default_bg),
-    )
+    cell_data_from_style(" ".to_string(), vt_default_style(default_fg, default_bg))
 }
 
 fn cell_data_from_style(symbol: String, style: Style) -> CellData {
@@ -342,13 +267,13 @@ pub(crate) fn test_encode_key_for_app(
     app_output: &[u8],
     key: crate::input::TerminalKey,
 ) -> Vec<u8> {
-    let terminal = crate::ghostty::Terminal::new(80, 24, 0).expect("terminal");
-    let pane = GhosttyPaneTerminal::new(terminal).expect("pane terminal");
+    let terminal = crate::vt::Terminal::new(80, 24, 0).expect("terminal");
+    let pane = PaneTerminal::new(terminal);
     pane.process_pty_bytes(PaneId::from_raw(1), app_output);
     pane.encode_terminal_key(&key)
 }
 
-impl GhosttyPaneTerminal {
+impl PaneTerminal {
     pub fn seed_history_ansi(&self, ansi: &str) {
         if ansi.is_empty() {
             return;
@@ -359,11 +284,11 @@ impl GhosttyPaneTerminal {
         core.terminal.write(ansi.as_bytes());
     }
 
-    /// libghostty tracks only level 2; like Ghostty, level 1 behaves as if the
+    /// qwertty tracks only level 2; level 1 behaves as if the
     /// app negotiated nothing.
     pub fn modify_other_keys_level(&self) -> u8 {
         self.core.lock().map_or(0, |core| {
-            if core.terminal.modify_other_keys_enabled().unwrap_or(false) {
+            if core.terminal.modify_other_keys_enabled() {
                 2
             } else {
                 0
@@ -377,43 +302,25 @@ impl GhosttyPaneTerminal {
         let Ok(core) = self.core.lock() else {
             return None;
         };
-        let alternate_screen =
-            core.terminal.active_screen().ok()? == crate::ghostty::ActiveScreen::Alternate;
-        let application_cursor = core
-            .terminal
-            .mode_get(crate::ghostty::MODE_APPLICATION_CURSOR_KEYS)
-            .ok()?;
-        let bracketed_paste = core
-            .terminal
-            .mode_get(crate::ghostty::MODE_BRACKETED_PASTE)
-            .ok()?;
-        let focus_reporting = core
-            .terminal
-            .mode_get(crate::ghostty::MODE_FOCUS_EVENT)
-            .ok()?;
-        let mouse_sgr = core
-            .terminal
-            .mode_get(crate::ghostty::MODE_MOUSE_SGR)
-            .ok()?;
-        let mouse_utf8 = core
-            .terminal
-            .mode_get(crate::ghostty::MODE_MOUSE_UTF8)
-            .ok()?;
+        let alternate_screen = core.terminal.active_screen() == crate::vt::ActiveScreen::Alternate;
+        let application_cursor = core.terminal.mode_get(crate::vt::Mode::CursorKeys);
+        let bracketed_paste = core.terminal.mode_get(crate::vt::Mode::BracketedPaste);
+        let focus_reporting = core.terminal.mode_get(crate::vt::Mode::FocusEvent);
+        let mouse_sgr = core.terminal.mode_get(crate::vt::Mode::MouseFormatSgr);
+        let mouse_utf8 = core.terminal.mode_get(crate::vt::Mode::MouseFormatUtf8);
         let mouse_sgr_pixels = core
             .terminal
-            .mode_get(crate::ghostty::MODE_MOUSE_SGR_PIXELS)
-            .ok()?;
+            .mode_get(crate::vt::Mode::MouseFormatSgrPixels);
         let mouse_alternate_scroll = core
             .terminal
-            .mode_get(crate::ghostty::MODE_MOUSE_ALTERNATE_SCROLL)
-            .ok()?;
-        let mouse_protocol_mode = if core.terminal.mode_get(MODE_MOUSE_ANY_MOTION).ok()? {
+            .mode_get(crate::vt::Mode::MouseAlternateScroll);
+        let mouse_protocol_mode = if core.terminal.mode_get(crate::vt::Mode::MouseEventAny) {
             MouseProtocolMode::AnyMotion
-        } else if core.terminal.mode_get(MODE_MOUSE_BUTTON_MOTION).ok()? {
+        } else if core.terminal.mode_get(crate::vt::Mode::MouseEventButton) {
             MouseProtocolMode::ButtonMotion
-        } else if core.terminal.mode_get(MODE_MOUSE_PRESS_RELEASE).ok()? {
+        } else if core.terminal.mode_get(crate::vt::Mode::MouseEventNormal) {
             MouseProtocolMode::PressRelease
-        } else if core.terminal.mode_get(MODE_MOUSE_X10).ok()? {
+        } else if core.terminal.mode_get(crate::vt::Mode::MouseEventX10) {
             MouseProtocolMode::Press
         } else {
             MouseProtocolMode::None
@@ -435,11 +342,8 @@ impl GhosttyPaneTerminal {
             mouse_protocol_mode,
             mouse_protocol_encoding,
             mouse_alternate_scroll,
-            modify_other_keys: core.terminal.modify_other_keys_enabled().ok()?,
-            color_scheme_reporting: core
-                .terminal
-                .mode_get(crate::ghostty::MODE_COLOR_SCHEME_REPORT)
-                .ok()?,
+            modify_other_keys: core.terminal.modify_other_keys_enabled(),
+            color_scheme_reporting: core.terminal.mode_get(crate::vt::Mode::ReportColorScheme),
         })
     }
 
@@ -448,21 +352,16 @@ impl GhosttyPaneTerminal {
             .lock()
             .unwrap()
             .terminal
-            .mode_get(crate::ghostty::MODE_SYNCHRONIZED_OUTPUT)
-            .unwrap()
+            .mode_get(crate::vt::Mode::SynchronizedOutput)
     }
 
     pub(crate) fn screen_text_snapshot(
         &self,
-    ) -> Option<(
-        crate::ghostty::ActiveScreen,
-        u16,
-        Vec<crate::ghostty::ScreenTextRow>,
-    )> {
+    ) -> Option<(crate::vt::ActiveScreen, u16, Vec<crate::vt::ScreenTextRow>)> {
         let core = self.core.lock().ok()?;
         Some((
-            core.terminal.active_screen().ok()?,
-            core.terminal.cols().ok()?,
+            core.terminal.active_screen(),
+            core.terminal.cols(),
             core.terminal.screen_text_rows().ok()?,
         ))
     }
@@ -471,7 +370,7 @@ impl GhosttyPaneTerminal {
         self.core
             .lock()
             .ok()
-            .and_then(|mut core| ghostty_visible_text(&mut core).ok())
+            .map(|mut core| vt_visible_text(&mut core))
             .unwrap_or_default()
     }
 
@@ -479,7 +378,7 @@ impl GhosttyPaneTerminal {
         self.core
             .lock()
             .ok()
-            .and_then(|core| ghostty_visible_ansi(&core).ok())
+            .and_then(|core| vt_visible_ansi(&core).ok())
             .unwrap_or_default()
     }
 
@@ -493,7 +392,7 @@ impl GhosttyPaneTerminal {
         self.core
             .lock()
             .ok()
-            .and_then(|core| ghostty_detection_text_for_cache(&core.terminal).ok())
+            .and_then(|core| vt_detection_text_for_cache(&core.terminal).ok())
             .unwrap_or_default()
     }
 
@@ -505,7 +404,7 @@ impl GhosttyPaneTerminal {
         self.core
             .lock()
             .ok()
-            .and_then(|core| ghostty_recent_text_snapshot(&core.terminal, lines).ok())
+            .and_then(|core| vt_recent_text_snapshot(&core.terminal, lines).ok())
             .unwrap_or_default()
     }
 
@@ -517,7 +416,7 @@ impl GhosttyPaneTerminal {
         self.core
             .lock()
             .ok()
-            .and_then(|core| ghostty_recent_ansi_snapshot(&core.terminal, lines, false).ok())
+            .and_then(|core| vt_recent_ansi_snapshot(&core.terminal, lines, false).ok())
             .unwrap_or_default()
     }
 
@@ -529,7 +428,7 @@ impl GhosttyPaneTerminal {
         self.core
             .lock()
             .ok()
-            .and_then(|core| ghostty_recent_text_unwrapped_snapshot(&core.terminal, lines).ok())
+            .and_then(|core| vt_recent_text_unwrapped_snapshot(&core.terminal, lines).ok())
             .unwrap_or_default()
     }
 
@@ -541,7 +440,7 @@ impl GhosttyPaneTerminal {
         self.core
             .lock()
             .ok()
-            .and_then(|core| ghostty_recent_ansi_snapshot(&core.terminal, lines, true).ok())
+            .and_then(|core| vt_recent_ansi_snapshot(&core.terminal, lines, true).ok())
             .unwrap_or_default()
     }
 
@@ -554,17 +453,13 @@ impl GhosttyPaneTerminal {
             .lock()
             .ok()
             .map(|mut core| {
-                if core
-                    .terminal
-                    .mode_get(crate::ghostty::MODE_SYNCHRONIZED_OUTPUT)
-                    .unwrap_or(false)
-                {
+                if core.terminal.mode_get(crate::vt::Mode::SynchronizedOutput) {
                     return TerminalDirtyPatchOutcome::Fallback;
                 }
                 if let Some(hook) = core.dirty_collection_hook.take() {
                     hook();
                 }
-                ghostty_collect_dirty_patch(&mut core, area_width, area_height)
+                vt_collect_dirty_patch(&mut core, area_width, area_height)
             })
             .unwrap_or(TerminalDirtyPatchOutcome::Fallback)
     }
@@ -586,22 +481,22 @@ fn plain_page_keys_host_scroll_for_shell_like_decckm_with_bracketed_paste() {
     .plain_page_keys_use_host_scrollback());
 }
 
-fn text_cell(text: &str) -> crate::ghostty::ScreenTextCell {
-    crate::ghostty::ScreenTextCell {
-        wide: crate::ghostty::CellWide::Narrow,
+fn text_cell(text: &str) -> crate::vt::ScreenTextCell {
+    crate::vt::ScreenTextCell {
+        wide: crate::vt::CellWide::Narrow,
         graphemes: text.chars().map(u32::from).collect(),
     }
 }
 
-fn rgb(r: u8, g: u8, b: u8) -> crate::ghostty::RgbColor {
-    crate::ghostty::RgbColor { r, g, b }
+fn rgb(r: u8, g: u8, b: u8) -> crate::vt::RgbColor {
+    crate::vt::RgbColor { r, g, b }
 }
 
 #[test]
 fn dirty_full_collects_bounded_viewport_patch() {
-    let mut terminal = crate::ghostty::Terminal::new(4, 3, 200).unwrap();
+    let mut terminal = crate::vt::Terminal::new(4, 3, 200).unwrap();
     terminal.write(b"one\r\ntwo\r\nthree");
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let pane = PaneTerminal::new(terminal);
 
     let patch = match pane.collect_dirty_patch(4, 3) {
         TerminalDirtyPatchOutcome::Patch(patch) => patch,
@@ -628,17 +523,17 @@ fn redefined_palette_entries_render_as_rgb_and_others_stay_indexed() {
     let overrides = PaletteOverrides::new(&active, &default).expect("index 18 differs");
 
     assert_eq!(
-        ghostty_cell_color(crate::ghostty::CellColor::Palette(18), Some(&overrides)),
+        vt_cell_color(crate::vt::CellColor::Palette(18), Some(&overrides)),
         Color::Rgb(169, 177, 214)
     );
     // Untouched entries keep being forwarded, so they still follow the host theme.
     assert_eq!(
-        ghostty_cell_color(crate::ghostty::CellColor::Palette(19), Some(&overrides)),
+        vt_cell_color(crate::vt::CellColor::Palette(19), Some(&overrides)),
         Color::Indexed(19)
     );
     // ...and so does everything when the program never wrote a palette at all.
     assert_eq!(
-        ghostty_cell_color(crate::ghostty::CellColor::Palette(18), None),
+        vt_cell_color(crate::vt::CellColor::Palette(18), None),
         Color::Indexed(18)
     );
 }
@@ -650,32 +545,32 @@ fn direct_rgb_cells_are_unaffected_by_palette_overrides() {
     active[18] = rgb(169, 177, 214);
     let overrides = PaletteOverrides::new(&active, &default).expect("index 18 differs");
     assert_eq!(
-        ghostty_cell_color(
-            crate::ghostty::CellColor::Rgb(rgb(122, 162, 247)),
+        vt_cell_color(
+            crate::vt::CellColor::Rgb(rgb(122, 162, 247)),
             Some(&overrides)
         ),
         Color::Rgb(122, 162, 247)
     );
 }
 
-fn wide_text_cells(text: &str) -> [crate::ghostty::ScreenTextCell; 2] {
+fn wide_text_cells(text: &str) -> [crate::vt::ScreenTextCell; 2] {
     [
-        crate::ghostty::ScreenTextCell {
-            wide: crate::ghostty::CellWide::Wide,
+        crate::vt::ScreenTextCell {
+            wide: crate::vt::CellWide::Wide,
             graphemes: text.chars().map(u32::from).collect(),
         },
-        crate::ghostty::ScreenTextCell {
-            wide: crate::ghostty::CellWide::SpacerTail,
+        crate::vt::ScreenTextCell {
+            wide: crate::vt::CellWide::SpacerTail,
             graphemes: Vec::new(),
         },
     ]
 }
 
 fn text_row(
-    cells: impl IntoIterator<Item = crate::ghostty::ScreenTextCell>,
+    cells: impl IntoIterator<Item = crate::vt::ScreenTextCell>,
     soft_wrapped: bool,
-) -> crate::ghostty::ScreenTextRow {
-    crate::ghostty::ScreenTextRow {
+) -> crate::vt::ScreenTextRow {
+    crate::vt::ScreenTextRow {
         cells: cells.into_iter().collect(),
         soft_wrapped,
         wrap_continuation: false,
@@ -691,7 +586,7 @@ fn search_primary(
         .search_window(
             query,
             case_sensitive,
-            crate::ghostty::ActiveScreen::Primary,
+            crate::vt::ActiveScreen::Primary,
             TerminalSearchDirection::Forward,
             TerminalTextPoint { row: 0, col: 0 },
             None,
@@ -700,13 +595,13 @@ fn search_primary(
         .matches
 }
 
-fn write_numbered_lines(terminal: &mut crate::ghostty::Terminal, count: usize) {
+fn write_numbered_lines(terminal: &mut crate::vt::Terminal, count: usize) {
     for i in 0..count {
         terminal.write(format!("{i:06}\r\n").as_bytes());
     }
 }
 
-fn write_wrapped_contract_lines(terminal: &mut crate::ghostty::Terminal, count: usize) {
+fn write_wrapped_contract_lines(terminal: &mut crate::vt::Terminal, count: usize) {
     for i in 0..count {
         terminal.write(format!("WRAP-{i:03}-abcdefghijklmnopqrstuvwxyz\r\n").as_bytes());
     }
@@ -841,8 +736,8 @@ fn retained_search_windows_preserve_navigation_limits_and_match_metadata() {
     ];
 
     for screen in [
-        crate::ghostty::ActiveScreen::Primary,
-        crate::ghostty::ActiveScreen::Alternate,
+        crate::vt::ActiveScreen::Primary,
+        crate::vt::ActiveScreen::Alternate,
     ] {
         let expected_matches: Vec<_> = texts
             .iter()
@@ -901,7 +796,7 @@ fn retained_search_empty_queries_and_missing_matches_have_empty_windows() {
                 buffer.search_window(
                     query,
                     true,
-                    crate::ghostty::ActiveScreen::Primary,
+                    crate::vt::ActiveScreen::Primary,
                     direction,
                     TerminalTextPoint { row: 0, col: 0 },
                     None,
@@ -939,7 +834,7 @@ fn retained_search_window_counts_only_complete_grapheme_matches() {
         let window = buffer.search_window(
             "e",
             true,
-            crate::ghostty::ActiveScreen::Primary,
+            crate::vt::ActiveScreen::Primary,
             direction,
             TerminalTextPoint { row: 0, col },
             None,
@@ -999,8 +894,8 @@ fn retained_text_search_skips_wide_spacer_heads_at_soft_wraps() {
         .chars()
         .map(|ch| text_cell(&ch.to_string()))
         .collect::<Vec<_>>();
-    first.push(crate::ghostty::ScreenTextCell {
-        wide: crate::ghostty::CellWide::SpacerHead,
+    first.push(crate::vt::ScreenTextCell {
+        wide: crate::vt::CellWide::SpacerHead,
         graphemes: Vec::new(),
     });
     let mut second = wide_text_cells("界").to_vec();
@@ -1019,8 +914,8 @@ fn retained_text_word_motion_does_not_split_at_a_wide_spacer_head() {
         .chars()
         .map(|ch| text_cell(&ch.to_string()))
         .collect::<Vec<_>>();
-    first.push(crate::ghostty::ScreenTextCell {
-        wide: crate::ghostty::CellWide::SpacerHead,
+    first.push(crate::vt::ScreenTextCell {
+        wide: crate::vt::CellWide::SpacerHead,
         graphemes: Vec::new(),
     });
     let mut second = wide_text_cells("界").to_vec();
@@ -1176,13 +1071,13 @@ fn retained_text_big_word_motions_cross_rows_and_blank_lines() {
 
 #[test]
 fn live_terminal_word_motion_expands_across_long_blank_history() {
-    let mut terminal = crate::ghostty::Terminal::new(10, 3, 200).unwrap();
+    let mut terminal = crate::vt::Terminal::new(10, 3, 200).unwrap();
     terminal.write(b"origin\r\n");
     for _ in 0..80 {
         terminal.write(b"\r\n");
     }
-    let last_row = terminal.total_rows().unwrap().saturating_sub(1) as u32;
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let last_row = terminal.total_rows().saturating_sub(1) as u32;
+    let pane = PaneTerminal::new(terminal);
 
     assert_eq!(
         pane.word_motion_target(last_row, 0, TerminalWordMotion::PreviousStart),
@@ -1192,10 +1087,10 @@ fn live_terminal_word_motion_expands_across_long_blank_history() {
 
 #[test]
 fn live_terminal_word_end_expands_through_a_long_soft_wrap() {
-    let mut terminal = crate::ghostty::Terminal::new(2, 3, 200).unwrap();
+    let mut terminal = crate::vt::Terminal::new(2, 3, 200).unwrap();
     let word = "a".repeat(132);
     terminal.write(word.as_bytes());
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let text_match = pane
         .search_text_window(
             &word,
@@ -1218,10 +1113,84 @@ fn live_terminal_word_end_expands_through_a_long_soft_wrap() {
 }
 
 #[test]
+fn compact_search_runs_map_interior_matches_after_trim_and_wrap() {
+    let mut vt = crate::vt::Terminal::new(12, 8, 1024 * 1024).unwrap();
+    vt.write(
+        "old   \r\n\r\nabcdefghijklmnop\r\n中文中文中文\r\ne\u{301}e\u{301}e\u{301}\r\nx"
+            .as_bytes(),
+    );
+    let pane = PaneTerminal::new(vt);
+    let search = |query| {
+        pane.search_text_window(
+            query,
+            true,
+            TerminalSearchDirection::Forward,
+            TerminalTextPoint { row: 0, col: 0 },
+            None,
+            12,
+        )
+    };
+    for (query, start, end) in [
+        ("def", (2, 3), (2, 5)),
+        ("klmn", (2, 10), (3, 1)),
+        ("文中", (4, 2), (4, 5)),
+        ("e\u{301}e\u{301}", (5, 0), (5, 1)),
+        ("x", (6, 0), (6, 0)),
+    ] {
+        let found = search(query);
+        let hit = found.matches.first().unwrap();
+        assert_eq!((hit.start.row, hit.start.col), start, "{query}");
+        assert_eq!((hit.end.row, hit.end.col), end, "{query}");
+    }
+    for partial in ["old ", "da", "p中", "\u{301}", "e\u{301}e"] {
+        assert_eq!(search(partial).total, 0, "{partial}");
+    }
+}
+
+#[test]
+fn paragraph_motion_checks_unicode_blanks_in_both_directions_with_a_bound() {
+    let mut vt = crate::vt::Terminal::new(20, 8, usize::MAX).unwrap();
+    vt.write("first\r\n \u{3000} \r\n".as_bytes());
+    vt.write(&b"text\r\n".repeat(1000));
+    vt.write(b"\r\nlast");
+    let pane = PaneTerminal::new(vt);
+    let jump = |row, direction| pane.paragraph_motion_target(row, direction).map(|p| p.row);
+    assert_eq!(jump(0, 1), Some(1));
+    assert_eq!(jump(1000, -1), Some(1));
+    assert_eq!(jump(1001, -1), None);
+    assert_eq!(jump(2, 1), None);
+    assert_eq!(jump(3, 1), Some(1002));
+    assert_eq!(jump(0, -1), None);
+}
+
+#[test]
+fn retained_search_does_not_allocate_per_row_or_cell() {
+    let mut vt = crate::vt::Terminal::new(80, 8, usize::MAX).unwrap();
+    vt.write(&"log 中文 e\u{301} log\r\n".repeat(4096).into_bytes());
+    let pane = PaneTerminal::new(vt);
+    let (result, allocations) = crate::vt::test_allocations::count(|| {
+        pane.search_text_window(
+            "log",
+            true,
+            TerminalSearchDirection::Forward,
+            TerminalTextPoint { row: 0, col: 0 },
+            None,
+            4,
+        )
+    });
+    assert_eq!(result.total, 8192);
+    assert_eq!(result.matches.len(), 4);
+    assert!(
+        allocations < 1024,
+        "unexpected allocation count: {allocations}"
+    );
+}
+
+#[test]
 fn backward_retained_search_finds_the_previous_occurrence() {
-    let mut terminal = crate::ghostty::Terminal::new(80, 24, 100).unwrap();
+    let mut terminal = crate::vt::Terminal::new(80, 24, 100).unwrap();
     terminal.write(b"needle first\r\nneedle second\r\n");
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let found = pane.search_text_window(
         "needle",
         true,
@@ -1236,10 +1205,10 @@ fn backward_retained_search_finds_the_previous_occurrence() {
 
 #[test]
 fn live_terminal_word_end_expands_through_a_long_wide_soft_wrap() {
-    let mut terminal = crate::ghostty::Terminal::new(2, 3, 200).unwrap();
+    let mut terminal = crate::vt::Terminal::new(2, 3, 200).unwrap();
     let word = "界".repeat(66);
     terminal.write(word.as_bytes());
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let text_match = pane
         .search_text_window(
             &word,
@@ -1269,7 +1238,7 @@ fn live_terminal_word_end_expands_through_a_long_wide_soft_wrap() {
 #[test]
 #[ignore = "explicit sparse/dense render comparison against the full-cell reference"]
 fn render_scale_profile_blank_density() {
-    fn measure<const FAST: bool>(pane: &GhosttyPaneTerminal) -> f64 {
+    fn measure<const FAST: bool>(pane: &PaneTerminal) -> f64 {
         let area = Rect::new(0, 0, 80, 24);
         let mut target = ratatui::buffer::Buffer::empty(area);
         for _ in 0..20 {
@@ -1282,8 +1251,7 @@ fn render_scale_profile_blank_density() {
         start.elapsed().as_secs_f64() * 1e6 / 500.0
     }
     for percent in [0, 50, 100] {
-        let pane =
-            GhosttyPaneTerminal::new(crate::ghostty::Terminal::new(80, 24, 100).unwrap()).unwrap();
+        let pane = PaneTerminal::new(crate::vt::Terminal::new(80, 24, 100).unwrap());
         let text = "X".repeat(80 * percent / 100);
         for row in 1..=24 {
             pane.process_pty_bytes(
@@ -1309,7 +1277,7 @@ fn render_scale_profile_blank_density() {
 
 #[test]
 fn default_blank_fast_render_matches_full_cells_with_live_colors_and_styles() {
-    fn draw<const FAST: bool>(pane: &GhosttyPaneTerminal) -> ratatui::buffer::Buffer {
+    fn draw<const FAST: bool>(pane: &PaneTerminal) -> ratatui::buffer::Buffer {
         let area = Rect::new(0, 0, 48, 8);
         let mut buffer = ratatui::buffer::Buffer::empty(area);
         let (cursor, links) = pane.render_cells::<FAST>(&mut buffer, area);
@@ -1331,25 +1299,24 @@ fn default_blank_fast_render_matches_full_cells_with_live_colors_and_styles() {
         "\x1b]8;;https://example.com\x07 中e\u{301}\r\n\x1b[2;48Hz\x1b]8;;\x07",
         "\x1b[?1049h\x1b[2Jalternate",
     ] {
-        let pane =
-            GhosttyPaneTerminal::new(crate::ghostty::Terminal::new(48, 8, 100).unwrap()).unwrap();
+        let pane = PaneTerminal::new(crate::vt::Terminal::new(48, 8, 100).unwrap());
         pane.process_pty_bytes(PaneId::from_raw(1), data.as_bytes());
         assert_eq!(draw::<true>(&pane), draw::<false>(&pane), "stream {data:?}");
     }
 }
 
-fn current_palette_color(pane: &GhosttyPaneTerminal, index: u8) -> crate::ghostty::RgbColor {
+fn current_palette_color(pane: &PaneTerminal, index: u8) -> crate::vt::RgbColor {
     let mut core = pane.core.lock().unwrap();
-    let GhosttyPaneCore {
+    let PaneCore {
         terminal,
         render_state,
         ..
     } = &mut *core;
-    render_state.update(terminal).unwrap();
-    render_state.colors().unwrap().palette[usize::from(index)]
+    render_state.update(terminal);
+    render_state.colors().palette[usize::from(index)]
 }
 
-fn expected_osc_rgb_response(command: &str, color: crate::ghostty::RgbColor) -> Bytes {
+fn expected_osc_rgb_response(command: &str, color: crate::vt::RgbColor) -> Bytes {
     let r = u16::from(color.r) * 257;
     let g = u16::from(color.g) * 257;
     let b = u16::from(color.b) * 257;
@@ -1358,8 +1325,8 @@ fn expected_osc_rgb_response(command: &str, color: crate::ghostty::RgbColor) -> 
 
 #[test]
 fn process_pty_bytes_surfaces_live_bells_only() {
-    let terminal = crate::ghostty::Terminal::new(80, 24, 100).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(80, 24, 100).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
 
     pane.seed_history_ansi("stale\x07");
@@ -1372,8 +1339,8 @@ fn process_pty_bytes_surfaces_live_bells_only() {
 
 #[test]
 fn process_pty_bytes_surfaces_clipboard_writes_without_other_results() {
-    let terminal = crate::ghostty::Terminal::new(80, 24, 100).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(80, 24, 100).unwrap();
+    let pane = PaneTerminal::new(terminal);
 
     let result = pane.process_pty_bytes(PaneId::from_raw(1), b"output\x1b]52;c;Y2xpcGJvYXJk\x07");
 
@@ -1385,8 +1352,8 @@ fn process_pty_bytes_surfaces_clipboard_writes_without_other_results() {
 
 #[test]
 fn seeded_history_clipboard_write_does_not_leak_into_live_output() {
-    let terminal = crate::ghostty::Terminal::new(80, 24, 100).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(80, 24, 100).unwrap();
+    let pane = PaneTerminal::new(terminal);
     pane.seed_history_ansi("\x1b]52;c;c3RhbGU=\x07");
 
     let result = pane.process_pty_bytes(PaneId::from_raw(1), b"live output");
@@ -1415,39 +1382,39 @@ fn append_upper_hex(bytes: &[u8], output: &mut Vec<u8>) {
 #[test]
 fn decscusr_cursor_shape_preserves_blinking_variants() {
     assert_eq!(
-        decscusr_cursor_shape(crate::ghostty::CursorVisualStyle::Block, true),
+        decscusr_cursor_shape(crate::vt::CursorVisualStyle::Block, true),
         1
     );
     assert_eq!(
-        decscusr_cursor_shape(crate::ghostty::CursorVisualStyle::Block, false),
+        decscusr_cursor_shape(crate::vt::CursorVisualStyle::Block, false),
         2
     );
     assert_eq!(
-        decscusr_cursor_shape(crate::ghostty::CursorVisualStyle::Underline, true),
+        decscusr_cursor_shape(crate::vt::CursorVisualStyle::Underline, true),
         3
     );
     assert_eq!(
-        decscusr_cursor_shape(crate::ghostty::CursorVisualStyle::Underline, false),
+        decscusr_cursor_shape(crate::vt::CursorVisualStyle::Underline, false),
         4
     );
     assert_eq!(
-        decscusr_cursor_shape(crate::ghostty::CursorVisualStyle::Bar, true),
+        decscusr_cursor_shape(crate::vt::CursorVisualStyle::Bar, true),
         5
     );
     assert_eq!(
-        decscusr_cursor_shape(crate::ghostty::CursorVisualStyle::Bar, false),
+        decscusr_cursor_shape(crate::vt::CursorVisualStyle::Bar, false),
         6
     );
     assert_eq!(
-        decscusr_cursor_shape(crate::ghostty::CursorVisualStyle::BlockHollow, false),
+        decscusr_cursor_shape(crate::vt::CursorVisualStyle::BlockHollow, false),
         2
     );
 }
 
 #[test]
 fn cursor_state_uses_terminal_default_until_child_sets_shape() {
-    let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(80, 24, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
 
     assert_eq!(pane.cursor_state().unwrap().shape, 0);
@@ -1459,8 +1426,8 @@ fn cursor_state_uses_terminal_default_until_child_sets_shape() {
 
 #[test]
 fn cursor_state_returns_terminal_default_after_decscusr_reset() {
-    let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(80, 24, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
 
     pane.process_pty_bytes(pane_id, b"\x1b[2 q");
@@ -1473,8 +1440,8 @@ fn cursor_state_returns_terminal_default_after_decscusr_reset() {
 
 #[test]
 fn cursor_shape_tracker_handles_split_decscusr_sequences() {
-    let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(80, 24, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
 
     pane.process_pty_bytes(pane_id, b"\x1b[");
@@ -1486,8 +1453,8 @@ fn cursor_shape_tracker_handles_split_decscusr_sequences() {
 
 #[test]
 fn cursor_state_reports_live_position_and_visibility() {
-    let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(80, 24, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
 
     pane.process_pty_bytes(pane_id, b"x");
@@ -1506,14 +1473,14 @@ fn cursor_state_reports_live_position_and_visibility() {
 }
 
 #[test]
-fn ghostty_render_can_suppress_cursor_position() {
-    let mut first_terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
+fn vt_render_can_suppress_cursor_position() {
+    let mut first_terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
     first_terminal.write(b"left");
-    let first = GhosttyPaneTerminal::new(first_terminal).unwrap();
+    let first = PaneTerminal::new(first_terminal);
 
-    let mut second_terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
+    let mut second_terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
     second_terminal.write(b"r\r\nb");
-    let second = GhosttyPaneTerminal::new(second_terminal).unwrap();
+    let second = PaneTerminal::new(second_terminal);
 
     let backend = ratatui::backend::TestBackend::new(40, 5);
     let mut terminal = ratatui::Terminal::new(backend).unwrap();
@@ -1528,9 +1495,9 @@ fn ghostty_render_can_suppress_cursor_position() {
 }
 
 #[test]
-fn ghostty_plain_text_chars_still_encode_as_text() {
-    let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+fn vt_plain_text_chars_still_encode_as_text() {
+    let terminal = crate::vt::Terminal::new(80, 24, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
 
     let encoded = pane.encode_terminal_key(&crate::input::TerminalKey::new(
         crossterm::event::KeyCode::Char('a'),
@@ -1541,16 +1508,16 @@ fn ghostty_plain_text_chars_still_encode_as_text() {
 }
 
 #[test]
-fn ghostty_backtab_preserves_shift_across_keyboard_protocols() {
+fn vt_backtab_preserves_shift_across_keyboard_protocols() {
     for (kitty_flags, expected) in [
         (None, b"\x1b[Z".as_slice()),
         (Some(1), b"\x1b[9;2u".as_slice()),
     ] {
-        let mut terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
+        let mut terminal = crate::vt::Terminal::new(80, 24, 0).unwrap();
         if let Some(flags) = kitty_flags {
             terminal.write(format!("\x1b[>{flags}u").as_bytes());
         }
-        let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+        let pane = PaneTerminal::new(terminal);
 
         for modifiers in [
             crossterm::event::KeyModifiers::empty(),
@@ -1564,8 +1531,8 @@ fn ghostty_backtab_preserves_shift_across_keyboard_protocols() {
         }
     }
 
-    let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(80, 24, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let encoded = pane.encode_terminal_key(&crate::input::TerminalKey::new(
         crossterm::event::KeyCode::Tab,
         crossterm::event::KeyModifiers::empty(),
@@ -1574,9 +1541,9 @@ fn ghostty_backtab_preserves_shift_across_keyboard_protocols() {
 }
 
 #[test]
-fn ghostty_ctrl_tab_matches_the_pane_keyboard_protocol() {
-    let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
-    let legacy = GhosttyPaneTerminal::new(terminal).unwrap();
+fn vt_ctrl_tab_matches_the_pane_keyboard_protocol() {
+    let terminal = crate::vt::Terminal::new(80, 24, 0).unwrap();
+    let legacy = PaneTerminal::new(terminal);
     let key = crate::input::TerminalKey::new(
         crossterm::event::KeyCode::Tab,
         crossterm::event::KeyModifiers::CONTROL,
@@ -1584,18 +1551,18 @@ fn ghostty_ctrl_tab_matches_the_pane_keyboard_protocol() {
 
     assert_eq!(legacy.encode_terminal_key(&key), b"\t");
 
-    let mut terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
+    let mut terminal = crate::vt::Terminal::new(80, 24, 0).unwrap();
     terminal.write(b"\x1b[>3u");
-    let kitty = GhosttyPaneTerminal::new(terminal).unwrap();
+    let kitty = PaneTerminal::new(terminal);
     assert_eq!(kitty.encode_terminal_key(&key), b"\x1b[9;5u");
 }
 
 #[test]
-fn ghostty_legacy_modified_enter_is_shell_compatible() {
+fn vt_legacy_modified_enter_is_shell_compatible() {
     use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
 
-    let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(80, 24, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
 
     for modifiers in [
         KeyModifiers::empty(),
@@ -1633,13 +1600,13 @@ fn ghostty_legacy_modified_enter_is_shell_compatible() {
 }
 
 #[test]
-fn ghostty_modified_enter_tracks_live_protocol_negotiation() {
+fn vt_modified_enter_tracks_live_protocol_negotiation() {
     use crossterm::event::{KeyCode, KeyModifiers};
 
-    let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(80, 24, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
-    // Like Ghostty, modifyOtherKeys level 1 behaves as if nothing was negotiated.
+    // Like qwertty, modifyOtherKeys level 1 behaves as if nothing was negotiated.
     // Super+Enter is not forwarded to panes without a keyboard protocol.
     let legacy = ["\r", "\r", "", "\x1b\r"];
     let mode_two = [
@@ -1689,10 +1656,10 @@ fn ghostty_modified_enter_tracks_live_protocol_negotiation() {
 }
 
 #[test]
-fn ghostty_modified_enter_respects_existing_terminal_mode() {
-    let mut terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
+fn vt_modified_enter_respects_existing_terminal_mode() {
+    let mut terminal = crate::vt::Terminal::new(80, 24, 0).unwrap();
     terminal.write(b"\x1b[>4;2m");
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let key = crate::input::TerminalKey::new(
         crossterm::event::KeyCode::Enter,
         crossterm::event::KeyModifiers::SHIFT,
@@ -1702,9 +1669,9 @@ fn ghostty_modified_enter_respects_existing_terminal_mode() {
 }
 
 #[test]
-fn ghostty_enter_backspace_release_in_legacy_pane_emits_nothing() {
-    let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+fn vt_enter_backspace_release_in_legacy_pane_emits_nothing() {
+    let terminal = crate::vt::Terminal::new(80, 24, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
 
     for code in [
         crossterm::event::KeyCode::Enter,
@@ -1727,11 +1694,11 @@ fn ghostty_enter_backspace_release_in_legacy_pane_emits_nothing() {
 }
 
 #[test]
-fn ghostty_report_event_pane_keeps_basic_compatibility_keys_legacy() {
+fn vt_report_event_pane_keeps_basic_compatibility_keys_legacy() {
     // Push kitty flags including REPORT_EVENT_TYPES (0b10) + DISAMBIGUATE (0b1).
-    let mut terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
+    let mut terminal = crate::vt::Terminal::new(80, 24, 0).unwrap();
     terminal.write(b"\x1b[>3u");
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let pane = PaneTerminal::new(terminal);
 
     for (code, expected) in [
         (crossterm::event::KeyCode::Enter, b"\r".as_slice()),
@@ -1853,7 +1820,7 @@ fn legacy_alt_prefixes_the_produced_non_ascii_text() {
 }
 
 #[test]
-fn ghostty_kitty_reports_keep_non_us_key_identity() {
+fn vt_kitty_reports_keep_non_us_key_identity() {
     // Ctrl++ on a German layout, where + is an unshifted key. The report
     // already names the key; nothing may reinterpret it as US Shift+=.
     let key = crate::input::parse_terminal_key_sequence("\x1b[43;5u").expect("kitty key");
@@ -1861,10 +1828,10 @@ fn ghostty_kitty_reports_keep_non_us_key_identity() {
 }
 
 #[test]
-fn ghostty_disambiguate_reports_ctrl_letters_as_kitty_keys() {
-    let mut terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
+fn vt_disambiguate_reports_ctrl_letters_as_kitty_keys() {
+    let mut terminal = crate::vt::Terminal::new(80, 24, 0).unwrap();
     terminal.write(b"\x1b[>1u");
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let pane = PaneTerminal::new(terminal);
 
     let encoded = pane.encode_terminal_key(&crate::input::TerminalKey::new(
         crossterm::event::KeyCode::Char('a'),
@@ -1875,9 +1842,9 @@ fn ghostty_disambiguate_reports_ctrl_letters_as_kitty_keys() {
 }
 
 #[test]
-fn ghostty_encodes_text_keys_with_layout_text() {
-    let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+fn vt_encodes_text_keys_with_layout_text() {
+    let terminal = crate::vt::Terminal::new(80, 24, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
 
     for (key, expected) in [
         (
@@ -1919,12 +1886,10 @@ fn ghostty_encodes_text_keys_with_layout_text() {
 }
 
 #[test]
-fn ghostty_key_encoding_honors_application_cursor_mode() {
-    let mut terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
-    terminal
-        .mode_set(crate::ghostty::MODE_APPLICATION_CURSOR_KEYS, true)
-        .unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+fn vt_key_encoding_honors_application_cursor_mode() {
+    let mut terminal = crate::vt::Terminal::new(80, 24, 0).unwrap();
+    terminal.mode_set(crate::vt::Mode::CursorKeys, true);
+    let pane = PaneTerminal::new(terminal);
 
     let encoded = pane.encode_terminal_key(&crate::input::TerminalKey::new(
         crossterm::event::KeyCode::Up,
@@ -1937,22 +1902,22 @@ fn ghostty_key_encoding_honors_application_cursor_mode() {
 #[test]
 fn explicit_repeats_encode_once_in_the_current_pane_mode() {
     use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
-    let mut terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
+    let mut terminal = crate::vt::Terminal::new(80, 24, 0).unwrap();
     let key = crate::input::TerminalKey::new(KeyCode::Char('/'), KeyModifiers::SHIFT)
         .with_generated_text(Some("/".into()))
         .with_kind(KeyEventKind::Repeat);
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let pane = PaneTerminal::new(terminal);
     assert_eq!(pane.encode_terminal_key(&key), b"/");
-    terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
+    terminal = crate::vt::Terminal::new(80, 24, 0).unwrap();
     terminal.write(b"\x1b[>15u");
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let pane = PaneTerminal::new(terminal);
     assert_eq!(pane.encode_terminal_key(&key), b"\x1b[47;2:2u");
 }
 
 #[test]
-fn ghostty_key_encoder_updates_after_terminal_mode_changes() {
-    let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+fn vt_key_encoder_updates_after_terminal_mode_changes() {
+    let terminal = crate::vt::Terminal::new(80, 24, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
 
     let before = pane.encode_terminal_key(&crate::input::TerminalKey::new(
@@ -1971,9 +1936,9 @@ fn ghostty_key_encoder_updates_after_terminal_mode_changes() {
 }
 
 #[test]
-fn ghostty_key_encoder_updates_after_kitty_flag_changes() {
-    let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+fn vt_key_encoder_updates_after_kitty_flag_changes() {
+    let terminal = crate::vt::Terminal::new(80, 24, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
     let key = crate::input::TerminalKey::new(
         crossterm::event::KeyCode::Enter,
@@ -1989,9 +1954,9 @@ fn ghostty_key_encoder_updates_after_kitty_flag_changes() {
 }
 
 #[test]
-fn ghostty_kitty_pane_encodes_shift_enter_as_csi_u() {
-    let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+fn vt_kitty_pane_encodes_shift_enter_as_csi_u() {
+    let terminal = crate::vt::Terminal::new(80, 24, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
     pane.process_pty_bytes(pane_id, b"\x1b[>5u");
 
@@ -2002,9 +1967,9 @@ fn ghostty_kitty_pane_encodes_shift_enter_as_csi_u() {
 }
 
 #[test]
-fn ghostty_modify_other_keys_mode_one_is_treated_as_unnegotiated() {
-    let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+fn vt_modify_other_keys_mode_one_is_treated_as_unnegotiated() {
+    let terminal = crate::vt::Terminal::new(80, 24, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let key = crate::input::parse_terminal_key_sequence("\x1b[13;2u").unwrap();
 
     pane.seed_history_ansi("\x1b[>4;1m");
@@ -2016,9 +1981,9 @@ fn ghostty_modify_other_keys_mode_one_is_treated_as_unnegotiated() {
 }
 
 #[test]
-fn ghostty_kitty_pane_encodes_parsed_legacy_alt_backspace_as_csi_u() {
-    let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+fn vt_kitty_pane_encodes_parsed_legacy_alt_backspace_as_csi_u() {
+    let terminal = crate::vt::Terminal::new(80, 24, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
     pane.process_pty_bytes(pane_id, b"\x1b[>1u");
 
@@ -2029,9 +1994,9 @@ fn ghostty_kitty_pane_encodes_parsed_legacy_alt_backspace_as_csi_u() {
 }
 
 #[test]
-fn ghostty_kitty_pane_preserves_legacy_ctrl_alt_letter() {
-    let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+fn vt_kitty_pane_preserves_legacy_ctrl_alt_letter() {
+    let terminal = crate::vt::Terminal::new(80, 24, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
     pane.process_pty_bytes(pane_id, b"\x1b[>5u");
 
@@ -2045,9 +2010,8 @@ fn ghostty_kitty_pane_preserves_legacy_ctrl_alt_letter() {
 }
 
 #[test]
-fn ghostty_pane_characterizes_ctrl_backspace_encoding() {
-    let legacy =
-        GhosttyPaneTerminal::new(crate::ghostty::Terminal::new(80, 24, 0).unwrap()).unwrap();
+fn vt_pane_characterizes_ctrl_backspace_encoding() {
+    let legacy = PaneTerminal::new(crate::vt::Terminal::new(80, 24, 0).unwrap());
 
     let ctrl_backspace = crate::input::TerminalKey::new(
         crossterm::event::KeyCode::Backspace,
@@ -2061,8 +2025,7 @@ fn ghostty_pane_characterizes_ctrl_backspace_encoding() {
     );
     assert_eq!(legacy.encode_terminal_key(&plain_backspace), b"\x7f");
 
-    let kitty =
-        GhosttyPaneTerminal::new(crate::ghostty::Terminal::new(80, 24, 0).unwrap()).unwrap();
+    let kitty = PaneTerminal::new(crate::vt::Terminal::new(80, 24, 0).unwrap());
     let pane_id = PaneId::from_raw(1);
     kitty.process_pty_bytes(pane_id, b"\x1b[>1u");
 
@@ -2070,11 +2033,9 @@ fn ghostty_pane_characterizes_ctrl_backspace_encoding() {
 }
 
 #[test]
-fn ghostty_key_encoders_are_isolated_per_pane() {
-    let first =
-        GhosttyPaneTerminal::new(crate::ghostty::Terminal::new(80, 24, 0).unwrap()).unwrap();
-    let second =
-        GhosttyPaneTerminal::new(crate::ghostty::Terminal::new(80, 24, 0).unwrap()).unwrap();
+fn vt_key_encoders_are_isolated_per_pane() {
+    let first = PaneTerminal::new(crate::vt::Terminal::new(80, 24, 0).unwrap());
+    let second = PaneTerminal::new(crate::vt::Terminal::new(80, 24, 0).unwrap());
 
     first.process_pty_bytes(PaneId::from_raw(1), b"\x1b[?1h");
 
@@ -2098,7 +2059,7 @@ fn wheel_routing_follows_tracking_screen_and_alternate_scroll_modes() {
     for mouse_mode in [None, Some(9), Some(1000), Some(1002), Some(1003)] {
         for alternate_screen in [false, true] {
             for alternate_scroll in [false, true] {
-                let mut terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
+                let mut terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
                 if alternate_screen {
                     terminal.write(b"\x1b[?1049h");
                 }
@@ -2110,13 +2071,15 @@ fn wheel_routing_follows_tracking_screen_and_alternate_scroll_modes() {
                 if let Some(mode) = mouse_mode {
                     terminal.write(format!("\x1b[?{mode}h").as_bytes());
                 }
-                let reporting_from_modes = [9, 1000, 1002, 1003]
-                    .into_iter()
-                    .any(|mode| terminal.mode_get(mode).unwrap());
-                assert_eq!(
-                    terminal.mouse_tracking_enabled().unwrap(),
-                    reporting_from_modes
-                );
+                let reporting_from_modes = [
+                    crate::vt::Mode::MouseEventX10,
+                    crate::vt::Mode::MouseEventNormal,
+                    crate::vt::Mode::MouseEventButton,
+                    crate::vt::Mode::MouseEventAny,
+                ]
+                .into_iter()
+                .any(|mode| terminal.mode_get(mode));
+                assert_eq!(terminal.mouse_tracking_enabled(), reporting_from_modes);
                 assert_eq!(reporting_from_modes, mouse_mode.is_some());
 
                 let fallback = if alternate_screen && alternate_scroll {
@@ -2129,7 +2092,7 @@ fn wheel_routing_follows_tracking_screen_and_alternate_scroll_modes() {
                 } else {
                     fallback
                 };
-                let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+                let pane = PaneTerminal::new(terminal);
                 assert_eq!(pane.wheel_routing(), Some(expected),
                     "mouse_mode={mouse_mode:?}, alternate_screen={alternate_screen}, alternate_scroll={alternate_scroll}");
                 assert_eq!(pane.mouse_reporting_enabled(), mouse_mode.is_some());
@@ -2153,12 +2116,12 @@ fn wheel_routing_mouse_encoding_alone_does_not_enable_tracking() {
 
     for encoding in [1005, 1006, 1016] {
         for alternate_screen in [false, true] {
-            let mut terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
+            let mut terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
             if alternate_screen {
                 terminal.write(b"\x1b[?1049h");
             }
             terminal.write(format!("\x1b[?1007h\x1b[?{encoding}h").as_bytes());
-            let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+            let pane = PaneTerminal::new(terminal);
             assert!(!pane.mouse_reporting_enabled());
             assert_eq!(
                 pane.wheel_routing(),
@@ -2173,10 +2136,10 @@ fn wheel_routing_mouse_encoding_alone_does_not_enable_tracking() {
 }
 
 #[test]
-fn ghostty_mouse_button_encoding_uses_live_terminal_state() {
-    let mut terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
+fn vt_mouse_button_encoding_uses_live_terminal_state() {
+    let mut terminal = crate::vt::Terminal::new(80, 24, 0).unwrap();
     terminal.write(b"\x1b[?1000h\x1b[?1006h");
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let pane = PaneTerminal::new(terminal);
 
     let encoded = pane.encode_mouse(
         crossterm::event::MouseEventKind::Up(crossterm::event::MouseButton::Left),
@@ -2188,10 +2151,10 @@ fn ghostty_mouse_button_encoding_uses_live_terminal_state() {
 }
 
 #[test]
-fn ghostty_mouse_drag_encoding_uses_motion_reporting_state() {
-    let mut terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
+fn vt_mouse_drag_encoding_uses_motion_reporting_state() {
+    let mut terminal = crate::vt::Terminal::new(80, 24, 0).unwrap();
     terminal.write(b"\x1b[?1002h\x1b[?1006h");
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let pane = PaneTerminal::new(terminal);
 
     let encoded = pane.encode_mouse(
         crossterm::event::MouseEventKind::Drag(crossterm::event::MouseButton::Left),
@@ -2203,10 +2166,10 @@ fn ghostty_mouse_drag_encoding_uses_motion_reporting_state() {
 }
 
 #[test]
-fn ghostty_mouse_drag_without_motion_reporting_is_not_forwarded() {
-    let mut terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
+fn vt_mouse_drag_without_motion_reporting_is_not_forwarded() {
+    let mut terminal = crate::vt::Terminal::new(80, 24, 0).unwrap();
     terminal.write(b"\x1b[?1000h\x1b[?1006h");
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let pane = PaneTerminal::new(terminal);
 
     let encoded = pane.encode_mouse(
         crossterm::event::MouseEventKind::Drag(crossterm::event::MouseButton::Left),
@@ -2218,10 +2181,10 @@ fn ghostty_mouse_drag_without_motion_reporting_is_not_forwarded() {
 }
 
 #[test]
-fn ghostty_mouse_moved_encoding_uses_any_motion_state() {
-    let mut terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
+fn vt_mouse_moved_encoding_uses_any_motion_state() {
+    let mut terminal = crate::vt::Terminal::new(80, 24, 0).unwrap();
     terminal.write(b"\x1b[?1003h\x1b[?1006h");
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let pane = PaneTerminal::new(terminal);
 
     let encoded = pane.encode_mouse(
         crossterm::event::MouseEventKind::Moved,
@@ -2233,11 +2196,11 @@ fn ghostty_mouse_moved_encoding_uses_any_motion_state() {
 }
 
 #[test]
-fn ghostty_mouse_sgr_pixels_preserves_exact_and_scales_cell_input() {
-    let mut terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
+fn vt_mouse_sgr_pixels_preserves_exact_and_scales_cell_input() {
+    let mut terminal = crate::vt::Terminal::new(80, 24, 0).unwrap();
     terminal.resize(80, 24, 10, 20).unwrap();
     terminal.write(b"\x1b[?1003h\x1b[?1006h\x1b[?1016h");
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let pane = PaneTerminal::new(terminal);
 
     let mut position = crate::input::mouse::Position::cell(4, 6);
     position.pixels = Some(crate::input::mouse::Pixels {
@@ -2277,7 +2240,7 @@ fn ghostty_mouse_sgr_pixels_preserves_exact_and_scales_cell_input() {
 }
 
 #[test]
-fn ghostty_normalize_buffer_symbol_prefers_grapheme_width_when_metadata_disagrees() {
+fn vt_normalize_buffer_symbol_prefers_grapheme_width_when_metadata_disagrees() {
     const WIDE_GRAPHEME: &str = "🙂";
     const FLAG_GRAPHEME: &str = "🇧🇷";
     const FAMILY_GRAPHEME: &str = "👨‍👩‍👧";
@@ -2285,74 +2248,64 @@ fn ghostty_normalize_buffer_symbol_prefers_grapheme_width_when_metadata_disagree
     const EMOJI_GRAPHEME: &str = "💳";
 
     assert_eq!(
-        ghostty_normalize_buffer_symbol(WIDE_GRAPHEME, crate::ghostty::CellWide::Wide),
+        vt_normalize_buffer_symbol(WIDE_GRAPHEME, crate::vt::CellWide::Wide),
         WIDE_GRAPHEME
     );
     assert_eq!(
-        ghostty_normalize_buffer_symbol("a", crate::ghostty::CellWide::Wide),
+        vt_normalize_buffer_symbol("a", crate::vt::CellWide::Wide),
         "  "
     );
     assert_eq!(
-        ghostty_normalize_buffer_symbol(FLAG_GRAPHEME, crate::ghostty::CellWide::Wide),
+        vt_normalize_buffer_symbol(FLAG_GRAPHEME, crate::vt::CellWide::Wide),
         FLAG_GRAPHEME
     );
     assert_eq!(
-        ghostty_normalize_buffer_symbol(FAMILY_GRAPHEME, crate::ghostty::CellWide::Wide),
+        vt_normalize_buffer_symbol(FAMILY_GRAPHEME, crate::vt::CellWide::Wide),
         FAMILY_GRAPHEME
     );
     assert_eq!(
-        ghostty_normalize_buffer_symbol("⌨️", crate::ghostty::CellWide::Narrow),
+        vt_normalize_buffer_symbol("⌨️", crate::vt::CellWide::Narrow),
         "⌨️"
     );
     assert_eq!(
-        ghostty_normalize_buffer_symbol(VS16_GRAPHEME, crate::ghostty::CellWide::Narrow),
+        vt_normalize_buffer_symbol(VS16_GRAPHEME, crate::vt::CellWide::Narrow),
         VS16_GRAPHEME
     );
     assert_eq!(
-        ghostty_normalize_buffer_symbol(EMOJI_GRAPHEME, crate::ghostty::CellWide::Narrow),
+        vt_normalize_buffer_symbol(EMOJI_GRAPHEME, crate::vt::CellWide::Narrow),
         EMOJI_GRAPHEME
     );
     assert_eq!(
-        ghostty_normalize_buffer_symbol(" ", crate::ghostty::CellWide::SpacerTail),
+        vt_normalize_buffer_symbol(" ", crate::vt::CellWide::SpacerTail),
         ""
     );
     assert_eq!(
-        ghostty_normalize_buffer_symbol("xx", crate::ghostty::CellWide::SpacerHead),
+        vt_normalize_buffer_symbol("xx", crate::vt::CellWide::SpacerHead),
         " "
     );
     assert_eq!(
-        ghostty_normalize_buffer_symbol("ｶ\u{ff9e}", crate::ghostty::CellWide::Wide),
+        vt_normalize_buffer_symbol("ｶ\u{ff9e}", crate::vt::CellWide::Wide),
         "ｶ\u{ff9e}"
     );
     assert_eq!(
-        ghostty_normalize_buffer_symbol("ﾊ\u{ff9f}", crate::ghostty::CellWide::Wide),
+        vt_normalize_buffer_symbol("ﾊ\u{ff9f}", crate::vt::CellWide::Wide),
         "ﾊ\u{ff9f}"
     );
 }
 
 fn render_cells_to_symbols(
-    terminal: &mut crate::ghostty::Terminal,
-) -> Vec<(crate::ghostty::CellWide, String)> {
-    let mut render_state = crate::ghostty::RenderState::new().unwrap();
-    render_state.update(terminal).unwrap();
+    terminal: &mut crate::vt::Terminal,
+) -> Vec<(crate::vt::CellWide, String)> {
+    let mut render_state = crate::vt::RenderState::default();
+    render_state.update(terminal);
 
-    let mut row_iterator = crate::ghostty::RowIterator::new().unwrap();
-    let mut rows = render_state
-        .populate_row_iterator(&mut row_iterator)
-        .unwrap();
-    let mut row_cells = crate::ghostty::RowCells::new().unwrap();
-    let mut grapheme_bytes = Vec::new();
     let mut symbol_scratch = String::new();
     let mut out = Vec::new();
 
-    if rows.next() {
-        let mut cells = rows.populate_cells(&mut row_cells).unwrap();
-        while cells.next() {
-            let wide = cells.wide().unwrap_or(crate::ghostty::CellWide::Narrow);
-            let symbol =
-                ghostty_buffer_symbol_into(&cells, wide, &mut grapheme_bytes, &mut symbol_scratch)
-                    .unwrap()
-                    .to_string();
+    if let Some(row) = render_state.rows().next() {
+        for cell in row.cells() {
+            let wide = cell.wide();
+            let symbol = vt_buffer_symbol_into(cell, wide, &mut symbol_scratch).to_string();
             out.push((wide, symbol));
         }
     }
@@ -2362,7 +2315,7 @@ fn render_cells_to_symbols(
 
 #[test]
 fn grapheme_cluster_mode_renders_flag_emoji_in_single_wide_cell() {
-    let mut terminal = crate::ghostty::Terminal::new(40, 1, 0).unwrap();
+    let mut terminal = crate::vt::Terminal::new(40, 1, 0).unwrap();
     terminal.write("🇧🇷".as_bytes());
 
     let cells = render_cells_to_symbols(&mut terminal);
@@ -2370,14 +2323,14 @@ fn grapheme_cluster_mode_renders_flag_emoji_in_single_wide_cell() {
     assert!(
         cells
             .iter()
-            .any(|(wide, symbol)| *wide == crate::ghostty::CellWide::Wide && symbol == "🇧🇷"),
+            .any(|(wide, symbol)| *wide == crate::vt::CellWide::Wide && symbol == "🇧🇷"),
         "expected a wide cell containing the full flag grapheme, got {cells:?}"
     );
 }
 
 #[test]
 fn grapheme_cluster_mode_renders_zwj_family_in_single_wide_cell() {
-    let mut terminal = crate::ghostty::Terminal::new(40, 1, 0).unwrap();
+    let mut terminal = crate::vt::Terminal::new(40, 1, 0).unwrap();
     terminal.write("👨\u{200d}👩\u{200d}👧".as_bytes());
 
     let cells = render_cells_to_symbols(&mut terminal);
@@ -2385,7 +2338,7 @@ fn grapheme_cluster_mode_renders_zwj_family_in_single_wide_cell() {
     assert!(
         cells
             .iter()
-            .any(|(wide, symbol)| *wide == crate::ghostty::CellWide::Wide
+            .any(|(wide, symbol)| *wide == crate::vt::CellWide::Wide
                 && symbol == "👨\u{200d}👩\u{200d}👧"),
         "expected a wide cell containing the full ZWJ grapheme, got {cells:?}"
     );
@@ -2393,7 +2346,7 @@ fn grapheme_cluster_mode_renders_zwj_family_in_single_wide_cell() {
 
 #[test]
 fn halfwidth_katakana_voiced_marks_render() {
-    let mut terminal = crate::ghostty::Terminal::new(40, 1, 0).unwrap();
+    let mut terminal = crate::vt::Terminal::new(40, 1, 0).unwrap();
     terminal.write("ｱｲｳｴｵ ｶﾞｷﾞｸﾞｹﾞｺﾞ ﾊﾟﾋﾟﾌﾟﾍﾟﾎﾟ".as_bytes());
 
     let cells = render_cells_to_symbols(&mut terminal);
@@ -2407,9 +2360,9 @@ fn halfwidth_katakana_voiced_marks_render() {
 
 #[test]
 fn render_keeps_halfwidth_katakana_voiced_tail_empty() {
-    let mut terminal = crate::ghostty::Terminal::new(20, 1, 0).unwrap();
+    let mut terminal = crate::vt::Terminal::new(20, 1, 0).unwrap();
     terminal.write("ｶﾞZ".as_bytes());
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let pane = PaneTerminal::new(terminal);
 
     let backend = ratatui::backend::TestBackend::new(20, 1);
     let mut terminal = ratatui::Terminal::new(backend).unwrap();
@@ -2437,9 +2390,9 @@ fn render_keeps_halfwidth_katakana_voiced_tail_empty() {
 
 #[test]
 fn pane_scrollback_controls_round_trip_and_clamp_without_ui_interference() {
-    let mut terminal = crate::ghostty::Terminal::new(80, 3, 100).unwrap();
+    let mut terminal = crate::vt::Terminal::new(80, 3, 100).unwrap();
     write_numbered_lines(&mut terminal, 1000);
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let pane = PaneTerminal::new(terminal);
 
     let before = pane.scroll_metrics().expect("scroll metrics before scroll");
     assert!(before.max_offset_from_bottom > 0);
@@ -2465,9 +2418,9 @@ fn pane_scrollback_controls_round_trip_and_clamp_without_ui_interference() {
 #[test]
 fn empty_or_short_resize_keeps_following_bottom_when_output_creates_scrollback() {
     for initial in [b"".as_slice(), b"seed\r\n".as_slice()] {
-        let mut terminal = crate::ghostty::Terminal::new(10, 3, 100).unwrap();
+        let mut terminal = crate::vt::Terminal::new(10, 3, 100).unwrap();
         terminal.write(initial);
-        let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+        let pane = PaneTerminal::new(terminal);
         let pane_id = PaneId::from_raw(1);
 
         pane.resize(3, 10, 0, 0);
@@ -2481,9 +2434,9 @@ fn empty_or_short_resize_keeps_following_bottom_when_output_creates_scrollback()
 
 #[test]
 fn resize_that_removes_scrollback_restores_live_follow() {
-    let mut terminal = crate::ghostty::Terminal::new(10, 3, 100).unwrap();
+    let mut terminal = crate::vt::Terminal::new(10, 3, 100).unwrap();
     terminal.write(b"000000\r\n000001\r\n000002\r\n000003\r\n000004");
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
 
     pane.set_scroll_offset_from_bottom(1);
@@ -2516,9 +2469,9 @@ fn detection_text_reuse_preserves_text_and_requires_non_whitespace() {
 
 #[test]
 fn detection_text_stays_at_bottom_when_viewport_is_scrolled() {
-    let mut terminal = crate::ghostty::Terminal::new(80, 3, 100).unwrap();
+    let mut terminal = crate::vt::Terminal::new(80, 3, 100).unwrap();
     write_numbered_lines(&mut terminal, 10);
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let pane = PaneTerminal::new(terminal);
 
     let bottom_snapshot = pane.detection_text();
     assert_eq!(bottom_snapshot, pane.recent_text(3));
@@ -2533,9 +2486,9 @@ fn detection_text_stays_at_bottom_when_viewport_is_scrolled() {
 
 #[test]
 fn extract_selection_reads_screen_rows_not_current_viewport() {
-    let mut terminal = crate::ghostty::Terminal::new(8, 3, 1024).unwrap();
+    let mut terminal = crate::vt::Terminal::new(8, 3, 1024).unwrap();
     write_numbered_lines(&mut terminal, 8);
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let pane = PaneTerminal::new(terminal);
 
     pane.set_scroll_offset_from_bottom(3);
     let metrics = pane
@@ -2555,9 +2508,9 @@ fn extract_selection_reads_screen_rows_not_current_viewport() {
 
 #[test]
 fn recent_reads_include_viewport_before_scrollback_exists() {
-    let mut terminal = crate::ghostty::Terminal::new(20, 20, 10_000_000).unwrap();
+    let mut terminal = crate::vt::Terminal::new(20, 20, 10_000_000).unwrap();
     terminal.write(b"hello123");
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let pane = PaneTerminal::new(terminal);
 
     assert_eq!(pane.recent_text(3), "hello123\n");
     assert_eq!(pane.recent_unwrapped_text(3), "hello123");
@@ -2565,9 +2518,9 @@ fn recent_reads_include_viewport_before_scrollback_exists() {
 
 #[test]
 fn alternate_screen_recent_reads_keep_physical_row_ranges() {
-    let mut terminal = crate::ghostty::Terminal::new(20, 20, 100).unwrap();
+    let mut terminal = crate::vt::Terminal::new(20, 20, 100).unwrap();
     terminal.write(b"\x1b[?1049hhello123");
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let pane = PaneTerminal::new(terminal);
 
     assert_eq!(pane.recent_text(3), "");
     assert_eq!(pane.recent_unwrapped_text(3), "");
@@ -2575,9 +2528,9 @@ fn alternate_screen_recent_reads_keep_physical_row_ranges() {
 
 #[test]
 fn recent_unwrapped_text_ignores_soft_wraps() {
-    let mut terminal = crate::ghostty::Terminal::new(5, 3, 100).unwrap();
+    let mut terminal = crate::vt::Terminal::new(5, 3, 100).unwrap();
     terminal.write(b"ABCDEFGHIJ");
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let pane = PaneTerminal::new(terminal);
 
     assert_eq!(pane.recent_text(3), "ABCDE\nFGHIJ\n");
     assert_eq!(pane.recent_unwrapped_text(3), "ABCDEFGHIJ");
@@ -2585,9 +2538,9 @@ fn recent_unwrapped_text_ignores_soft_wraps() {
 
 #[test]
 fn recent_snapshots_report_omitted_rendered_rows() {
-    let mut terminal = crate::ghostty::Terminal::new(20, 3, 100).unwrap();
+    let mut terminal = crate::vt::Terminal::new(20, 3, 100).unwrap();
     terminal.write(b"one\r\ntwo\r\nthree\r\nfour");
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let pane = PaneTerminal::new(terminal);
 
     assert!(pane.recent_text_snapshot(2).truncated);
     assert!(pane.recent_ansi_snapshot(2).truncated);
@@ -2598,9 +2551,9 @@ fn recent_snapshots_report_omitted_rendered_rows() {
 
 #[test]
 fn plain_text_reads_skip_wide_character_spacer_cells() {
-    let mut terminal = crate::ghostty::Terminal::new(40, 3, 100).unwrap();
+    let mut terminal = crate::vt::Terminal::new(40, 3, 100).unwrap();
     terminal.write("日本語テスト ABC 123".as_bytes());
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let pane = PaneTerminal::new(terminal);
 
     assert_eq!(pane.visible_text(), "日本語テスト ABC 123\n");
     assert_eq!(pane.recent_text(3), "日本語テスト ABC 123\n");
@@ -2610,10 +2563,10 @@ fn plain_text_reads_skip_wide_character_spacer_cells() {
 
 #[test]
 fn recent_rows_preserve_combining_text_and_hide_image_placeholders() {
-    let mut terminal = crate::ghostty::Terminal::new(40, 3, 1024 * 1024).unwrap();
+    let mut terminal = crate::vt::Terminal::new(40, 3, 1024 * 1024).unwrap();
     terminal.write("old\r\n".repeat(100).as_bytes());
     terminal.write("界 e\u{301} \u{10eeee} tail  ".as_bytes());
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let pane = PaneTerminal::new(terminal);
     assert_eq!(pane.recent_text(1), "界 e\u{301}   tail\n");
     let detection = pane.detection_text();
     assert_eq!(detection, "old\nold\n界 e\u{301}   tail\n");
@@ -2623,9 +2576,9 @@ fn recent_rows_preserve_combining_text_and_hide_image_placeholders() {
 
 #[test]
 fn visible_ansi_preserves_cell_style_sequences() {
-    let mut terminal = crate::ghostty::Terminal::new(20, 3, 100).unwrap();
+    let mut terminal = crate::vt::Terminal::new(20, 3, 100).unwrap();
     terminal.write(b"\x1b[31;1mred\x1b[0m plain");
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let pane = PaneTerminal::new(terminal);
 
     let ansi = pane.visible_ansi();
     assert!(ansi.contains("red"));
@@ -2635,9 +2588,9 @@ fn visible_ansi_preserves_cell_style_sequences() {
 
 #[test]
 fn recent_ansi_can_read_styled_scrollback() {
-    let mut terminal = crate::ghostty::Terminal::new(20, 3, 100).unwrap();
+    let mut terminal = crate::vt::Terminal::new(20, 3, 100).unwrap();
     terminal.write(b"\x1b[34mblue\x1b[0m\r\nline2\r\nline3\r\nline4");
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let pane = PaneTerminal::new(terminal);
 
     let ansi = pane.recent_ansi(4);
     assert!(ansi.contains("blue"));
@@ -2647,9 +2600,9 @@ fn recent_ansi_can_read_styled_scrollback() {
 
 #[test]
 fn resize_shrinks_both_axes_with_cursor_at_old_bottom() {
-    let mut terminal = crate::ghostty::Terminal::new(8, 4, 10_000).unwrap();
+    let mut terminal = crate::vt::Terminal::new(8, 4, 10_000).unwrap();
     terminal.write(b"alpha\r\nbeta\r\ngamma\r\ndelta");
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let pane = PaneTerminal::new(terminal);
 
     pane.resize(3, 7, 8, 16);
 
@@ -2667,9 +2620,9 @@ fn resize_shrinks_both_axes_with_cursor_at_old_bottom() {
 
 #[test]
 fn resize_reflow_keeps_scrolled_viewport_and_bottom_detection_sane() {
-    let mut terminal = crate::ghostty::Terminal::new(12, 4, 10_000).unwrap();
+    let mut terminal = crate::vt::Terminal::new(12, 4, 10_000).unwrap();
     write_wrapped_contract_lines(&mut terminal, 40);
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let pane = PaneTerminal::new(terminal);
 
     let bottom_snapshot = pane.detection_text();
     assert!(bottom_snapshot.contains("END"));
@@ -2712,9 +2665,9 @@ fn resize_reflow_keeps_scrolled_viewport_and_bottom_detection_sane() {
 
 #[test]
 fn resize_recovery_does_not_replay_history_when_visible_screen_was_blank() {
-    let mut terminal = crate::ghostty::Terminal::new(20, 3, 10_000).unwrap();
+    let mut terminal = crate::vt::Terminal::new(20, 3, 10_000).unwrap();
     terminal.write(b"old history\r\n\x1b[2J\x1b[H");
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let pane = PaneTerminal::new(terminal);
 
     assert!(pane.visible_text().trim().is_empty());
     assert!(pane.detection_text().trim().is_empty());
@@ -2728,10 +2681,10 @@ fn resize_recovery_does_not_replay_history_when_visible_screen_was_blank() {
 
 #[test]
 fn resize_recovery_does_not_replay_scrolled_history_over_blank_bottom() {
-    let mut terminal = crate::ghostty::Terminal::new(20, 3, 10_000).unwrap();
+    let mut terminal = crate::vt::Terminal::new(20, 3, 10_000).unwrap();
     write_numbered_lines(&mut terminal, 20);
     terminal.write(b"\x1b[2J\x1b[H");
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let pane = PaneTerminal::new(terminal);
 
     assert!(pane.detection_text().trim().is_empty());
     let metrics = pane.scroll_metrics().expect("scroll metrics");
@@ -2746,8 +2699,8 @@ fn resize_recovery_does_not_replay_scrolled_history_over_blank_bottom() {
 
 #[test]
 fn process_pty_bytes_answers_xtwinops_size_queries() {
-    let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(80, 24, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
     pane.resize(24, 80, 9, 18);
 
@@ -2765,8 +2718,8 @@ fn process_pty_bytes_answers_xtwinops_size_queries() {
 
 #[test]
 fn xtwinops_size_queries_follow_successful_resize() {
-    let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(80, 24, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
     pane.resize(24, 80, 9, 18);
     pane.resize(30, 100, 10, 20);
@@ -2785,8 +2738,8 @@ fn xtwinops_size_queries_follow_successful_resize() {
 
 #[test]
 fn xtwinops_size_queries_stay_silent_without_pixel_geometry() {
-    let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(80, 24, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
     for (cell_width_px, cell_height_px) in [(0, 0), (0, 18), (9, 0)] {
         pane.resize(24, 80, cell_width_px, cell_height_px);
@@ -2797,8 +2750,8 @@ fn xtwinops_size_queries_stay_silent_without_pixel_geometry() {
 
 #[test]
 fn enabling_in_band_size_reports_after_alt_screen_resize_reports_current_size() {
-    let terminal = crate::ghostty::Terminal::new(91, 24, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(91, 24, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
     pane.process_pty_bytes(pane_id, b"\x1b[?1049h");
     assert!(pane.resize(24, 92, 9, 18).is_empty());
@@ -2813,9 +2766,9 @@ fn enabling_in_band_size_reports_after_alt_screen_resize_reports_current_size() 
 
 #[test]
 fn resize_returns_in_band_size_report_response() {
-    let mut terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
-    terminal.mode_set(2048, true).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let mut terminal = crate::vt::Terminal::new(80, 24, 0).unwrap();
+    terminal.mode_set(crate::vt::Mode::InBandSizeReports, true);
+    let pane = PaneTerminal::new(terminal);
 
     let responses = pane.resize(40, 100, 9, 18);
 
@@ -2827,8 +2780,8 @@ fn resize_returns_in_band_size_report_response() {
 
 #[test]
 fn synchronized_output_suppresses_intermediate_render_requests_until_batch_ends() {
-    let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
-    let pane_terminal = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(80, 24, 0).unwrap();
+    let pane_terminal = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
 
     assert!(!pane_terminal.synchronized_output_state());
@@ -2850,8 +2803,8 @@ fn synchronized_output_suppresses_intermediate_render_requests_until_batch_ends(
 
 #[test]
 fn kitty_graphics_write_respects_synchronized_output() {
-    let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
-    let pane_terminal = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(80, 24, 0).unwrap();
+    let pane_terminal = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
 
     let image = b"\x1b_Ga=T,f=32,t=d,i=7,p=1,s=1,v=1,q=2;/wAA/w==\x1b\\";
@@ -2867,8 +2820,8 @@ fn kitty_graphics_write_respects_synchronized_output() {
 
 #[test]
 fn seeded_history_is_rendered_on_next_draw() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 100).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 100).unwrap();
+    let pane = PaneTerminal::new(terminal);
     pane.seed_history_ansi("restored history");
 
     let backend = ratatui::backend::TestBackend::new(20, 5);
@@ -2884,26 +2837,24 @@ fn seeded_history_is_rendered_on_next_draw() {
 
 #[test]
 fn new_pane_terminal_defers_render_snapshot_and_keeps_baseline_colors() {
-    let terminal = crate::ghostty::Terminal::new(200, 60, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(200, 60, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
 
-    let mut reference_state = crate::ghostty::RenderState::new().unwrap();
-    reference_state
-        .update(&crate::ghostty::Terminal::new(1, 1, 0).unwrap())
-        .unwrap();
-    let reference = reference_state.colors().unwrap();
+    let mut reference_state = crate::vt::RenderState::default();
+    reference_state.update(&mut crate::vt::Terminal::new(1, 1, 0).unwrap());
+    let reference = reference_state.colors();
 
     let core = pane.core.lock().unwrap();
-    assert_eq!(core.render_state.rows().unwrap(), 0);
-    assert_eq!(core.render_state.cols().unwrap(), 0);
+    assert_eq!(core.render_state.height(), 0);
+    assert_eq!(core.render_state.cols(), 0);
     assert_eq!(core.theme.initial_foreground, Some(reference.foreground));
     assert_eq!(core.theme.initial_background, Some(reference.background));
 }
 
 #[test]
 fn pane_created_large_renders_correctly_after_shrinking_before_first_draw() {
-    let terminal = crate::ghostty::Terminal::new(200, 60, 100).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(200, 60, 100).unwrap();
+    let pane = PaneTerminal::new(terminal);
     pane.seed_history_ansi("restored\r\n");
     pane.resize(5, 20, 0, 0);
     {
@@ -2940,8 +2891,8 @@ fn pane_created_large_renders_correctly_after_shrinking_before_first_draw() {
 
 #[test]
 fn render_leaves_unknown_host_default_background_transparent() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     {
         let mut core = pane.core.lock().unwrap();
         core.terminal.write(b"hi");
@@ -2964,8 +2915,8 @@ fn render_leaves_unknown_host_default_background_transparent() {
 
 #[test]
 fn render_blanks_kitty_unicode_placeholders() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     {
         let mut core = pane.core.lock().unwrap();
         core.terminal
@@ -2988,8 +2939,8 @@ fn render_blanks_kitty_unicode_placeholders() {
 
 #[test]
 fn render_keeps_explicit_cell_foreground_when_host_is_unknown() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     {
         let mut core = pane.core.lock().unwrap();
         core.terminal.write(b"\x1b[38;2;68;85;102mhi\x1b[0m");
@@ -3011,8 +2962,8 @@ fn render_keeps_explicit_cell_foreground_when_host_is_unknown() {
 
 #[test]
 fn render_keeps_explicit_cell_background_when_host_is_unknown() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     {
         let mut core = pane.core.lock().unwrap();
         core.terminal.write(b"\x1b[48;2;68;85;102mhi\x1b[0m");
@@ -3034,8 +2985,8 @@ fn render_keeps_explicit_cell_background_when_host_is_unknown() {
 
 #[test]
 fn render_preserves_palette_colors_instead_of_flattening_to_rgb() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     {
         let mut core = pane.core.lock().unwrap();
         core.terminal.write(
@@ -3062,8 +3013,8 @@ fn render_preserves_palette_colors_instead_of_flattening_to_rgb() {
 
 #[test]
 fn render_preserves_palette_background_fill_cells() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     {
         let mut core = pane.core.lock().unwrap();
         core.terminal.write(b"\x1b[48;5;4m\x1b[K");
@@ -3084,8 +3035,8 @@ fn render_preserves_palette_background_fill_cells() {
 
 #[test]
 fn render_preserves_rgb_background_fill_cells() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     {
         let mut core = pane.core.lock().unwrap();
         core.terminal.write(b"\x1b[48;2;17;34;51m\x1b[K");
@@ -3106,8 +3057,8 @@ fn render_preserves_rgb_background_fill_cells() {
 
 #[test]
 fn process_pty_bytes_does_not_advertise_unsupported_glyph_protocol() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
 
     let result = pane.process_pty_bytes(pane_id, b"\x1b_25a1;s\x1b\\");
@@ -3117,9 +3068,9 @@ fn process_pty_bytes_does_not_advertise_unsupported_glyph_protocol() {
 }
 
 #[test]
-fn process_pty_bytes_returns_libghostty_query_responses_without_queuing_input() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+fn process_pty_bytes_returns_vt_query_responses_without_queuing_input() {
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
 
     let result = pane.process_pty_bytes(pane_id, b"\x1b[6n");
@@ -3131,8 +3082,8 @@ fn process_pty_bytes_returns_libghostty_query_responses_without_queuing_input() 
 
 #[test]
 fn process_pty_bytes_returns_xtgettcap_truecolor_query_responses_without_queuing_input() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
 
     let result = pane.process_pty_bytes(
@@ -3155,8 +3106,8 @@ fn process_pty_bytes_returns_xtgettcap_truecolor_query_responses_without_queuing
 #[test]
 fn mixed_protocol_responses_are_identical_at_every_chunk_boundary() {
     fn run<'a>(chunks: impl IntoIterator<Item = &'a [u8]>) -> Vec<Bytes> {
-        let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-        let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+        let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+        let pane = PaneTerminal::new(terminal);
         pane.apply_host_terminal_theme(crate::terminal::TerminalTheme {
             foreground: Some(crate::terminal::RgbColor {
                 r: 0x11,
@@ -3198,8 +3149,8 @@ fn mixed_protocol_responses_are_identical_at_every_chunk_boundary() {
 
 #[test]
 fn live_effects_discard_restored_callbacks_and_drain_once() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     pane.seed_history_ansi("\x07\x1b]52;c;c3RhbGU=\x07\x1b]7;file:///tmp/restored\x07");
     let id = PaneId::from_raw(1);
     let live = pane.process_pty_bytes(
@@ -3221,8 +3172,8 @@ fn process_pty_bytes_returns_fragmented_c1_xtgettcap_once_in_order() {
         b"\x90+q5463;524742\x1b\\".as_slice(),
     ] {
         for fragmented in [false, true] {
-            let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-            let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+            let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+            let pane = PaneTerminal::new(terminal);
             let pane_id = PaneId::from_raw(1);
             pane.apply_host_terminal_theme(crate::terminal::TerminalTheme {
                 background: Some(crate::terminal::RgbColor {
@@ -3260,8 +3211,8 @@ fn process_pty_bytes_returns_fragmented_c1_xtgettcap_once_in_order() {
 
 #[test]
 fn process_pty_bytes_returns_split_xtgettcap_query_response() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
 
     let result = pane.process_pty_bytes(pane_id, b"\x1bP+q4");
@@ -3270,7 +3221,7 @@ fn process_pty_bytes_returns_split_xtgettcap_query_response() {
     let result = pane.process_pty_bytes(pane_id, b"d73");
     assert!(result.terminal_responses.is_empty());
     assert!(pane.pending_pty_responses.lock().unwrap().is_empty());
-    // libghostty unhooks DCS on ESC, before the final ST backslash.
+    // qwertty unhooks DCS on ESC, before the final ST backslash.
     // Splitting ST must not lose the reply or emit it again on completion.
     let result = pane.process_pty_bytes(pane_id, b"\x1b");
 
@@ -3289,8 +3240,8 @@ fn process_pty_bytes_returns_split_xtgettcap_query_response() {
 
 #[test]
 fn process_pty_bytes_orders_device_attribute_reply_before_following_xtgettcap_reply() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
 
     let result = pane.process_pty_bytes(pane_id, b"\x1b[c\x1bP+q5463\x1b\\");
@@ -3306,8 +3257,8 @@ fn process_pty_bytes_orders_device_attribute_reply_before_following_xtgettcap_re
 
 #[test]
 fn process_pty_bytes_orders_xtgettcap_reply_before_following_device_attribute_reply() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
 
     let result = pane.process_pty_bytes(pane_id, b"\x1bP+q5463\x1b\\\x1b[c");
@@ -3323,8 +3274,8 @@ fn process_pty_bytes_orders_xtgettcap_reply_before_following_device_attribute_re
 
 #[test]
 fn process_pty_bytes_orders_xtgettcap_reply_before_following_default_color_reply() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
     pane.apply_host_terminal_theme(crate::terminal::TerminalTheme {
         foreground: None,
@@ -3350,8 +3301,8 @@ fn process_pty_bytes_orders_xtgettcap_reply_before_following_default_color_reply
 
 #[test]
 fn host_theme_update_preserves_child_default_color_override() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
 
     let result = pane.process_pty_bytes(pane_id, b"\x1b]11;#112233\x07");
@@ -3377,8 +3328,8 @@ fn host_theme_update_preserves_child_default_color_override() {
 
 #[test]
 fn child_default_color_reset_restores_cached_host_color() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
 
     pane.process_pty_bytes(pane_id, b"\x1b]11;#112233\x07");
@@ -3404,8 +3355,8 @@ fn child_default_color_reset_restores_cached_host_color() {
 
 #[test]
 fn process_pty_bytes_recovers_xtgettcap_after_osc_bel_terminator() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
 
     let result = pane.process_pty_bytes(pane_id, b"\x1b]0;title\x07\x1bP+q5463\x1b\\");
@@ -3419,8 +3370,8 @@ fn process_pty_bytes_recovers_xtgettcap_after_osc_bel_terminator() {
 
 #[test]
 fn process_pty_bytes_orders_default_color_reset_reply_before_xtgettcap() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
     pane.apply_host_terminal_theme(crate::terminal::TerminalTheme {
         background: Some(crate::terminal::RgbColor {
@@ -3448,8 +3399,8 @@ fn process_pty_bytes_orders_default_color_reset_reply_before_xtgettcap() {
 
 #[test]
 fn process_pty_bytes_ignores_unknown_and_unsupported_xtgettcap_queries() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
 
     let result = pane.process_pty_bytes(pane_id, b"\x1bP+q6E6F7065;4D7\x1b\\");
@@ -3460,8 +3411,8 @@ fn process_pty_bytes_ignores_unknown_and_unsupported_xtgettcap_queries() {
 
 #[test]
 fn process_pty_bytes_returns_underline_color_xtgettcap_query_responses() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
 
     let result = pane.process_pty_bytes(pane_id, b"\x1bP+q5375;536D756C78;536574756C63\x1b\\");
@@ -3482,8 +3433,8 @@ fn process_pty_bytes_returns_underline_color_xtgettcap_query_responses() {
 
 #[test]
 fn render_preserves_underline_color() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     {
         let mut core = pane.core.lock().unwrap();
         core.terminal.write(b"\x1b[4m\x1b[58:2::17:34:51mU");
@@ -3502,8 +3453,8 @@ fn render_preserves_underline_color() {
 
 #[test]
 fn full_frame_preserves_curly_underline_style() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     {
         let mut core = pane.core.lock().unwrap();
         core.terminal.write(b"\x1b[4:3mU");
@@ -3525,8 +3476,8 @@ fn full_frame_preserves_curly_underline_style() {
 
 #[test]
 fn process_pty_bytes_orders_default_color_reply_before_following_device_attribute_reply() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
     pane.apply_host_terminal_theme(crate::terminal::TerminalTheme {
         foreground: None,
@@ -3551,8 +3502,8 @@ fn process_pty_bytes_orders_default_color_reply_before_following_device_attribut
 
 #[test]
 fn process_pty_bytes_returns_host_palette_color_without_queuing_input() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
     pane.apply_host_terminal_theme(
         crate::terminal::TerminalTheme::default().with_palette_color(
@@ -3578,8 +3529,8 @@ fn process_pty_bytes_returns_host_palette_color_without_queuing_input() {
 fn opentui_256_palette_query_burst_uses_host_snapshot() {
     use std::fmt::Write as _;
 
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
     let mut theme = crate::terminal::TerminalTheme::default();
     let mut queries = String::new();
@@ -3611,8 +3562,8 @@ fn opentui_256_palette_query_burst_uses_host_snapshot() {
 
 #[test]
 fn child_palette_override_survives_host_refresh_until_reset() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
     pane.apply_host_terminal_theme(
         crate::terminal::TerminalTheme::default().with_palette_color(
@@ -3652,8 +3603,8 @@ fn child_palette_override_survives_host_refresh_until_reset() {
 
 #[test]
 fn process_pty_bytes_returns_split_palette_color_query_response() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
     let color = current_palette_color(&pane, 255);
 
@@ -3674,8 +3625,8 @@ fn process_pty_bytes_returns_split_palette_color_query_response() {
 
 #[test]
 fn process_pty_bytes_ignores_malformed_and_preserves_multi_palette_queries() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
 
     let result = pane.process_pty_bytes(pane_id, b"\x1b]4;;?\x07\x1b]4;-1;?\x07\x1b]4;256;?\x07\x1b]4;0;?;1;?\x07\x1b]4;0;rgb:1111/2222/3333\x07");
@@ -3694,8 +3645,8 @@ fn process_pty_bytes_ignores_malformed_and_preserves_multi_palette_queries() {
 
 #[test]
 fn process_pty_bytes_orders_palette_reply_before_following_terminal_replies() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
     let color = current_palette_color(&pane, 0);
     pane.apply_host_terminal_theme(crate::terminal::TerminalTheme {
@@ -3725,8 +3676,8 @@ fn process_pty_bytes_orders_palette_reply_before_following_terminal_replies() {
 
 #[test]
 fn process_pty_bytes_returns_default_color_query_responses_without_queuing_input() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
     pane.apply_host_terminal_theme(crate::terminal::TerminalTheme {
         foreground: None,
@@ -3749,8 +3700,8 @@ fn process_pty_bytes_returns_default_color_query_responses_without_queuing_input
 
 #[test]
 fn process_pty_bytes_preserves_untracked_multi_color_query_responses() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
     pane.apply_host_terminal_theme(crate::terminal::TerminalTheme {
         foreground: Some(crate::terminal::RgbColor {
@@ -3800,8 +3751,8 @@ fn process_pty_bytes_preserves_untracked_multi_color_query_responses() {
 
 #[test]
 fn process_pty_bytes_preserves_earlier_aggregate_palette_reply() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
 
     let result = pane.process_pty_bytes(pane_id, b"\x1b]4;0;?;1;?\x1b\\\x1b]4;0;?\x1b\\");
@@ -3819,9 +3770,9 @@ fn process_pty_bytes_preserves_earlier_aggregate_palette_reply() {
 }
 
 #[test]
-fn process_pty_bytes_preserves_libghostty_reply_for_child_color_override() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+fn process_pty_bytes_preserves_vt_reply_for_child_color_override() {
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
 
     pane.process_pty_bytes(pane_id, b"\x1b]10;rgb:11/22/33\x07");
@@ -3834,8 +3785,8 @@ fn process_pty_bytes_preserves_libghostty_reply_for_child_color_override() {
 
 #[test]
 fn process_pty_bytes_tracks_later_multi_value_color_set() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
 
     pane.process_pty_bytes(pane_id, b"\x1b]10;?;rgb:44/55/66\x1b\\");
@@ -3847,8 +3798,8 @@ fn process_pty_bytes_tracks_later_multi_value_color_set() {
 
 #[test]
 fn process_pty_bytes_returns_cursor_color_query_response_from_foreground_fallback() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
     pane.apply_host_terminal_theme(crate::terminal::TerminalTheme {
         foreground: Some(crate::terminal::RgbColor {
@@ -3871,8 +3822,8 @@ fn process_pty_bytes_returns_cursor_color_query_response_from_foreground_fallbac
 
 #[test]
 fn process_pty_bytes_returns_cursor_color_query_response_from_child_foreground() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
     pane.apply_host_terminal_theme(crate::terminal::TerminalTheme {
         foreground: Some(crate::terminal::RgbColor {
@@ -3896,8 +3847,8 @@ fn process_pty_bytes_returns_cursor_color_query_response_from_child_foreground()
 
 #[test]
 fn process_pty_bytes_returns_explicit_cursor_color_query_response() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
     pane.apply_host_terminal_theme(crate::terminal::TerminalTheme {
         foreground: Some(crate::terminal::RgbColor {
@@ -3921,8 +3872,8 @@ fn process_pty_bytes_returns_explicit_cursor_color_query_response() {
 
 #[test]
 fn process_pty_bytes_returns_default_color_query_responses_in_order() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
     pane.apply_host_terminal_theme(crate::terminal::TerminalTheme {
         foreground: Some(crate::terminal::RgbColor {
@@ -3953,8 +3904,8 @@ fn process_pty_bytes_returns_default_color_query_responses_in_order() {
 
 #[test]
 fn process_pty_bytes_returns_split_default_color_query_response() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
     pane.apply_host_terminal_theme(crate::terminal::TerminalTheme {
         foreground: None,
@@ -3983,8 +3934,8 @@ fn process_pty_bytes_returns_split_default_color_query_response() {
 
 #[test]
 fn process_pty_bytes_returns_split_cursor_color_query_response() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
     pane.apply_host_terminal_theme(crate::terminal::TerminalTheme {
         foreground: Some(crate::terminal::RgbColor {
@@ -4013,8 +3964,8 @@ fn process_pty_bytes_returns_split_cursor_color_query_response() {
 
 #[test]
 fn process_pty_bytes_tracks_default_color_set_and_reset_before_replying() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let pane_id = PaneId::from_raw(1);
     pane.apply_host_terminal_theme(crate::terminal::TerminalTheme {
         foreground: None,
@@ -4043,8 +3994,8 @@ fn process_pty_bytes_tracks_default_color_set_and_reset_before_replying() {
 
 #[test]
 fn render_leaves_host_default_background_transparent() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let host_theme = crate::terminal::TerminalTheme {
         foreground: Some(crate::terminal::RgbColor {
             r: 0xaa,
@@ -4081,8 +4032,8 @@ fn render_leaves_host_default_background_transparent() {
 
 #[test]
 fn render_keeps_explicit_default_foreground_when_it_differs_from_host() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let host_theme = crate::terminal::TerminalTheme {
         foreground: Some(crate::terminal::RgbColor {
             r: 0xaa,
@@ -4118,8 +4069,8 @@ fn render_keeps_explicit_default_foreground_when_it_differs_from_host() {
 
 #[test]
 fn render_keeps_explicit_default_background_when_it_differs_from_host() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let host_theme = crate::terminal::TerminalTheme {
         foreground: Some(crate::terminal::RgbColor {
             r: 0xaa,
@@ -4155,8 +4106,8 @@ fn render_keeps_explicit_default_background_when_it_differs_from_host() {
 
 #[test]
 fn render_inverse_text_swaps_fg_and_resolved_bg_when_bg_is_transparent() {
-    let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
-    let pane = GhosttyPaneTerminal::new(terminal).unwrap();
+    let terminal = crate::vt::Terminal::new(20, 5, 0).unwrap();
+    let pane = PaneTerminal::new(terminal);
     let host_theme = crate::terminal::TerminalTheme {
         foreground: Some(crate::terminal::RgbColor {
             r: 0xaa,

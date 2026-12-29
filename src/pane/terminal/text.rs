@@ -18,7 +18,7 @@ pub(crate) struct TerminalTextMatch {
     pub end: TerminalTextPoint,
     pub source_fingerprint: u64,
     pub scan_cols: u16,
-    pub scan_screen: crate::ghostty::ActiveScreen,
+    pub scan_screen: crate::vt::ActiveScreen,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,18 +61,95 @@ struct TextAtom {
     class: TextClass,
 }
 
+/// Adjacent graphemes on one physical row with the same UTF-8 length and
+/// display width. ASCII logs and unbroken CJK text each need just one run.
 #[derive(Debug)]
 struct TextSpan {
     byte_start: usize,
     byte_end: usize,
     start: TerminalTextPoint,
-    end: TerminalTextPoint,
+    end_col: u16,
+    cell_bytes: usize,
+    cell_cols: u16,
+}
+
+impl TextSpan {
+    // Both search endpoints are byte boundaries; the terminal end is inclusive.
+    fn point(&self, byte: usize, end: bool) -> Option<TerminalTextPoint> {
+        let offset = byte.checked_sub(self.byte_start)?;
+        if !offset.is_multiple_of(self.cell_bytes) {
+            return None;
+        }
+        let columns = (offset / self.cell_bytes) * usize::from(self.cell_cols);
+        let col = usize::from(self.start.col) + columns - usize::from(end);
+        Some(TerminalTextPoint {
+            row: self.start.row,
+            col: col.try_into().ok()?,
+        })
+    }
 }
 
 #[derive(Debug, Default)]
-struct LogicalTextLine {
+struct SearchText {
+    // One allocation chain per buffer, not per physical line or cell.
     text: String,
     spans: Vec<TextSpan>,
+    line_ends: Vec<(usize, usize)>,
+}
+
+impl SearchText {
+    fn push(&mut self, start: TerminalTextPoint, end_col: u16, first: char, extra: &[u32]) {
+        let byte_start = self.text.len();
+        self.text.push(first);
+        for &cp in extra {
+            self.text
+                .push(char::from_u32(cp).unwrap_or(char::REPLACEMENT_CHARACTER));
+        }
+        let cell_bytes = self.text.len() - byte_start;
+        let cell_cols = end_col - start.col + 1;
+        if let Some(last) = self.spans.last_mut().filter(|s| {
+            s.start.row == start.row
+                && s.end_col.checked_add(1) == Some(start.col)
+                && s.cell_bytes == cell_bytes
+                && s.cell_cols == cell_cols
+        }) {
+            last.byte_end = self.text.len();
+            last.end_col = end_col;
+            return;
+        }
+        self.spans.push(TextSpan {
+            byte_start,
+            byte_end: self.text.len(),
+            start,
+            end_col,
+            cell_bytes,
+            cell_cols,
+        });
+    }
+
+    fn end_line(&mut self, trim: bool) {
+        let start = self.line_ends.last().map_or(0, |&(end, _)| end);
+        if trim {
+            self.text
+                .truncate(start + self.text[start..].trim_end().len());
+        }
+        // Spans use absolute byte offsets but are searched only within their
+        // own line. Trimmed cells cannot match and need no per-cell cleanup.
+        self.line_ends.push((self.text.len(), self.spans.len()));
+    }
+
+    fn lines(&self) -> impl Iterator<Item = (usize, &str, &[TextSpan])> {
+        let (mut text_start, mut span_start) = (0, 0);
+        self.line_ends.iter().map(move |&(text_end, span_end)| {
+            let line = (
+                text_start,
+                &self.text[text_start..text_end],
+                &self.spans[span_start..span_end],
+            );
+            (text_start, span_start) = (text_end, span_end);
+            line
+        })
+    }
 }
 
 struct TextMatchCandidate<'a> {
@@ -84,148 +161,156 @@ struct TextMatchCandidate<'a> {
 #[derive(Debug)]
 pub(super) struct RetainedTextBuffer {
     cols: u16,
-    lines: Vec<LogicalTextLine>,
+    search: SearchText,
     atoms: Vec<TextAtom>,
 }
 
-enum TextBuildMode {
-    Search,
-    Words,
+pub(super) struct TextBuilder {
+    buffer: RetainedTextBuffer,
+    build_lines: bool,
+    build_atoms: bool,
+}
+
+impl TextBuilder {
+    pub(super) fn search(cols: u16) -> Self {
+        Self::new(cols, true, false)
+    }
+
+    pub(super) fn words(cols: u16) -> Self {
+        Self::new(cols, false, true)
+    }
+
+    fn new(cols: u16, build_lines: bool, build_atoms: bool) -> Self {
+        Self {
+            buffer: RetainedTextBuffer {
+                cols,
+                search: SearchText::default(),
+                atoms: Vec::new(),
+            },
+            build_lines,
+            build_atoms,
+        }
+    }
+
+    pub(super) fn cell(
+        &mut self,
+        start: TerminalTextPoint,
+        wide: crate::vt::CellWide,
+        graphemes: &[u32],
+    ) {
+        use crate::vt::CellWide;
+        let atoms = &mut self.buffer.atoms;
+        if wide == CellWide::SpacerTail {
+            return;
+        }
+        if wide == CellWide::SpacerHead {
+            if self.build_atoms {
+                atoms.push(TextAtom {
+                    point: Some(start),
+                    end_col: start.col,
+                    class: atoms
+                        .last()
+                        .map_or(TextClass::Whitespace, |atom| atom.class),
+                });
+            }
+            return;
+        }
+        let end_col = start.col.saturating_add(u16::from(wide == CellWide::Wide));
+        let (first, extra) = match graphemes.split_first() {
+            Some((&cp, rest)) if cp != crate::vt::KITTY_UNICODE_PLACEHOLDER => (
+                char::from_u32(cp).unwrap_or(char::REPLACEMENT_CHARACTER),
+                rest,
+            ),
+            _ => (' ', &[][..]),
+        };
+        if self.build_lines {
+            self.buffer.search.push(start, end_col, first, extra);
+        }
+        if self.build_atoms {
+            atoms.push(TextAtom {
+                point: Some(start),
+                end_col,
+                class: text_class(first),
+            });
+        }
+    }
+
+    pub(super) fn end_row(&mut self, soft_wrapped: bool) {
+        if soft_wrapped {
+            return;
+        }
+        if self.build_lines {
+            self.buffer.search.end_line(true);
+        }
+        if self.build_atoms {
+            self.buffer.atoms.push(TextAtom {
+                point: None,
+                end_col: 0,
+                class: TextClass::Whitespace,
+            });
+        }
+    }
+
+    pub(super) fn finish(mut self) -> RetainedTextBuffer {
+        let search = &mut self.buffer.search;
+        if search.line_ends.last().map_or(0, |&(_, end)| end) < search.spans.len() {
+            search.end_line(false);
+        }
+        self.buffer
+    }
+
     #[cfg(test)]
-    Both,
+    fn build_rows(
+        mut self,
+        rows: Vec<crate::vt::ScreenTextRow>,
+        offset: u32,
+    ) -> RetainedTextBuffer {
+        for (y, row) in rows.into_iter().enumerate() {
+            for (col, cell) in row.cells.into_iter().enumerate() {
+                self.cell(
+                    TerminalTextPoint {
+                        row: offset + y as u32,
+                        col: col as u16,
+                    },
+                    cell.wide,
+                    &cell.graphemes,
+                );
+            }
+            self.end_row(row.soft_wrapped);
+        }
+        self.finish()
+    }
 }
 
 impl RetainedTextBuffer {
     #[cfg(test)]
-    pub(super) fn new(cols: u16, rows: Vec<crate::ghostty::ScreenTextRow>) -> Self {
-        Self::build(cols, rows, 0, TextBuildMode::Both)
+    pub(super) fn new(cols: u16, rows: Vec<crate::vt::ScreenTextRow>) -> Self {
+        TextBuilder::new(cols, true, true).build_rows(rows, 0)
     }
 
+    #[cfg(test)]
     pub(super) fn new_search(
         cols: u16,
-        rows: Vec<crate::ghostty::ScreenTextRow>,
+        rows: Vec<crate::vt::ScreenTextRow>,
         row_offset: u32,
     ) -> Self {
-        Self::build(cols, rows, row_offset, TextBuildMode::Search)
+        TextBuilder::search(cols).build_rows(rows, row_offset)
     }
 
+    #[cfg(test)]
     pub(super) fn new_words(
         cols: u16,
-        rows: Vec<crate::ghostty::ScreenTextRow>,
+        rows: Vec<crate::vt::ScreenTextRow>,
         row_offset: u32,
     ) -> Self {
-        Self::build(cols, rows, row_offset, TextBuildMode::Words)
-    }
-
-    fn build(
-        cols: u16,
-        rows: Vec<crate::ghostty::ScreenTextRow>,
-        row_offset: u32,
-        mode: TextBuildMode,
-    ) -> Self {
-        // Build only the representation needed by this operation.
-        let (build_lines, build_atoms) = match mode {
-            TextBuildMode::Search => (true, false),
-            TextBuildMode::Words => (false, true),
-            #[cfg(test)]
-            TextBuildMode::Both => (true, true),
-        };
-        let mut lines = Vec::new();
-        let mut line = LogicalTextLine::default();
-        let mut atoms: Vec<TextAtom> = Vec::new();
-
-        for (row_idx, row) in rows.into_iter().enumerate() {
-            let Some(row_idx) = u32::try_from(row_idx).ok() else {
-                break;
-            };
-            let row_idx = row_offset.saturating_add(row_idx);
-            for (col, cell) in row.cells.into_iter().enumerate() {
-                let Ok(col) = u16::try_from(col) else {
-                    break;
-                };
-                if cell.wide == crate::ghostty::CellWide::SpacerTail {
-                    continue;
-                }
-                if cell.wide == crate::ghostty::CellWide::SpacerHead {
-                    if build_atoms {
-                        atoms.push(TextAtom {
-                            point: Some(TerminalTextPoint { row: row_idx, col }),
-                            end_col: col,
-                            class: atoms
-                                .last()
-                                .map_or(TextClass::Whitespace, |atom| atom.class),
-                        });
-                    }
-                    continue;
-                }
-                let width = if cell.wide == crate::ghostty::CellWide::Wide {
-                    2
-                } else {
-                    1
-                };
-                let text = terminal_cell_text(&cell.graphemes);
-                let start = TerminalTextPoint { row: row_idx, col };
-                let end = TerminalTextPoint {
-                    row: row_idx,
-                    col: col.saturating_add(width - 1),
-                };
-                if build_lines {
-                    let byte_start = line.text.len();
-                    line.text.push_str(&text);
-                    let byte_end = line.text.len();
-                    line.spans.push(TextSpan {
-                        byte_start,
-                        byte_end,
-                        start,
-                        end,
-                    });
-                }
-                if build_atoms {
-                    atoms.push(TextAtom {
-                        point: Some(start),
-                        end_col: end.col,
-                        class: text_class(&text),
-                    });
-                }
-            }
-
-            if row.soft_wrapped {
-                continue;
-            }
-
-            if build_lines {
-                let trimmed_len = line.text.trim_end().len();
-                while line
-                    .spans
-                    .last()
-                    .is_some_and(|span| span.byte_start >= trimmed_len)
-                {
-                    line.spans.pop();
-                }
-                line.text.truncate(trimmed_len);
-                lines.push(std::mem::take(&mut line));
-            }
-            if build_atoms {
-                atoms.push(TextAtom {
-                    point: None,
-                    end_col: 0,
-                    class: TextClass::Whitespace,
-                });
-            }
-        }
-
-        if build_lines && (!line.text.is_empty() || !line.spans.is_empty()) {
-            lines.push(line);
-        }
-
-        Self { cols, lines, atoms }
+        TextBuilder::words(cols).build_rows(rows, row_offset)
     }
 
     pub(super) fn search_window(
         &self,
         query: &str,
         case_sensitive: bool,
-        active_screen: crate::ghostty::ActiveScreen,
+        active_screen: crate::vt::ActiveScreen,
         direction: TerminalSearchDirection,
         cursor: TerminalTextPoint,
         previous: Option<(TerminalTextPoint, TerminalTextPoint)>,
@@ -298,20 +383,15 @@ impl RetainedTextBuffer {
         &'a self,
         regex: &'a regex::Regex,
     ) -> impl Iterator<Item = TextMatchCandidate<'a>> + 'a {
-        self.lines.iter().flat_map(move |line| {
-            regex.find_iter(&line.text).filter_map(move |found| {
-                // A valid match must cover complete terminal graphemes.
-                let start_index = line
-                    .spans
-                    .binary_search_by_key(&found.start(), |span| span.byte_start)
-                    .ok()?;
-                let end_index = line
-                    .spans
-                    .binary_search_by_key(&found.end(), |span| span.byte_end)
-                    .ok()?;
+        self.search.lines().flat_map(move |(offset, text, spans)| {
+            regex.find_iter(text).filter_map(move |found| {
+                let start = offset + found.start();
+                let end = offset + found.end();
+                let first = spans.partition_point(|span| span.byte_end <= start);
+                let last = spans.partition_point(|span| span.byte_end < end);
                 Some(TextMatchCandidate {
-                    start: line.spans[start_index].start,
-                    end: line.spans[end_index].end,
+                    start: spans.get(first)?.point(start, false)?,
+                    end: spans.get(last)?.point(end, true)?,
                     text: found.as_str(),
                 })
             })
@@ -383,22 +463,7 @@ impl RetainedTextBuffer {
     }
 }
 
-pub(super) fn terminal_cell_text(graphemes: &[u32]) -> String {
-    if graphemes.is_empty()
-        || graphemes.first().copied() == Some(crate::ghostty::KITTY_UNICODE_PLACEHOLDER)
-    {
-        return " ".to_string();
-    }
-    graphemes
-        .iter()
-        .map(|codepoint| char::from_u32(*codepoint).unwrap_or(char::REPLACEMENT_CHARACTER))
-        .collect()
-}
-
-fn text_class(text: &str) -> TextClass {
-    let Some(ch) = text.chars().next() else {
-        return TextClass::Whitespace;
-    };
+fn text_class(ch: char) -> TextClass {
     if ch.is_whitespace() {
         TextClass::Whitespace
     } else if ch.is_ascii() && COPY_MODE_WORD_SEPARATORS.contains(ch) {

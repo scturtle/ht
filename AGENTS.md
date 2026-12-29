@@ -58,54 +58,33 @@ hidden-pane/retained-render early exits.
 `just bench-render-scale` profiles fixed geometry at 1 and 15+ panes when a
 change widens work in one of these loops.
 
-## Vendored libghostty-vt
+`just bench-history` measures native stream ingestion, range reads, search
+and reflow at 120 columns. Set `HT_PROFILE_ROWS=100000` for a deep history
+(default 10000). These are ignored release tests, not timing assertions.
+Use borrowed screen rows for sequential reads; do not resolve history from
+the top for every cell or build per-cell owned strings under the pane lock.
 
-`libghostty-vt` is not committed. `vendor/libghostty-vt.vendor.json` pins the
-`vt-1.0.0` tag archive URL and its SHA-256, plus the paths the build extracts so
-macOS assets, docs and tests never enter the tree. Fetch it once per checkout:
+## Terminal engine
 
-```bash
-just vendor-libghostty      # = python3 scripts/fetch_libghostty_vt.py
-```
+The client's `src/vt/` adapter uses the native Rust APIs of
+`qwertty-term-vt` and `qwertty-term-input`. Upgrade the pinned versions together
+and recheck the page ownership and retained pin assumptions in the adapter's
+`Send` implementations. Verify changes with the scrollback, dirty-row, keyboard,
+copy and graphics tests. Run `just vendor-vt` before direct Cargo commands;
+client recipes do this automatically. Keep the VT pin and patch list in
+`vendor/qwertty-term-vt.json`, document changes in `vendor/qwertty-term-vt.md`
+and run `just test-vt` after patch changes. Never edit Cargo's registry.
+Keep image payloads shared through host output. The VT charges both decoded
+pixels and any retained PNG against its storage limit.
 
-That verifies the digest and extracts to `.local/libghostty-vt` (~64 MB). The
-build fails with that instruction when the tree is missing.
-
-`crates/ghostty-vt/build.rs` stages a copy under `OUT_DIR`, writes the
-`VERSION`/`LIB_VERSION` files the tag does not ship, and applies the local
-patches there before `zig build`, so the fetched tree stays pristine. Staging
-is keyed by the vendor identity, verified source stamp, selected source contents,
-patches and staging rules. The tag in the vendor manifest supplies all three build
-version strings; do not add another hardcoded version. The cache identity rules
-have direct tests in `crates/ghostty-vt/build_support.rs`.
-
-The C bindings are generated into `OUT_DIR` from those patched headers by
-`bindgen`, not committed. That is deliberate: a patch that changes the C API
-would otherwise leave a stale binding that compiles cleanly and is silently
-unsound. Binding generation runs libclang, so a build also needs a libclang shared
-library on the machine.
-
-The pinned URL uses the tag form (`/archive/refs/tags/<tag>.tar.gz`). The
-commit form (`codeload.../tar.gz/<commit>`) is not byte-reproducible: two
-downloads of one commit returned identical content but different bytes, which
-would make a digest pin useless.
-
-Local patches live under `vendor/patches/libghostty-vt/` and must be indexed in
-`vendor/libghostty-vt.patches.md` with the reason, base commit, touched files,
-verification and removal condition. `just vendor-test` enforces that every
-patch file is indexed and still applies to the pinned tree. Never leave an
-untracked patch or an indexed patch that no longer applies.
-
-Building requires Zig 0.17.x. The pinned Core source bundle under
-`scripts/core-runtime/` still vendors a pre-1.0 libghostty snapshot and needs
-exactly Zig 0.16.0; `scripts/core-runtime/build.py` ignores the caller's `ZIG`
-and always builds with `.local/toolchain/zig/0.16.0/zig`, so one `ZIG` export
-cannot serve both builds.
+Only the pinned Core source bundle under `scripts/core-runtime/` vendors
+libghostty. It needs exactly Zig 0.16.0; `scripts/core-runtime/build.py`
+ignores the caller's `ZIG` and uses `.local/toolchain/zig/0.16.0/zig`.
 
 ## Testing
 
 ```bash
-just test     # cargo nextest + architecture/vendor contract tests
+just test     # cargo nextest + architecture contract tests
 just check    # fmt + clippy -D warnings + the above
 ```
 
@@ -138,7 +117,16 @@ env -u HERDR_SOCKET_PATH -u HERDR_CLIENT_SOCKET_PATH cargo run -- <command>
 - Don't add dependencies without a reason; check whether an existing one covers
   the need.
 - Commit style: lowercase conventional commits, no emojis, no AI co-author
-  lines. This fork is local-only: do not push, tag, or open pull requests.
+  lines. Do not create tags.
+
+## Repository policy
+
+- Treat the upstream repository `herdrdev/herdr` (currently `origin`) as
+  read-only. Never push to it, file issues there, or open pull requests
+  targeting it, including pull requests from the personal fork.
+- Push only to the personal fork `scturtle/herdr` (currently `scturtle`)
+  and only on explicit request. Verify the push URL before pushing; remote
+  names alone do not identify the destination.
 
 ## Local notes
 

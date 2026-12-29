@@ -3,13 +3,11 @@
 
 use bytes::Bytes;
 
-use super::read::{
-    ghostty_detection_text, ghostty_recent_ansi, ghostty_visible_text, DEFAULT_DETECTION_ROWS,
-};
-use super::{GhosttyPaneTerminal, ScrollMetrics, TerminalCursorState};
+use super::read::{vt_detection_text, vt_recent_ansi, vt_visible_text, DEFAULT_DETECTION_ROWS};
+use super::{PaneTerminal, ScrollMetrics, TerminalCursorState};
 use crate::pane::cursor::DecscusrTracker;
 
-impl GhosttyPaneTerminal {
+impl PaneTerminal {
     pub fn resize(
         &self,
         rows: u16,
@@ -18,27 +16,18 @@ impl GhosttyPaneTerminal {
         cell_height_px: u32,
     ) -> Vec<Bytes> {
         if let Ok(mut core) = self.core.lock() {
-            let offset_from_bottom = core
-                .terminal
-                .scrollbar()
-                .ok()
-                .map(|scrollbar| {
-                    scrollbar
-                        .total
-                        .saturating_sub(scrollbar.offset + scrollbar.len)
-                })
-                .unwrap_or(0);
-            let bottom_before_resize = ghostty_detection_text(&core.terminal)
+            let bar = core.terminal.scrollbar();
+            let offset_from_bottom = bar.total.saturating_sub(bar.offset + bar.len);
+            let bottom_before_resize = vt_detection_text(&core.terminal)
                 .map(|text| !text.trim().is_empty())
                 .unwrap_or(false);
             let resize_recovery_probe_lines = usize::from(rows)
                 .saturating_mul(8)
                 .max(DEFAULT_DETECTION_ROWS);
-            let replay_ansi = if core.terminal.active_screen().ok()
-                == Some(crate::ghostty::ActiveScreen::Primary)
+            let replay_ansi = if core.terminal.active_screen() == crate::vt::ActiveScreen::Primary
                 && bottom_before_resize
             {
-                ghostty_recent_ansi(&core.terminal, resize_recovery_probe_lines, true)
+                vt_recent_ansi(&core.terminal, resize_recovery_probe_lines, true)
                     .ok()
                     .filter(|ansi| !ansi.trim().is_empty())
             } else {
@@ -50,7 +39,7 @@ impl GhosttyPaneTerminal {
                 .resize(cols, rows, cell_width_px, cell_height_px);
             let terminal_responses = self.drain_pending_pty_responses();
 
-            let bottom_is_blank = ghostty_detection_text(&core.terminal)
+            let bottom_is_blank = vt_detection_text(&core.terminal)
                 .map(|text| text.trim().is_empty())
                 .unwrap_or(false);
             if bottom_is_blank {
@@ -59,14 +48,10 @@ impl GhosttyPaneTerminal {
                     core.terminal.write(ansi.as_bytes());
                 }
             }
-            ghostty_set_scroll_offset_from_bottom(&mut core.terminal, offset_from_bottom);
+            vt_set_scroll_offset_from_bottom(&mut core.terminal, offset_from_bottom);
             if offset_from_bottom > 0 {
                 let mut remaining = offset_from_bottom.min(resize_recovery_probe_lines);
-                while remaining > 0
-                    && ghostty_visible_text(&mut core)
-                        .map(|text| text.trim().is_empty())
-                        .unwrap_or(false)
-                {
+                while remaining > 0 && vt_visible_text(&mut core).trim().is_empty() {
                     core.terminal.scroll_viewport_delta(1);
                     remaining -= 1;
                 }
@@ -83,19 +68,9 @@ impl GhosttyPaneTerminal {
             .core
             .lock()
             .map_err(|_| std::io::Error::other("terminal lock poisoned"))?;
-        let before = core
-            .terminal
-            .scrollback_rows()
-            .map_err(std::io::Error::other)?;
-        core.terminal
-            .set_scrollback_limit_lines(lines)
-            .map_err(std::io::Error::other)?;
-        Ok(before > lines
-            && core
-                .terminal
-                .scrollback_rows()
-                .map_err(std::io::Error::other)?
-                < before)
+        let before = core.terminal.scrollback_rows();
+        core.terminal.set_scrollback_limit_lines(lines);
+        Ok(before > lines && core.terminal.scrollback_rows() < before)
     }
 
     pub fn scroll_up(&self, lines: usize) {
@@ -120,7 +95,7 @@ impl GhosttyPaneTerminal {
 
     pub fn set_scroll_offset_from_bottom(&self, lines: usize) {
         if let Ok(mut core) = self.core.lock() {
-            ghostty_set_scroll_offset_from_bottom(&mut core.terminal, lines);
+            vt_set_scroll_offset_from_bottom(&mut core.terminal, lines);
         }
     }
 
@@ -128,10 +103,10 @@ impl GhosttyPaneTerminal {
         #[cfg(test)]
         self.scroll_metrics_reads
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let Ok(core) = self.core.lock() else {
+        let Ok(mut core) = self.core.lock() else {
             return None;
         };
-        let scrollbar = core.terminal.scrollbar().ok()?;
+        let scrollbar = core.terminal.scrollbar();
         Some(ScrollMetrics {
             offset_from_bottom: scrollbar
                 .total
@@ -142,46 +117,43 @@ impl GhosttyPaneTerminal {
     }
 
     pub fn alternate_screen_active(&self) -> bool {
-        self.core.lock().is_ok_and(|core| {
-            core.terminal.active_screen().ok() == Some(crate::ghostty::ActiveScreen::Alternate)
-        })
+        self.core
+            .lock()
+            .is_ok_and(|core| core.terminal.active_screen() == crate::vt::ActiveScreen::Alternate)
     }
 
     #[cfg(test)]
     pub fn cursor_state(&self) -> Option<TerminalCursorState> {
         let mut core = self.core.lock().ok()?;
-        let super::GhosttyPaneCore {
+        let super::PaneCore {
             terminal,
             render_state,
             decscusr_tracker,
             ..
         } = &mut *core;
-        render_state.update(terminal).ok()?;
+        render_state.update(terminal);
         cursor_state_from_render_state(render_state, decscusr_tracker)
     }
 }
 
-pub(super) fn decscusr_cursor_shape(
-    style: crate::ghostty::CursorVisualStyle,
-    blinking: bool,
-) -> u8 {
+pub(super) fn decscusr_cursor_shape(style: crate::vt::CursorVisualStyle, blinking: bool) -> u8 {
     match (style, blinking) {
-        (crate::ghostty::CursorVisualStyle::Block, true)
-        | (crate::ghostty::CursorVisualStyle::BlockHollow, true) => 1,
-        (crate::ghostty::CursorVisualStyle::Block, false)
-        | (crate::ghostty::CursorVisualStyle::BlockHollow, false) => 2,
-        (crate::ghostty::CursorVisualStyle::Underline, true) => 3,
-        (crate::ghostty::CursorVisualStyle::Underline, false) => 4,
-        (crate::ghostty::CursorVisualStyle::Bar, true) => 5,
-        (crate::ghostty::CursorVisualStyle::Bar, false) => 6,
+        (crate::vt::CursorVisualStyle::Block, true)
+        | (crate::vt::CursorVisualStyle::BlockHollow, true) => 1,
+        (crate::vt::CursorVisualStyle::Block, false)
+        | (crate::vt::CursorVisualStyle::BlockHollow, false) => 2,
+        (crate::vt::CursorVisualStyle::Underline, true) => 3,
+        (crate::vt::CursorVisualStyle::Underline, false) => 4,
+        (crate::vt::CursorVisualStyle::Bar, true) => 5,
+        (crate::vt::CursorVisualStyle::Bar, false) => 6,
     }
 }
 
 pub(super) fn cursor_state_from_render_state(
-    render_state: &mut crate::ghostty::RenderState,
+    render_state: &crate::vt::RenderState,
     decscusr_tracker: &DecscusrTracker,
 ) -> Option<TerminalCursorState> {
-    let cursor = render_state.cursor().ok()?;
+    let cursor = render_state.cursor();
     let viewport = cursor.viewport?;
     let shape = if decscusr_tracker.cursor_shape_overridden() {
         decscusr_cursor_shape(cursor.visual_style, cursor.blinking)
@@ -196,14 +168,8 @@ pub(super) fn cursor_state_from_render_state(
     })
 }
 
-fn ghostty_set_scroll_offset_from_bottom(
-    terminal: &mut crate::ghostty::Terminal,
-    offset_from_bottom: usize,
-) {
-    let Ok(scrollbar) = terminal.scrollbar() else {
-        terminal.scroll_viewport_bottom();
-        return;
-    };
+fn vt_set_scroll_offset_from_bottom(terminal: &mut crate::vt::Terminal, offset_from_bottom: usize) {
+    let scrollbar = terminal.scrollbar();
     let max_offset = scrollbar.total.saturating_sub(scrollbar.len);
     let offset_from_bottom = offset_from_bottom.min(max_offset);
     if offset_from_bottom == 0 {

@@ -33,7 +33,7 @@ fn asset(pane_id: &str, fingerprint: u64, data: Vec<u8>) -> GraphicsAsset {
             data_len: data.len() as u64,
             data_fingerprint: fingerprint,
         },
-        data,
+        data: Arc::new(data),
     }
 }
 

@@ -18,7 +18,7 @@ fn image(pane_id: &str, x: u16, y: u16, id: u32) -> (GraphicsAsset, GraphicsPlac
     (
         GraphicsAsset {
             key: key.clone(),
-            data: vec![1, 2, 3, 4],
+            data: vec![1, 2, 3, 4].into(),
         },
         GraphicsPlacement {
             asset: key,

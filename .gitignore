@@ -1,8 +1,6 @@
 /target
 /tests/core-tui/target/
 node_modules/
-/.local/libghostty-vt/zig-pkg/
-/.local/libghostty-vt/.zig-cache/
 __pycache__/
 *.pyc
 *.swp

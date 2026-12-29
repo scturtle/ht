@@ -6,7 +6,7 @@ use std::sync::Arc;
 #[derive(Clone, Debug)]
 pub(crate) enum GraphicsOperation {
     Bytes(Vec<u8>),
-    Upload { control: String, data: Arc<[u8]> },
+    Upload { control: String, data: Arc<Vec<u8>> },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -57,7 +57,7 @@ mod tests {
 
     #[test]
     fn inline_fallback_preserves_order_and_chunk_encoding() {
-        let data: Arc<[u8]> = Arc::from(vec![42; super::super::KITTY_CHUNK_BYTES + 1]);
+        let data: Arc<Vec<u8>> = Arc::new(vec![42; super::super::KITTY_CHUNK_BYTES + 1]);
         let control = "a=t,t=d,f=24,s=1,v=1,i=7,q=2";
         let mut output = GraphicsOutput::default();
         assert!(output.is_empty());

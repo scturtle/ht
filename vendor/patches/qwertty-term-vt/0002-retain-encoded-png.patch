@@ -1,0 +1,128 @@
+--- a/src/kitty/animation/commands.rs
++++ b/src/kitty/animation/commands.rs
+@@ -127,6 +127,9 @@
+         response.frame = f.edit_frame;
+         if img.frame_data(f.edit_frame).is_none() {
+             return error(response, "EINVAL: frame data incomplete");
++        }
++        if f.edit_frame == 1 {
++            img.discard_png(&mut storage.total_bytes);
+         }
+         let anim = img.animation.as_mut().unwrap();
+         let index = f.edit_frame - 1;
+@@ -328,6 +331,9 @@
+
+     convert_image_to_rgba(storage, id);
+     let img = storage.images.get_mut(&id).unwrap();
++    if c.dest_frame == 1 {
++        img.discard_png(&mut storage.total_bytes);
++    }
+     let stride = img.width;
+     let (dst, src) = canvases(img, c.source_frame, c.dest_frame);
+     pixel::compose_canvas_rect(
+--- a/src/kitty/animation.rs
++++ b/src/kitty/animation.rs
+@@ -216,6 +216,9 @@
+         let removed = anim.frames.remove(slot as usize);
+         if frame == 1 {
+             self.total_bytes -= img.pending_len.unwrap_or(img.data.len());
++            if let Some(png) = img.encoded_png.take() {
++                self.total_bytes -= png.len();
++            }
+             img.pending_len = removed.is_pending().then_some(removed.pending_len);
+             img.data = removed.data;
+             anim.root_gap_ms = removed.gap_ms;
+--- a/src/kitty/image.rs
++++ b/src/kitty/image.rs
+@@ -171,6 +171,8 @@
+     let info = reader
+         .next_frame(&mut pixels)
+         .map_err(|_| Error::InvalidData)?;
++    // Rendering only needs the first frame; forwarding also needs a complete stream.
++    reader.finish().map_err(|_| Error::InvalidData)?;
+     if info.width != width || info.height != height || info.bit_depth != png::BitDepth::Eight {
+         return Err(Error::InvalidData);
+     }
+@@ -406,6 +408,12 @@
+                     format_args!("png image too large size={size} max_size={MAX_SIZE}"),
+                 );
+                 return Err(Error::InvalidData);
++            }
++            // Preserve the inflated PNG, not an outer Kitty zlib envelope.
++            // Frame updates are composited, so their encoding is never reusable.
++            if self.frame.is_none() && self.data.len() < decoded.data.len() {
++                self.data.shrink_to_fit();
++                self.image.encoded_png = Some(Arc::new(std::mem::take(&mut self.data)));
+             }
+             self.data = decoded.data;
+             self.image.width = decoded.width;
+@@ -799,6 +807,8 @@
+     pub format: Format,
+     pub compression: Compression,
+     pub data: Arc<Vec<u8>>,
++    /// Optional smaller wire representation of the unchanged root frame.
++    pub(crate) encoded_png: Option<Arc<Vec<u8>>>,
+     /// If set, the decoded byte count reserved for the missing base pixels.
+     pub pending_len: Option<usize>,
+     pub animation: Option<Box<super::animation::Animation>>,
+@@ -823,6 +833,7 @@
+             format: Format::Rgb,
+             compression: Compression::None,
+             data: Arc::default(),
++            encoded_png: None,
+             generation: 0,
+             transmission: 0,
+             pending_len: None,
+@@ -844,6 +855,23 @@
+     pub fn shared_render_data(&self) -> Option<&Arc<Vec<u8>>> {
+         let index = self.animation.as_ref().map_or(0, |a| a.current_index);
+         self.shared_frame_data(index.checked_add(1)?)
++    }
++
++    /// Prefer the original PNG only when displaying its unchanged root canvas.
++    pub fn delivery_data(&self) -> Option<(Format, &Arc<Vec<u8>>)> {
++        let pixels = self.shared_render_data()?;
++        if let Some(png) = &self.encoded_png
++            && Arc::ptr_eq(pixels, &self.data)
++        {
++            return Some((Format::Png, png));
++        }
++        Some((self.format, pixels))
++    }
++
++    pub(super) fn discard_png(&mut self, total: &mut usize) {
++        if let Some(png) = self.encoded_png.take() {
++            *total -= png.len();
++        }
+     }
+
+     /// Protocol frame numbers are one-based. The root is frame 1.
+@@ -866,6 +894,7 @@
+     pub fn storage_size(&self) -> usize {
+         self.pending_len
+             .unwrap_or(self.data.len())
++            .saturating_add(self.encoded_png.as_ref().map_or(0, |png| png.len()))
+             .saturating_add(self.animation.as_ref().map_or(0, |a| a.frame_bytes()))
+     }
+
+@@ -873,6 +902,7 @@
+     pub fn without_data(&self) -> Image {
+         Image {
+             data: Arc::default(),
++            encoded_png: None,
+             ..self.clone()
+         }
+     }
+--- a/src/kitty/storage.rs
++++ b/src/kitty/storage.rs
+@@ -446,6 +446,10 @@
+     }
+
+     pub fn add_image(&mut self, pages: &mut PageList, mut img: Image) -> Result<(), AddImageError> {
++        // An optional encoding must not turn a valid pixel upload into ENOMEM.
++        if img.encoded_png.is_some() && img.storage_size() > self.total_limit {
++            img.encoded_png = None;
++        }
+         let len = img.storage_size();
+         if len > self.total_limit {
+             return Err(AddImageError::OutOfMemory);

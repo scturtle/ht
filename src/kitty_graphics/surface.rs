@@ -10,13 +10,13 @@ use super::{
     clipped_placement, encode_graphics_output, source_span, HostCellSize, HostGraphicsCache,
     HostPlacement, HostSourceKey, ImageSignature,
 };
-use crate::ghostty::{KittyImagePlacement, KittyPlacementRenderInfo};
 use crate::layout::PaneId;
 #[cfg(test)]
 use crate::protocol::GraphicsFormat;
 use crate::protocol::{
     GraphicsAsset, GraphicsAssetKey, GraphicsPlacement, GraphicsScene, GraphicsSource,
 };
+use crate::vt::{KittyImagePlacement, KittyPlacementRenderInfo};
 
 pub(crate) const MAX_SURFACE_GRAPHICS_PLACEMENTS: usize = 4_096;
 const MAX_OFFSCREEN_IMAGES: usize = 16;
@@ -29,9 +29,6 @@ pub(crate) struct DeliveryCache {
     offscreen: Vec<GraphicsAssetKey>,
     pending: bool,
 }
-
-pub(crate) type SourceFiles =
-    HashMap<GraphicsAssetKey, Arc<crate::pane_graphics_files::OwnedExport>>;
 
 impl DeliveryCache {
     pub(crate) fn has_assets(&self) -> bool {
@@ -186,7 +183,7 @@ pub(crate) struct ClientState {
     scope: String,
     scene: GraphicsScene,
     display_scene: GraphicsScene,
-    assets: HashMap<GraphicsAssetKey, Arc<[u8]>>,
+    assets: HashMap<GraphicsAssetKey, Arc<Vec<u8>>>,
     host: HostGraphicsCache,
     reset_pending: bool,
     stale_images: Vec<u32>,
@@ -202,7 +199,7 @@ pub(crate) struct ScenePane<'a> {
 }
 
 /// Restored from the original server-side collector. The reader owns the
-/// authoritative Ghostty images now, so panes and the retained (hidden) pane
+/// authoritative qwertty images now, so panes and the retained (hidden) pane
 /// set are supplied instead of `App`/`TerminalRuntimeRegistry`; geometry,
 /// delivery, offscreen retention and byte budgeting are unchanged.
 pub(crate) fn collect_scene(
@@ -210,7 +207,7 @@ pub(crate) fn collect_scene(
     retained: &[ScenePane<'_>],
     cell_size: HostCellSize,
     delivered: &DeliveryCache,
-) -> (GraphicsScene, DeliveryCache, SourceFiles) {
+) -> (GraphicsScene, DeliveryCache) {
     collect_scene_with_limit(
         surface,
         retained,
@@ -228,13 +225,9 @@ pub(crate) fn collect_scene_with_limit(
     cell_size: HostCellSize,
     delivered: &DeliveryCache,
     placement_limit: usize,
-) -> (GraphicsScene, DeliveryCache, SourceFiles) {
+) -> (GraphicsScene, DeliveryCache) {
     if !cell_size.is_known() {
-        return (
-            GraphicsScene::default(),
-            DeliveryCache::default(),
-            SourceFiles::default(),
-        );
+        return (GraphicsScene::default(), DeliveryCache::default());
     }
     let mut public_ids = HashMap::new();
     let mut public_panes = HashMap::new();
@@ -246,7 +239,7 @@ pub(crate) fn collect_scene_with_limit(
     }
 
     // Reconstruct the small source-signature index expected by the collector.
-    // This avoids copying already-delivered payloads while Ghostty remains the
+    // This avoids copying already-delivered payloads while qwertty remains the
     // authoritative image store.
     let mut delivered_terminal_images = HashMap::new();
     for key in &delivered.assets {
@@ -270,9 +263,8 @@ pub(crate) fn collect_scene_with_limit(
     );
 
     let mut placements = Vec::new();
-    let mut asset_data = HashMap::<GraphicsAssetKey, Vec<u8>>::new();
-    let mut sources = SourceFiles::default();
-    for mut placement in host_placements {
+    let mut asset_data = HashMap::new();
+    for placement in host_placements {
         if placements.len() == placement_limit.min(MAX_SURFACE_GRAPHICS_PLACEMENTS) {
             break;
         }
@@ -290,16 +282,8 @@ pub(crate) fn collect_scene_with_limit(
             image_id: *image_id,
         };
         let asset = asset_key(source, &placement.placement);
-        if !delivered.assets.contains(&asset) {
-            if let Some(file) = placement.placement.source_file.take() {
-                sources.entry(asset.clone()).or_insert(file);
-                asset_data.entry(asset.clone()).or_default();
-            }
-        }
-        if !placement.placement.data.is_empty() {
-            asset_data
-                .entry(asset.clone())
-                .or_insert_with(|| std::mem::take(&mut placement.placement.data));
+        if let Some(data) = placement.placement.data {
+            asset_data.entry(asset.clone()).or_insert(data);
         }
         placements.push(GraphicsPlacement {
             asset,
@@ -370,7 +354,6 @@ pub(crate) fn collect_scene_with_limit(
             placement.x,
         )
     });
-    sources.retain(|key, _| next.assets.contains(key));
     (
         GraphicsScene {
             assets,
@@ -378,7 +361,6 @@ pub(crate) fn collect_scene_with_limit(
             retained_assets: offscreen,
         },
         next,
-        sources,
     )
 }
 
@@ -500,7 +482,7 @@ impl ClientState {
             .collect::<HashSet<_>>();
         for asset in std::mem::take(&mut scene.assets) {
             if asset.data.len() as u64 == asset.key.data_len && placed.contains(&asset.key) {
-                self.assets.insert(asset.key, Arc::from(asset.data));
+                self.assets.insert(asset.key, asset.data);
             }
         }
         self.scene = scene;
@@ -644,7 +626,7 @@ impl ClientState {
                             index as u32,
                         )?;
                         host.host_image_id = Some(this.image_id(&placement.asset));
-                        host.raw_data = this.assets.get(&placement.asset).map(Arc::clone);
+                        host.placement.data = this.assets.get(&placement.asset).map(Arc::clone);
                         Some(host)
                     })
             })
@@ -730,7 +712,6 @@ fn client_host_piece(
     let cols = piece.cols.min(u32::from(u16::MAX)) as u16;
     let rows = piece.rows.min(u32::from(u16::MAX)) as u16;
     Some(HostPlacement {
-        raw_data: None,
         pane_id,
         host_image_id: None,
         area: Rect::new(
@@ -767,8 +748,7 @@ fn client_host_piece(
             format: placement.asset.format,
             data_len: usize::try_from(placement.asset.data_len).unwrap_or(usize::MAX),
             data_fingerprint: placement.asset.data_fingerprint,
-            source_file: None,
-            data: Vec::new(),
+            data: None,
             render: KittyPlacementRenderInfo {
                 native_size: placement.native_size,
                 pixel_width: if placement.native_size {

@@ -186,7 +186,7 @@ class UiHotPathArchitectureTests(unittest.TestCase):
         self.assertTrue(paths[0].is_file())
         rules = (
             (
-                re.compile(r"\b(?:crate|super)::(?:client|pane|platform|ghostty)\b"),
+                re.compile(r"\b(?:crate|super)::(?:client|pane|platform|vt)\b"),
                 "shared terminal data/codecs must not depend on runtime owners",
             ),
             (
@@ -227,7 +227,7 @@ class UiHotPathArchitectureTests(unittest.TestCase):
     def test_osc_scanners_do_not_own_pane_terminal_mutation(self) -> None:
         violations = find_violations(
             [PROJECT_ROOT / "src/pane/osc.rs"],
-            ((re.compile(r"\bcrate::ghostty::Terminal\b"),
+            ((re.compile(r"\bcrate::vt::Terminal\b"),
               "apply terminal state in pane/terminal, not the OSC scanners"),),
         )
         self.assertEqual(violations, [], "\n".join(violations))
@@ -260,11 +260,11 @@ class UiHotPathArchitectureTests(unittest.TestCase):
             [PROJECT_ROOT / "src/pane/terminal/text.rs"],
             (
                 (
-                    re.compile(r"\b(?:GhosttyPaneCore|GhosttyPaneTerminal|PaneTerminal)\b"),
+                    re.compile(r"\b(?:PaneCore|PaneTerminal)\b"),
                     "retained-text algorithms must operate on captured rows, not runtime state",
                 ),
                 (
-                    re.compile(r"\.lock\s*\(|\bcrate::ghostty::Terminal\b"),
+                    re.compile(r"\.lock\s*\(|\bcrate::vt::Terminal\b"),
                     "capture rows in read.rs before invoking pure text algorithms",
                 ),
             ),

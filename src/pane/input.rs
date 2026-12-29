@@ -1,11 +1,11 @@
-/// Translate the decoded Kitty key into libghostty's input for the pane's
+/// Translate the decoded Kitty key into qwertty's input for the pane's
 /// live keyboard mode, including the layout text and consumed Shift.
 ///
-/// Hyper and Meta have no Ghostty equivalent, so those chords are not
+/// Hyper and Meta have no qwertty equivalent, so those chords are not
 /// forwarded rather than typed as their bare key.
-pub(super) fn ghostty_key_event_from_terminal_key(
+pub(super) fn vt_key_event_from_terminal_key(
     key: &crate::input::TerminalKey,
-) -> Option<crate::ghostty::KeyEvent> {
+) -> Option<crate::vt::KeyEvent> {
     use crossterm::event::{KeyCode, KeyModifiers};
 
     if key
@@ -14,19 +14,15 @@ pub(super) fn ghostty_key_event_from_terminal_key(
     {
         return None;
     }
-    let mut event = crate::ghostty::KeyEvent::new().ok()?;
-    event.set_action(match key.kind {
-        crossterm::event::KeyEventKind::Press => {
-            crate::ghostty::ffi::GhosttyKeyAction_GHOSTTY_KEY_ACTION_PRESS
-        }
-        crossterm::event::KeyEventKind::Release => {
-            crate::ghostty::ffi::GhosttyKeyAction_GHOSTTY_KEY_ACTION_RELEASE
-        }
-        crossterm::event::KeyEventKind::Repeat => {
-            crate::ghostty::ffi::GhosttyKeyAction_GHOSTTY_KEY_ACTION_REPEAT
-        }
-    });
-    let mut mods = ghostty_mods_from_key_modifiers(key.modifiers);
+    let mut event = crate::vt::KeyEvent {
+        action: match key.kind {
+            crossterm::event::KeyEventKind::Press => crate::vt::KeyAction::Press,
+            crossterm::event::KeyEventKind::Release => crate::vt::KeyAction::Release,
+            crossterm::event::KeyEventKind::Repeat => crate::vt::KeyAction::Repeat,
+        },
+        mods: vt_mods_from_key_modifiers(key.modifiers),
+        ..Default::default()
+    };
     match key.code {
         KeyCode::Char(c) => {
             // An uppercase letter's key is its lowercase letter on every layout.
@@ -35,14 +31,11 @@ pub(super) fn ghostty_key_event_from_terminal_key(
             // say which key produced punctuation.
             let base = unshifted_letter(c);
             if base != c {
-                mods |= crate::ghostty::MOD_SHIFT;
+                event.mods.shift = true;
             }
-            event.set_key(
-                ghostty_key_from_char(base)
-                    .unwrap_or(crate::ghostty::ffi::GhosttyKey_GHOSTTY_KEY_UNIDENTIFIED),
-            );
-            event.set_unshifted_codepoint(base as u32);
-            let shifted = mods & crate::ghostty::MOD_SHIFT != 0;
+            event.key = vt_key_from_char(base).unwrap_or(crate::vt::Key::Unidentified);
+            event.unshifted_codepoint = base as u32;
+            let shifted = event.mods.shift;
             let mut utf8 = [0; 4];
             if let Some(text) = key_text(key, base, shifted, &mut utf8) {
                 // Text the host reported with Shift held already includes Shift
@@ -58,26 +51,24 @@ pub(super) fn ghostty_key_event_from_terminal_key(
                 if shifted
                     && (!text.starts_with(base) || reported_shifted_text || given_shifted_char)
                 {
-                    event.set_consumed_mods(crate::ghostty::MOD_SHIFT);
+                    event.consumed_mods.shift = true;
                 }
-                event.set_utf8(text);
+                text.clone_into(&mut event.utf8);
             }
         }
         KeyCode::BackTab => {
-            // Ghostty represents backtab as Tab with Shift rather than a distinct key.
-            mods |= crate::ghostty::MOD_SHIFT;
-            event.set_key(crate::ghostty::ffi::GhosttyKey_GHOSTTY_KEY_TAB);
+            // qwertty represents backtab as Tab with Shift rather than a distinct key.
+            event.mods.shift = true;
+            event.key = crate::vt::Key::Tab;
         }
-        code => event.set_key(ghostty_key_from_key_code(code)?),
+        code => event.key = vt_key_from_key_code(code)?,
     }
-    event.set_mods(mods);
-
     Some(event)
 }
 
-/// Exception table for panes that negotiated no keyboard protocol. Ghostty sends
+/// Exception table for panes that negotiated no keyboard protocol. qwertty sends
 /// these chords as escape sequences that plain shells do not understand; keep
-/// the classic key instead. libghostty still encodes the result (so Alt keeps
+/// the classic key instead. qwertty still encodes the result (so Alt keeps
 /// its ESC prefix).
 pub(super) fn legacy_shell_key(
     key: &crate::input::TerminalKey,
@@ -158,49 +149,40 @@ fn unshifted_letter(c: char) -> char {
     }
 }
 
-pub(super) fn ghostty_mods_from_key_modifiers(modifiers: crossterm::event::KeyModifiers) -> u16 {
-    let mut ghostty_mods = 0u16;
-    if modifiers.contains(crossterm::event::KeyModifiers::SHIFT) {
-        ghostty_mods |= crate::ghostty::MOD_SHIFT;
+fn vt_mods_from_key_modifiers(modifiers: crossterm::event::KeyModifiers) -> crate::vt::Mods {
+    use crossterm::event::KeyModifiers;
+    crate::vt::Mods {
+        shift: modifiers.contains(KeyModifiers::SHIFT),
+        ctrl: modifiers.contains(KeyModifiers::CONTROL),
+        alt: modifiers.contains(KeyModifiers::ALT),
+        super_: modifiers.contains(KeyModifiers::SUPER),
+        ..Default::default()
     }
-    if modifiers.contains(crossterm::event::KeyModifiers::CONTROL) {
-        ghostty_mods |= crate::ghostty::MOD_CTRL;
-    }
-    if modifiers.contains(crossterm::event::KeyModifiers::ALT) {
-        ghostty_mods |= crate::ghostty::MOD_ALT;
-    }
-    if modifiers.contains(crossterm::event::KeyModifiers::SUPER) {
-        ghostty_mods |= crate::ghostty::MOD_SUPER;
-    }
-    ghostty_mods
 }
 
-pub(super) fn ghostty_mouse_encoder_for_terminal(
-    terminal: &crate::ghostty::Terminal,
+pub(super) fn vt_mouse_options_for_terminal(
+    terminal: &crate::vt::Terminal,
     position: crate::input::mouse::Position,
-) -> Option<(crate::ghostty::MouseEncoder, (f32, f32))> {
-    let mut encoder = crate::ghostty::MouseEncoder::new().ok()?;
-    encoder.set_from_terminal(terminal);
-    let cols = terminal.cols().ok()?;
-    let rows = terminal.rows().ok()?;
+) -> Option<(crate::vt::mouse_encode::Options, crate::vt::MousePosition)> {
+    let cols = terminal.cols();
+    let rows = terminal.rows();
     if cols == 0 || rows == 0 {
         return None;
     }
-    if !terminal
-        .mode_get(crate::ghostty::MODE_MOUSE_SGR_PIXELS)
-        .ok()?
-    {
-        encoder.set_size(u32::from(cols), u32::from(rows), 1, 1);
+    if !terminal.mode_get(crate::vt::Mode::MouseFormatSgrPixels) {
         return Some((
-            encoder,
-            (f32::from(position.column), f32::from(position.row)),
+            terminal.mouse_options(crate::vt::cell_mouse_size(cols, rows)),
+            crate::vt::MousePosition {
+                x: position.column.into(),
+                y: position.row.into(),
+            },
         ));
     }
 
     // An in-flight gesture may outlive a resize or mode switch. Check the
     // geometry under the same lock used to configure the encoder.
-    let width = terminal.width_px().ok()?;
-    let height = terminal.height_px().ok()?;
+    let width = terminal.width_px();
+    let height = terminal.height_px();
     let (x, y) = match position.pixels {
         Some(p) if p.matches(cols, rows, width, height) => (p.x, p.y),
         _ => (
@@ -208,14 +190,21 @@ pub(super) fn ghostty_mouse_encoder_for_terminal(
             cell_center_px(u32::from(position.row), u32::from(rows), height)?,
         ),
     };
-    encoder.set_format(crate::ghostty::MOUSE_FORMAT_SGR_PIXELS);
-    encoder.set_size(
-        width,
-        height,
-        width / u32::from(cols),
-        height / u32::from(rows),
-    );
-    Some((encoder, (x as f32, y as f32)))
+    let mut options = terminal.mouse_options(crate::vt::MouseSize {
+        screen_width: width.into(),
+        screen_height: height.into(),
+        cell_width: (width / u32::from(cols)).into(),
+        cell_height: (height / u32::from(rows)).into(),
+        padding: Default::default(),
+    });
+    options.format = crate::vt::mouse_encode::MouseFormat::SgrPixels;
+    Some((
+        options,
+        crate::vt::MousePosition {
+            x: x as f32,
+            y: y as f32,
+        },
+    ))
 }
 
 fn cell_center_px(index: u32, count: u32, extent: u32) -> Option<u32> {
@@ -227,146 +216,117 @@ fn cell_center_px(index: u32, count: u32, extent: u32) -> Option<u32> {
     u32::try_from(start + end.saturating_sub(start) / 2).ok()
 }
 
-pub(super) fn ghostty_mouse_event(
+pub(super) fn vt_mouse_event(
     kind: crossterm::event::MouseEventKind,
     modifiers: crossterm::event::KeyModifiers,
-) -> Option<crate::ghostty::MouseEvent> {
-    use crate::ghostty;
+    pos: crate::vt::MousePosition,
+) -> crate::vt::MouseEvent {
+    use crate::vt;
     use crossterm::event::{MouseButton, MouseEventKind::*};
 
     let button = |button| match button {
-        MouseButton::Left => ghostty::MOUSE_BUTTON_LEFT,
-        MouseButton::Middle => ghostty::MOUSE_BUTTON_MIDDLE,
-        MouseButton::Right => ghostty::MOUSE_BUTTON_RIGHT,
+        MouseButton::Left => vt::MouseButton::Left,
+        MouseButton::Middle => vt::MouseButton::Middle,
+        MouseButton::Right => vt::MouseButton::Right,
     };
     let (action, button) = match kind {
-        Down(b) => (ghostty::MOUSE_ACTION_PRESS, Some(button(b))),
-        Up(b) => (ghostty::MOUSE_ACTION_RELEASE, Some(button(b))),
-        Drag(b) => (ghostty::MOUSE_ACTION_MOTION, Some(button(b))),
-        Moved => (ghostty::MOUSE_ACTION_MOTION, None),
-        ScrollUp => (
-            ghostty::MOUSE_ACTION_PRESS,
-            Some(ghostty::MOUSE_BUTTON_WHEEL_UP),
-        ),
-        ScrollDown => (
-            ghostty::MOUSE_ACTION_PRESS,
-            Some(ghostty::MOUSE_BUTTON_WHEEL_DOWN),
-        ),
-        ScrollLeft => (
-            ghostty::MOUSE_ACTION_PRESS,
-            Some(ghostty::MOUSE_BUTTON_WHEEL_LEFT),
-        ),
-        ScrollRight => (
-            ghostty::MOUSE_ACTION_PRESS,
-            Some(ghostty::MOUSE_BUTTON_WHEEL_RIGHT),
-        ),
+        Down(b) => (vt::MouseAction::Press, Some(button(b))),
+        Up(b) => (vt::MouseAction::Release, Some(button(b))),
+        Drag(b) => (vt::MouseAction::Motion, Some(button(b))),
+        Moved => (vt::MouseAction::Motion, None),
+        ScrollUp => (vt::MouseAction::Press, Some(vt::MouseButton::Four)),
+        ScrollDown => (vt::MouseAction::Press, Some(vt::MouseButton::Five)),
+        ScrollLeft => (vt::MouseAction::Press, Some(vt::MouseButton::Six)),
+        ScrollRight => (vt::MouseAction::Press, Some(vt::MouseButton::Seven)),
     };
-    let mut event = ghostty::MouseEvent::new().ok()?;
-    event.set_action(action);
-    if let Some(button) = button {
-        event.set_button(button);
-    } else {
-        event.clear_button();
+    vt::MouseEvent {
+        action,
+        button,
+        mods: vt_mods_from_key_modifiers(modifiers),
+        pos,
     }
-    event.set_mods(ghostty_mods_from_key_modifiers(modifiers));
-    Some(event)
 }
 
-/// Physical key for a non-character key code. Keys libghostty has no name for
+/// Physical key for a non-character key code. Keys qwertty has no name for
 /// (some media keys, Hyper/Meta, ISO level shifts) return None; the Ghostty app
 /// cannot send them either.
-fn ghostty_key_from_key_code(
-    code: crossterm::event::KeyCode,
-) -> Option<crate::ghostty::ffi::GhosttyKey> {
-    use crate::ghostty::ffi;
+fn vt_key_from_key_code(code: crossterm::event::KeyCode) -> Option<crate::vt::Key> {
+    use crate::vt::Key;
     use crossterm::event::{KeyCode, MediaKeyCode, ModifierKeyCode};
 
     match code {
-        KeyCode::Backspace => Some(ffi::GhosttyKey_GHOSTTY_KEY_BACKSPACE),
-        KeyCode::Enter => Some(ffi::GhosttyKey_GHOSTTY_KEY_ENTER),
-        KeyCode::Left => Some(ffi::GhosttyKey_GHOSTTY_KEY_ARROW_LEFT),
-        KeyCode::Right => Some(ffi::GhosttyKey_GHOSTTY_KEY_ARROW_RIGHT),
-        KeyCode::Up => Some(ffi::GhosttyKey_GHOSTTY_KEY_ARROW_UP),
-        KeyCode::Down => Some(ffi::GhosttyKey_GHOSTTY_KEY_ARROW_DOWN),
-        KeyCode::Home => Some(ffi::GhosttyKey_GHOSTTY_KEY_HOME),
-        KeyCode::End => Some(ffi::GhosttyKey_GHOSTTY_KEY_END),
-        KeyCode::PageUp => Some(ffi::GhosttyKey_GHOSTTY_KEY_PAGE_UP),
-        KeyCode::PageDown => Some(ffi::GhosttyKey_GHOSTTY_KEY_PAGE_DOWN),
-        KeyCode::Tab | KeyCode::BackTab => Some(ffi::GhosttyKey_GHOSTTY_KEY_TAB),
-        KeyCode::Delete => Some(ffi::GhosttyKey_GHOSTTY_KEY_DELETE),
-        KeyCode::Insert => Some(ffi::GhosttyKey_GHOSTTY_KEY_INSERT),
-        KeyCode::Esc => Some(ffi::GhosttyKey_GHOSTTY_KEY_ESCAPE),
-        // The pinned Ghostty ABI assigns consecutive codes to F1..F25.
-        KeyCode::F(n @ 1..=25) => Some(ffi::GhosttyKey_GHOSTTY_KEY_F1 + u32::from(n - 1)),
-        KeyCode::CapsLock => Some(ffi::GhosttyKey_GHOSTTY_KEY_CAPS_LOCK),
-        KeyCode::ScrollLock => Some(ffi::GhosttyKey_GHOSTTY_KEY_SCROLL_LOCK),
-        KeyCode::NumLock => Some(ffi::GhosttyKey_GHOSTTY_KEY_NUM_LOCK),
-        KeyCode::PrintScreen => Some(ffi::GhosttyKey_GHOSTTY_KEY_PRINT_SCREEN),
-        KeyCode::Pause => Some(ffi::GhosttyKey_GHOSTTY_KEY_PAUSE),
-        KeyCode::Menu => Some(ffi::GhosttyKey_GHOSTTY_KEY_CONTEXT_MENU),
-        KeyCode::KeypadBegin => Some(ffi::GhosttyKey_GHOSTTY_KEY_NUMPAD_BEGIN),
-        KeyCode::Media(MediaKeyCode::PlayPause) => {
-            Some(ffi::GhosttyKey_GHOSTTY_KEY_MEDIA_PLAY_PAUSE)
-        }
-        KeyCode::Media(MediaKeyCode::Stop) => Some(ffi::GhosttyKey_GHOSTTY_KEY_MEDIA_STOP),
-        KeyCode::Media(MediaKeyCode::TrackNext) => {
-            Some(ffi::GhosttyKey_GHOSTTY_KEY_MEDIA_TRACK_NEXT)
-        }
-        KeyCode::Media(MediaKeyCode::TrackPrevious) => {
-            Some(ffi::GhosttyKey_GHOSTTY_KEY_MEDIA_TRACK_PREVIOUS)
-        }
-        KeyCode::Media(MediaKeyCode::LowerVolume) => {
-            Some(ffi::GhosttyKey_GHOSTTY_KEY_AUDIO_VOLUME_DOWN)
-        }
-        KeyCode::Media(MediaKeyCode::RaiseVolume) => {
-            Some(ffi::GhosttyKey_GHOSTTY_KEY_AUDIO_VOLUME_UP)
-        }
-        KeyCode::Media(MediaKeyCode::MuteVolume) => {
-            Some(ffi::GhosttyKey_GHOSTTY_KEY_AUDIO_VOLUME_MUTE)
-        }
-        KeyCode::Modifier(ModifierKeyCode::LeftShift) => {
-            Some(ffi::GhosttyKey_GHOSTTY_KEY_SHIFT_LEFT)
-        }
-        KeyCode::Modifier(ModifierKeyCode::RightShift) => {
-            Some(ffi::GhosttyKey_GHOSTTY_KEY_SHIFT_RIGHT)
-        }
-        KeyCode::Modifier(ModifierKeyCode::LeftControl) => {
-            Some(ffi::GhosttyKey_GHOSTTY_KEY_CONTROL_LEFT)
-        }
-        KeyCode::Modifier(ModifierKeyCode::RightControl) => {
-            Some(ffi::GhosttyKey_GHOSTTY_KEY_CONTROL_RIGHT)
-        }
-        KeyCode::Modifier(ModifierKeyCode::LeftAlt) => Some(ffi::GhosttyKey_GHOSTTY_KEY_ALT_LEFT),
-        KeyCode::Modifier(ModifierKeyCode::RightAlt) => Some(ffi::GhosttyKey_GHOSTTY_KEY_ALT_RIGHT),
-        KeyCode::Modifier(ModifierKeyCode::LeftSuper) => {
-            Some(ffi::GhosttyKey_GHOSTTY_KEY_META_LEFT)
-        }
-        KeyCode::Modifier(ModifierKeyCode::RightSuper) => {
-            Some(ffi::GhosttyKey_GHOSTTY_KEY_META_RIGHT)
-        }
+        KeyCode::Backspace => Some(Key::Backspace),
+        KeyCode::Enter => Some(Key::Enter),
+        KeyCode::Left => Some(Key::ArrowLeft),
+        KeyCode::Right => Some(Key::ArrowRight),
+        KeyCode::Up => Some(Key::ArrowUp),
+        KeyCode::Down => Some(Key::ArrowDown),
+        KeyCode::Home => Some(Key::Home),
+        KeyCode::End => Some(Key::End),
+        KeyCode::PageUp => Some(Key::PageUp),
+        KeyCode::PageDown => Some(Key::PageDown),
+        KeyCode::Tab | KeyCode::BackTab => Some(Key::Tab),
+        KeyCode::Delete => Some(Key::Delete),
+        KeyCode::Insert => Some(Key::Insert),
+        KeyCode::Esc => Some(Key::Escape),
+        KeyCode::F(n @ 1..=25) => Some(
+            [
+                Key::F1,
+                Key::F2,
+                Key::F3,
+                Key::F4,
+                Key::F5,
+                Key::F6,
+                Key::F7,
+                Key::F8,
+                Key::F9,
+                Key::F10,
+                Key::F11,
+                Key::F12,
+                Key::F13,
+                Key::F14,
+                Key::F15,
+                Key::F16,
+                Key::F17,
+                Key::F18,
+                Key::F19,
+                Key::F20,
+                Key::F21,
+                Key::F22,
+                Key::F23,
+                Key::F24,
+                Key::F25,
+            ][usize::from(n - 1)],
+        ),
+        KeyCode::CapsLock => Some(Key::CapsLock),
+        KeyCode::ScrollLock => Some(Key::ScrollLock),
+        KeyCode::NumLock => Some(Key::NumLock),
+        KeyCode::PrintScreen => Some(Key::PrintScreen),
+        KeyCode::Pause => Some(Key::Pause),
+        KeyCode::Menu => Some(Key::ContextMenu),
+        KeyCode::KeypadBegin => Some(Key::NumpadBegin),
+        KeyCode::Media(MediaKeyCode::PlayPause) => Some(Key::MediaPlayPause),
+        KeyCode::Media(MediaKeyCode::Stop) => Some(Key::MediaStop),
+        KeyCode::Media(MediaKeyCode::TrackNext) => Some(Key::MediaTrackNext),
+        KeyCode::Media(MediaKeyCode::TrackPrevious) => Some(Key::MediaTrackPrevious),
+        KeyCode::Media(MediaKeyCode::LowerVolume) => Some(Key::AudioVolumeDown),
+        KeyCode::Media(MediaKeyCode::RaiseVolume) => Some(Key::AudioVolumeUp),
+        KeyCode::Media(MediaKeyCode::MuteVolume) => Some(Key::AudioVolumeMute),
+        KeyCode::Modifier(ModifierKeyCode::LeftShift) => Some(Key::ShiftLeft),
+        KeyCode::Modifier(ModifierKeyCode::RightShift) => Some(Key::ShiftRight),
+        KeyCode::Modifier(ModifierKeyCode::LeftControl) => Some(Key::ControlLeft),
+        KeyCode::Modifier(ModifierKeyCode::RightControl) => Some(Key::ControlRight),
+        KeyCode::Modifier(ModifierKeyCode::LeftAlt) => Some(Key::AltLeft),
+        KeyCode::Modifier(ModifierKeyCode::RightAlt) => Some(Key::AltRight),
+        KeyCode::Modifier(ModifierKeyCode::LeftSuper) => Some(Key::MetaLeft),
+        KeyCode::Modifier(ModifierKeyCode::RightSuper) => Some(Key::MetaRight),
         _ => None,
     }
 }
 
-fn ghostty_key_from_char(base: char) -> Option<crate::ghostty::ffi::GhosttyKey> {
-    use crate::ghostty::ffi;
-
-    match base {
-        // As with function keys, each physical key range is contiguous.
-        'a'..='z' => Some(ffi::GhosttyKey_GHOSTTY_KEY_A + (base as u32 - 'a' as u32)),
-        '0'..='9' => Some(ffi::GhosttyKey_GHOSTTY_KEY_DIGIT_0 + (base as u32 - '0' as u32)),
-        '`' => Some(ffi::GhosttyKey_GHOSTTY_KEY_BACKQUOTE),
-        '\\' => Some(ffi::GhosttyKey_GHOSTTY_KEY_BACKSLASH),
-        '[' => Some(ffi::GhosttyKey_GHOSTTY_KEY_BRACKET_LEFT),
-        ']' => Some(ffi::GhosttyKey_GHOSTTY_KEY_BRACKET_RIGHT),
-        ',' => Some(ffi::GhosttyKey_GHOSTTY_KEY_COMMA),
-        '=' => Some(ffi::GhosttyKey_GHOSTTY_KEY_EQUAL),
-        '-' => Some(ffi::GhosttyKey_GHOSTTY_KEY_MINUS),
-        '.' => Some(ffi::GhosttyKey_GHOSTTY_KEY_PERIOD),
-        '\'' => Some(ffi::GhosttyKey_GHOSTTY_KEY_QUOTE),
-        ';' => Some(ffi::GhosttyKey_GHOSTTY_KEY_SEMICOLON),
-        '/' => Some(ffi::GhosttyKey_GHOSTTY_KEY_SLASH),
-        ' ' => Some(ffi::GhosttyKey_GHOSTTY_KEY_SPACE),
-        _ => None,
+fn vt_key_from_char(base: char) -> Option<crate::vt::Key> {
+    if !base.is_ascii() {
+        return None;
     }
+    crate::vt::Key::from_ascii(base as u8)
 }

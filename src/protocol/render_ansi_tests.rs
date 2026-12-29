@@ -88,7 +88,7 @@ fn wide_spacer_contents_cannot_hide_following_changed_cells() {
             .map(|s| make_cell(s, 0, 0, 0))
             .to_vec(),
     );
-    let mut host = crate::ghostty::Terminal::new(6, 1, 0).unwrap();
+    let mut host = crate::vt::Terminal::new(6, 1, 0).unwrap();
     host.write(b"\x1b[?7l");
     let mut encoder = BlitEncoder::new();
     let initial = encoder.encode(&previous, false);
@@ -561,7 +561,7 @@ fn scroll_sized_ascii_shift_batches_changed_cells_by_row() {
 fn batched_ascii_diff_replays_to_current_frame() {
     let prev = make_frame(4, 3, vec![make_cell("A", 0, 0, 0); 12]);
     let curr = make_frame(4, 3, vec![make_cell("B", 0, 0, 0); 12]);
-    let mut terminal = crate::ghostty::Terminal::new(4, 3, 0).unwrap();
+    let mut terminal = crate::vt::Terminal::new(4, 3, 0).unwrap();
 
     let mut initial = Vec::new();
     blit_frame_to(&mut initial, &prev, None);

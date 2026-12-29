@@ -8,7 +8,7 @@ fn output(format: u32) -> GraphicsOutput {
             GraphicsOperation::Bytes(b"before".to_vec()),
             GraphicsOperation::Upload {
                 control: format!("a=t,t=d,f={format},s=1,v=1,i=42,q=2"),
-                data: Arc::from([1, 2, 3, 4]),
+                data: Arc::new(vec![1, 2, 3, 4]),
             },
             GraphicsOperation::Bytes(b"after".to_vec()),
         ],

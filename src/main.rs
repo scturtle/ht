@@ -1,5 +1,3 @@
-use ghostty_vt as ghostty;
-use ghostty_vt::pane_graphics_files;
 use std::io;
 use std::path::PathBuf;
 mod actions;
@@ -23,6 +21,7 @@ mod session;
 mod terminal;
 mod terminal_effects;
 mod ui;
+pub mod vt;
 
 const DEFAULT_CONFIG: &str = r##"# ~/.config/herdr/config.toml — uncomment settings to override defaults.
 

@@ -23,14 +23,13 @@ so neither binary requires glibc at runtime.
 
 | Component | Sources | Zig | Output |
 |---|---|---|---|
-| Client (`ht`) | this workspace + libghostty-vt `vt-1.0.0` | 0.17.0 | `target/<arch>-unknown-linux-musl/release/ht` |
+| Client (`ht`) | this workspace + `qwertty-term-vt` + `qwertty-term-input` | not needed | `target/<arch>-unknown-linux-musl/release/ht` |
 | Core (`hc`) | herdr-core | 0.16.0 | `.local/hc/bin/herdr-core` |
 
 ### 1. Prepare dependencies
 
 Install Rust 1.100.0 with clippy and rustfmt through
-[rustup](https://rustup.rs/) (`rust-toolchain.toml` pins the channel), a libclang
-shared library for bindgen (`LIBCLANG_PATH` if it is not auto-detected), and
+[rustup](https://rustup.rs/) (`rust-toolchain.toml` pins the channel) and
 `just`, which drives every build recipe, plus `cargo-nextest` for `just test`,
 with `cargo install` into `~/.local/bin` kept on `PATH`. From the repository
 root, add the musl standard library for the pinned toolchain:
@@ -39,17 +38,23 @@ root, add the musl standard library for the pinned toolchain:
 rustup target add "$(uname -m)-unknown-linux-musl"
 ```
 
-### 2. Prepare the two Zig toolchains
+### 2. Prepare Zig for Core only
 
-The client and Core use different Zig versions because they vendor different
-Ghostty sources. Install both toolchains side by side: `just` sets `ZIG` to
-`.local/toolchain/zig/0.17.0/zig` for the client, so no shell export is needed.
-Core's build ignores `ZIG` and always uses `.local/toolchain/zig/0.16.0/zig`.
+Core's build ignores `ZIG`. Install Zig 0.16.0 at `.local/toolchain/zig/0.16.0/zig`.
+The client uses the native Rust APIs of [qwertty-term](https://github.com/joshka/qwertty-term) through
+`src/vt/`; Cargo resolves the engine without Zig, bindgen or libclang.
+Client recipes automatically run `just vendor-vt` (Python 3 and GNU patch).
+Run it once before invoking Cargo directly. It verifies the pinned crate from
+Cargo's cache or crates.io and applies the [local patches](vendor/qwertty-term-vt.md)
+under `.local/qwertty-term-vt`, never in the registry.
+Kitty uploads share immutable buffers through the client. Validated PNGs are
+forwarded unchanged when smaller than their pixels and within the storage limit.
+No producer file needs to remain available after upload.
 
 ### 3. Build the client and Core
 
 ```sh
-just build        # client: fetch verified libghostty-vt sources, then build ht
+just build        # client: build ht with Cargo
 just build-core   # Core: fetch, patch, build and atomically publish herdr-core
 ```
 
@@ -63,10 +68,8 @@ When invoking Cargo directly for the client, pass
 
 ### Working directories
 
-Keep `toolchain/` (tools plus `zig/<version>/`), `core-tui/` (trial runtime home
-and personal config). Everything else rebuilds on demand: `cache/` and
-`libghostty-vt/` for the client, `hc/` for Core (`downloads/`, `work/` and the
-published `hc/bin/herdr-core`). Client Cargo outputs stay in `target/`.
+Keep `.local/toolchain/` and `.local/core-tui/` (trial runtime home and personal
+config). Core rebuilds `.local/hc/` on demand. Client Cargo outputs stay in `target/`.
 
 ## Run
 

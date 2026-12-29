@@ -1,7 +1,7 @@
 //! Keyboard transparency conformance.
 //!
 //! Check the client path from Kitty reports through framing and shell
-//! routing to the pane encoder. Direct libghostty encoding is the reference
+//! routing to the pane encoder. Direct qwertty encoding is the reference
 //! for the inner application modes, not a requirement on the outer terminal.
 //!
 //! Keystrokes whose host bytes cannot distinguish keys the pane would see
@@ -11,18 +11,18 @@ use std::collections::{BTreeMap, HashMap};
 
 use super::*;
 
-use crate::ghostty::{self, ffi};
+use crate::vt::{self, Key, KeyAction, MouseAction, MouseButton};
 use crossterm::event::KeyEventKind;
 
 #[derive(Clone, Copy)]
 struct KeyDef {
     name: &'static str,
-    key: ffi::GhosttyKey,
+    key: Key,
     /// US layout text: (unshifted, shifted).
     text: Option<(char, char)>,
 }
 
-const fn text(name: &'static str, key: ffi::GhosttyKey, base: char, shifted: char) -> KeyDef {
+const fn text(name: &'static str, key: Key, base: char, shifted: char) -> KeyDef {
     KeyDef {
         name,
         key,
@@ -30,7 +30,7 @@ const fn text(name: &'static str, key: ffi::GhosttyKey, base: char, shifted: cha
     }
 }
 
-const fn func(name: &'static str, key: ffi::GhosttyKey) -> KeyDef {
+const fn func(name: &'static str, key: Key) -> KeyDef {
     KeyDef {
         name,
         key,
@@ -39,80 +39,80 @@ const fn func(name: &'static str, key: ffi::GhosttyKey) -> KeyDef {
 }
 
 const KEYS: &[KeyDef] = &[
-    text("a", ffi::GhosttyKey_GHOSTTY_KEY_A, 'a', 'A'),
-    text("b", ffi::GhosttyKey_GHOSTTY_KEY_B, 'b', 'B'),
-    text("c", ffi::GhosttyKey_GHOSTTY_KEY_C, 'c', 'C'),
-    text("d", ffi::GhosttyKey_GHOSTTY_KEY_D, 'd', 'D'),
-    text("e", ffi::GhosttyKey_GHOSTTY_KEY_E, 'e', 'E'),
-    text("f", ffi::GhosttyKey_GHOSTTY_KEY_F, 'f', 'F'),
-    text("g", ffi::GhosttyKey_GHOSTTY_KEY_G, 'g', 'G'),
-    text("h", ffi::GhosttyKey_GHOSTTY_KEY_H, 'h', 'H'),
-    text("i", ffi::GhosttyKey_GHOSTTY_KEY_I, 'i', 'I'),
-    text("j", ffi::GhosttyKey_GHOSTTY_KEY_J, 'j', 'J'),
-    text("k", ffi::GhosttyKey_GHOSTTY_KEY_K, 'k', 'K'),
-    text("l", ffi::GhosttyKey_GHOSTTY_KEY_L, 'l', 'L'),
-    text("m", ffi::GhosttyKey_GHOSTTY_KEY_M, 'm', 'M'),
-    text("n", ffi::GhosttyKey_GHOSTTY_KEY_N, 'n', 'N'),
-    text("o", ffi::GhosttyKey_GHOSTTY_KEY_O, 'o', 'O'),
-    text("p", ffi::GhosttyKey_GHOSTTY_KEY_P, 'p', 'P'),
-    text("q", ffi::GhosttyKey_GHOSTTY_KEY_Q, 'q', 'Q'),
-    text("r", ffi::GhosttyKey_GHOSTTY_KEY_R, 'r', 'R'),
-    text("s", ffi::GhosttyKey_GHOSTTY_KEY_S, 's', 'S'),
-    text("t", ffi::GhosttyKey_GHOSTTY_KEY_T, 't', 'T'),
-    text("u", ffi::GhosttyKey_GHOSTTY_KEY_U, 'u', 'U'),
-    text("v", ffi::GhosttyKey_GHOSTTY_KEY_V, 'v', 'V'),
-    text("w", ffi::GhosttyKey_GHOSTTY_KEY_W, 'w', 'W'),
-    text("x", ffi::GhosttyKey_GHOSTTY_KEY_X, 'x', 'X'),
-    text("y", ffi::GhosttyKey_GHOSTTY_KEY_Y, 'y', 'Y'),
-    text("z", ffi::GhosttyKey_GHOSTTY_KEY_Z, 'z', 'Z'),
-    text("0", ffi::GhosttyKey_GHOSTTY_KEY_DIGIT_0, '0', ')'),
-    text("1", ffi::GhosttyKey_GHOSTTY_KEY_DIGIT_1, '1', '!'),
-    text("2", ffi::GhosttyKey_GHOSTTY_KEY_DIGIT_2, '2', '@'),
-    text("3", ffi::GhosttyKey_GHOSTTY_KEY_DIGIT_3, '3', '#'),
-    text("4", ffi::GhosttyKey_GHOSTTY_KEY_DIGIT_4, '4', '$'),
-    text("5", ffi::GhosttyKey_GHOSTTY_KEY_DIGIT_5, '5', '%'),
-    text("6", ffi::GhosttyKey_GHOSTTY_KEY_DIGIT_6, '6', '^'),
-    text("7", ffi::GhosttyKey_GHOSTTY_KEY_DIGIT_7, '7', '&'),
-    text("8", ffi::GhosttyKey_GHOSTTY_KEY_DIGIT_8, '8', '*'),
-    text("9", ffi::GhosttyKey_GHOSTTY_KEY_DIGIT_9, '9', '('),
-    text("`", ffi::GhosttyKey_GHOSTTY_KEY_BACKQUOTE, '`', '~'),
-    text("-", ffi::GhosttyKey_GHOSTTY_KEY_MINUS, '-', '_'),
-    text("=", ffi::GhosttyKey_GHOSTTY_KEY_EQUAL, '=', '+'),
-    text("[", ffi::GhosttyKey_GHOSTTY_KEY_BRACKET_LEFT, '[', '{'),
-    text("]", ffi::GhosttyKey_GHOSTTY_KEY_BRACKET_RIGHT, ']', '}'),
-    text("\\", ffi::GhosttyKey_GHOSTTY_KEY_BACKSLASH, '\\', '|'),
-    text(";", ffi::GhosttyKey_GHOSTTY_KEY_SEMICOLON, ';', ':'),
-    text("'", ffi::GhosttyKey_GHOSTTY_KEY_QUOTE, '\'', '"'),
-    text(",", ffi::GhosttyKey_GHOSTTY_KEY_COMMA, ',', '<'),
-    text(".", ffi::GhosttyKey_GHOSTTY_KEY_PERIOD, '.', '>'),
-    text("/", ffi::GhosttyKey_GHOSTTY_KEY_SLASH, '/', '?'),
-    text("space", ffi::GhosttyKey_GHOSTTY_KEY_SPACE, ' ', ' '),
-    func("enter", ffi::GhosttyKey_GHOSTTY_KEY_ENTER),
-    func("tab", ffi::GhosttyKey_GHOSTTY_KEY_TAB),
-    func("backspace", ffi::GhosttyKey_GHOSTTY_KEY_BACKSPACE),
-    func("escape", ffi::GhosttyKey_GHOSTTY_KEY_ESCAPE),
-    func("up", ffi::GhosttyKey_GHOSTTY_KEY_ARROW_UP),
-    func("down", ffi::GhosttyKey_GHOSTTY_KEY_ARROW_DOWN),
-    func("left", ffi::GhosttyKey_GHOSTTY_KEY_ARROW_LEFT),
-    func("right", ffi::GhosttyKey_GHOSTTY_KEY_ARROW_RIGHT),
-    func("home", ffi::GhosttyKey_GHOSTTY_KEY_HOME),
-    func("end", ffi::GhosttyKey_GHOSTTY_KEY_END),
-    func("pageup", ffi::GhosttyKey_GHOSTTY_KEY_PAGE_UP),
-    func("pagedown", ffi::GhosttyKey_GHOSTTY_KEY_PAGE_DOWN),
-    func("insert", ffi::GhosttyKey_GHOSTTY_KEY_INSERT),
-    func("delete", ffi::GhosttyKey_GHOSTTY_KEY_DELETE),
-    func("f1", ffi::GhosttyKey_GHOSTTY_KEY_F1),
-    func("f2", ffi::GhosttyKey_GHOSTTY_KEY_F2),
-    func("f3", ffi::GhosttyKey_GHOSTTY_KEY_F3),
-    func("f4", ffi::GhosttyKey_GHOSTTY_KEY_F4),
-    func("f5", ffi::GhosttyKey_GHOSTTY_KEY_F5),
-    func("f6", ffi::GhosttyKey_GHOSTTY_KEY_F6),
-    func("f7", ffi::GhosttyKey_GHOSTTY_KEY_F7),
-    func("f8", ffi::GhosttyKey_GHOSTTY_KEY_F8),
-    func("f9", ffi::GhosttyKey_GHOSTTY_KEY_F9),
-    func("f10", ffi::GhosttyKey_GHOSTTY_KEY_F10),
-    func("f11", ffi::GhosttyKey_GHOSTTY_KEY_F11),
-    func("f12", ffi::GhosttyKey_GHOSTTY_KEY_F12),
+    text("a", Key::KeyA, 'a', 'A'),
+    text("b", Key::KeyB, 'b', 'B'),
+    text("c", Key::KeyC, 'c', 'C'),
+    text("d", Key::KeyD, 'd', 'D'),
+    text("e", Key::KeyE, 'e', 'E'),
+    text("f", Key::KeyF, 'f', 'F'),
+    text("g", Key::KeyG, 'g', 'G'),
+    text("h", Key::KeyH, 'h', 'H'),
+    text("i", Key::KeyI, 'i', 'I'),
+    text("j", Key::KeyJ, 'j', 'J'),
+    text("k", Key::KeyK, 'k', 'K'),
+    text("l", Key::KeyL, 'l', 'L'),
+    text("m", Key::KeyM, 'm', 'M'),
+    text("n", Key::KeyN, 'n', 'N'),
+    text("o", Key::KeyO, 'o', 'O'),
+    text("p", Key::KeyP, 'p', 'P'),
+    text("q", Key::KeyQ, 'q', 'Q'),
+    text("r", Key::KeyR, 'r', 'R'),
+    text("s", Key::KeyS, 's', 'S'),
+    text("t", Key::KeyT, 't', 'T'),
+    text("u", Key::KeyU, 'u', 'U'),
+    text("v", Key::KeyV, 'v', 'V'),
+    text("w", Key::KeyW, 'w', 'W'),
+    text("x", Key::KeyX, 'x', 'X'),
+    text("y", Key::KeyY, 'y', 'Y'),
+    text("z", Key::KeyZ, 'z', 'Z'),
+    text("0", Key::Digit0, '0', ')'),
+    text("1", Key::Digit1, '1', '!'),
+    text("2", Key::Digit2, '2', '@'),
+    text("3", Key::Digit3, '3', '#'),
+    text("4", Key::Digit4, '4', '$'),
+    text("5", Key::Digit5, '5', '%'),
+    text("6", Key::Digit6, '6', '^'),
+    text("7", Key::Digit7, '7', '&'),
+    text("8", Key::Digit8, '8', '*'),
+    text("9", Key::Digit9, '9', '('),
+    text("`", Key::Backquote, '`', '~'),
+    text("-", Key::Minus, '-', '_'),
+    text("=", Key::Equal, '=', '+'),
+    text("[", Key::BracketLeft, '[', '{'),
+    text("]", Key::BracketRight, ']', '}'),
+    text("\\", Key::Backslash, '\\', '|'),
+    text(";", Key::Semicolon, ';', ':'),
+    text("'", Key::Quote, '\'', '"'),
+    text(",", Key::Comma, ',', '<'),
+    text(".", Key::Period, '.', '>'),
+    text("/", Key::Slash, '/', '?'),
+    text("space", Key::Space, ' ', ' '),
+    func("enter", Key::Enter),
+    func("tab", Key::Tab),
+    func("backspace", Key::Backspace),
+    func("escape", Key::Escape),
+    func("up", Key::ArrowUp),
+    func("down", Key::ArrowDown),
+    func("left", Key::ArrowLeft),
+    func("right", Key::ArrowRight),
+    func("home", Key::Home),
+    func("end", Key::End),
+    func("pageup", Key::PageUp),
+    func("pagedown", Key::PageDown),
+    func("insert", Key::Insert),
+    func("delete", Key::Delete),
+    func("f1", Key::F1),
+    func("f2", Key::F2),
+    func("f3", Key::F3),
+    func("f4", Key::F4),
+    func("f5", Key::F5),
+    func("f6", Key::F6),
+    func("f7", Key::F7),
+    func("f8", Key::F8),
+    func("f9", Key::F9),
+    func("f10", Key::F10),
+    func("f11", Key::F11),
+    func("f12", Key::F12),
 ];
 
 /// Inner application modes, independent of the outer host's keyboard protocol.
@@ -133,11 +133,17 @@ const PANE_MODES: &[(&str, &[u8])] = &[
 /// The outer terminal is always a Kitty host with report-all and associated text.
 const HOST_KEYBOARD_SETUP: &[u8] = b"\x1b[>31u";
 
+// Input fixtures enumerate the packed qwertty Mods bitmask.
+const MOD_SHIFT: u16 = 1;
+const MOD_CTRL: u16 = 2;
+const MOD_ALT: u16 = 4;
+const MOD_SUPER: u16 = 8;
+
 const MODS: [(u16, &str); 4] = [
-    (ghostty::MOD_CTRL, "ctrl"),
-    (ghostty::MOD_ALT, "alt"),
-    (ghostty::MOD_SHIFT, "shift"),
-    (ghostty::MOD_SUPER, "super"),
+    (MOD_CTRL, "ctrl"),
+    (MOD_ALT, "alt"),
+    (MOD_SHIFT, "shift"),
+    (MOD_SUPER, "super"),
 ];
 
 fn mods_name(mods: u16) -> String {
@@ -156,19 +162,15 @@ fn mods_name(mods: u16) -> String {
 type HostKeystroke = (Vec<u8>, Vec<u8>);
 
 struct Oracle {
-    _terminal: ghostty::Terminal,
-    encoder: ghostty::KeyEncoder,
+    options: vt::key_encode::Options,
 }
 
 impl Oracle {
     fn new(app_output: &[u8]) -> Self {
-        let mut terminal = ghostty::Terminal::new(80, 24, 0).expect("terminal");
+        let mut terminal = vt::Terminal::new(80, 24, 0).expect("terminal");
         terminal.write(app_output);
-        let mut encoder = ghostty::KeyEncoder::new().expect("encoder");
-        encoder.set_from_terminal(&terminal);
         Self {
-            _terminal: terminal,
-            encoder,
+            options: terminal.key_options(),
         }
     }
 
@@ -176,27 +178,27 @@ impl Oracle {
     /// builds key events from the OS: physical key, modifiers, layout text, the
     /// unshifted codepoint, and Shift consumed when it produced the text.
     fn keystroke(&mut self, def: KeyDef, mods: u16) -> HostKeystroke {
-        let press = self.encode(def, mods, ffi::GhosttyKeyAction_GHOSTTY_KEY_ACTION_PRESS);
-        let release = self.encode(def, mods, ffi::GhosttyKeyAction_GHOSTTY_KEY_ACTION_RELEASE);
+        let press = self.encode(def, mods, KeyAction::Press);
+        let release = self.encode(def, mods, KeyAction::Release);
         (press, release)
     }
 
-    fn encode(&mut self, def: KeyDef, mods: u16, action: ffi::GhosttyKeyAction) -> Vec<u8> {
-        let mut event = ghostty::KeyEvent::new().expect("key event");
-        event.set_key(def.key);
-        event.set_mods(mods);
-        event.set_action(action);
-        let utf8;
+    fn encode(&mut self, def: KeyDef, mods: u16, action: KeyAction) -> Vec<u8> {
+        let mut event = vt::KeyEvent {
+            key: def.key,
+            mods: vt::Mods::from_int(mods),
+            action,
+            ..Default::default()
+        };
         if let Some((base, shifted)) = def.text {
-            let shift = mods & ghostty::MOD_SHIFT != 0;
-            utf8 = if shift { shifted } else { base }.to_string();
-            event.set_utf8(&utf8);
-            event.set_unshifted_codepoint(base as u32);
+            let shift = mods & MOD_SHIFT != 0;
+            event.utf8 = if shift { shifted } else { base }.to_string();
+            event.unshifted_codepoint = base as u32;
             if shift && shifted != base {
-                event.set_consumed_mods(ghostty::MOD_SHIFT);
+                event.consumed_mods = vt::Mods::from_int(MOD_SHIFT);
             }
         }
-        self.encoder.encode(&event).expect("encode")
+        vt::key_encode::encode(&event, &self.options)
     }
 }
 
@@ -213,16 +215,16 @@ fn legacy_shell_exception(pane_mode: &[u8], key: &str, mods: u16) -> Option<Vec<
     if !is_legacy_pane(pane_mode) {
         return None;
     }
-    let alt = mods & ghostty::MOD_ALT != 0;
-    let base = mods & !ghostty::MOD_ALT;
+    let alt = mods & MOD_ALT != 0;
+    let base = mods & !MOD_ALT;
     let classic: &[u8] = match (key, base) {
         ("enter", m) if m != 0 => b"\r",
-        ("m", ghostty::MOD_CTRL) => b"\r",
-        ("i", ghostty::MOD_CTRL) | ("tab", ghostty::MOD_CTRL) => b"\t",
-        ("[", ghostty::MOD_CTRL) => b"\x1b",
+        ("m", MOD_CTRL) => b"\r",
+        ("i", MOD_CTRL) | ("tab", MOD_CTRL) => b"\t",
+        ("[", MOD_CTRL) => b"\x1b",
         // A plain shell needs the control byte, not a CSI u report.
         (letter, m)
-            if m == ghostty::MOD_CTRL | ghostty::MOD_SHIFT
+            if m == MOD_CTRL | MOD_SHIFT
                 && letter.len() == 1
                 && letter.as_bytes()[0].is_ascii_lowercase() =>
         {
@@ -412,7 +414,7 @@ fn run_keyboard_conformance() -> Report {
                     .fold(0, |acc, (_, (bit, _))| acc | bit);
                 let host_bytes = host_oracle.keystroke(*def, mods);
                 let (mut press, release) = direct_oracle.keystroke(*def, mods);
-                if is_legacy_pane(pane_mode) && mods & ghostty::MOD_SUPER != 0 {
+                if is_legacy_pane(pane_mode) && mods & MOD_SUPER != 0 {
                     press = Vec::new();
                 } else if let Some(classic) = legacy_shell_exception(pane_mode, def.name, mods) {
                     press = classic;
@@ -437,7 +439,7 @@ fn run_keyboard_conformance() -> Report {
 
         let mut herdr = HerdrPath::new(pane_mode);
         for (def, mods, host_bytes, expected) in &cases {
-            let group = if mods & ghostty::MOD_SUPER != 0 {
+            let group = if mods & MOD_SUPER != 0 {
                 "super"
             } else {
                 "core"
@@ -575,19 +577,14 @@ const HOST_MOUSE_SETUP: &[u8] = b"\x1b[?1003h\x1b[?1006h";
 
 #[derive(Clone, Copy)]
 struct MouseStep {
-    action: ffi::GhosttyMouseAction,
-    button: Option<ffi::GhosttyMouseButton>,
+    action: MouseAction,
+    button: Option<MouseButton>,
     /// Offset added to the gesture's start cell.
     dx: u16,
     dy: u16,
 }
 
-const fn step(
-    action: ffi::GhosttyMouseAction,
-    button: Option<ffi::GhosttyMouseButton>,
-    dx: u16,
-    dy: u16,
-) -> MouseStep {
+const fn step(action: MouseAction, button: Option<MouseButton>, dx: u16, dy: u16) -> MouseStep {
     MouseStep {
         action,
         button,
@@ -600,32 +597,17 @@ const GESTURES: &[(&str, &[MouseStep])] = &[
     (
         "click-left",
         &[
-            step(
-                ghostty::MOUSE_ACTION_PRESS,
-                Some(ghostty::MOUSE_BUTTON_LEFT),
-                0,
-                0,
-            ),
-            step(
-                ghostty::MOUSE_ACTION_RELEASE,
-                Some(ghostty::MOUSE_BUTTON_LEFT),
-                0,
-                0,
-            ),
+            step(vt::MouseAction::Press, Some(vt::MouseButton::Left), 0, 0),
+            step(vt::MouseAction::Release, Some(vt::MouseButton::Left), 0, 0),
         ],
     ),
     (
         "click-middle",
         &[
+            step(vt::MouseAction::Press, Some(vt::MouseButton::Middle), 0, 0),
             step(
-                ghostty::MOUSE_ACTION_PRESS,
-                Some(ghostty::MOUSE_BUTTON_MIDDLE),
-                0,
-                0,
-            ),
-            step(
-                ghostty::MOUSE_ACTION_RELEASE,
-                Some(ghostty::MOUSE_BUTTON_MIDDLE),
+                vt::MouseAction::Release,
+                Some(vt::MouseButton::Middle),
                 0,
                 0,
             ),
@@ -634,61 +616,31 @@ const GESTURES: &[(&str, &[MouseStep])] = &[
     (
         "click-right",
         &[
-            step(
-                ghostty::MOUSE_ACTION_PRESS,
-                Some(ghostty::MOUSE_BUTTON_RIGHT),
-                0,
-                0,
-            ),
-            step(
-                ghostty::MOUSE_ACTION_RELEASE,
-                Some(ghostty::MOUSE_BUTTON_RIGHT),
-                0,
-                0,
-            ),
+            step(vt::MouseAction::Press, Some(vt::MouseButton::Right), 0, 0),
+            step(vt::MouseAction::Release, Some(vt::MouseButton::Right), 0, 0),
         ],
     ),
     (
         "drag-left",
         &[
-            step(
-                ghostty::MOUSE_ACTION_PRESS,
-                Some(ghostty::MOUSE_BUTTON_LEFT),
-                0,
-                0,
-            ),
-            step(
-                ghostty::MOUSE_ACTION_MOTION,
-                Some(ghostty::MOUSE_BUTTON_LEFT),
-                1,
-                0,
-            ),
-            step(
-                ghostty::MOUSE_ACTION_MOTION,
-                Some(ghostty::MOUSE_BUTTON_LEFT),
-                2,
-                1,
-            ),
-            step(
-                ghostty::MOUSE_ACTION_RELEASE,
-                Some(ghostty::MOUSE_BUTTON_LEFT),
-                2,
-                1,
-            ),
+            step(vt::MouseAction::Press, Some(vt::MouseButton::Left), 0, 0),
+            step(vt::MouseAction::Motion, Some(vt::MouseButton::Left), 1, 0),
+            step(vt::MouseAction::Motion, Some(vt::MouseButton::Left), 2, 1),
+            step(vt::MouseAction::Release, Some(vt::MouseButton::Left), 2, 1),
         ],
     ),
     (
         "move",
         &[
-            step(ghostty::MOUSE_ACTION_MOTION, None, 0, 0),
-            step(ghostty::MOUSE_ACTION_MOTION, None, 1, 1),
+            step(vt::MouseAction::Motion, None, 0, 0),
+            step(vt::MouseAction::Motion, None, 1, 1),
         ],
     ),
     (
         "wheel-up",
         &[step(
-            ghostty::MOUSE_ACTION_PRESS,
-            Some(ghostty::MOUSE_BUTTON_WHEEL_UP),
+            vt::MouseAction::Press,
+            Some(vt::MouseButton::Four),
             0,
             0,
         )],
@@ -696,8 +648,8 @@ const GESTURES: &[(&str, &[MouseStep])] = &[
     (
         "wheel-down",
         &[step(
-            ghostty::MOUSE_ACTION_PRESS,
-            Some(ghostty::MOUSE_BUTTON_WHEEL_DOWN),
+            vt::MouseAction::Press,
+            Some(vt::MouseButton::Five),
             0,
             0,
         )],
@@ -705,8 +657,8 @@ const GESTURES: &[(&str, &[MouseStep])] = &[
     (
         "wheel-left",
         &[step(
-            ghostty::MOUSE_ACTION_PRESS,
-            Some(ghostty::MOUSE_BUTTON_WHEEL_LEFT),
+            vt::MouseAction::Press,
+            Some(vt::MouseButton::Six),
             0,
             0,
         )],
@@ -714,8 +666,8 @@ const GESTURES: &[(&str, &[MouseStep])] = &[
     (
         "wheel-right",
         &[step(
-            ghostty::MOUSE_ACTION_PRESS,
-            Some(ghostty::MOUSE_BUTTON_WHEEL_RIGHT),
+            vt::MouseAction::Press,
+            Some(vt::MouseButton::Seven),
             0,
             0,
         )],
@@ -724,39 +676,35 @@ const GESTURES: &[(&str, &[MouseStep])] = &[
 
 const MOUSE_MODS: [(u16, &str); 4] = [
     (0, "plain"),
-    (ghostty::MOD_SHIFT, "shift"),
-    (ghostty::MOD_ALT, "alt"),
-    (ghostty::MOD_CTRL, "ctrl"),
+    (MOD_SHIFT, "shift"),
+    (MOD_ALT, "alt"),
+    (MOD_CTRL, "ctrl"),
 ];
 
 struct MouseOracle {
-    _terminal: ghostty::Terminal,
-    encoder: ghostty::MouseEncoder,
+    options: vt::mouse_encode::Options,
 }
 
 impl MouseOracle {
     fn new(app_output: &[u8], cols: u16, rows: u16) -> Self {
-        let mut terminal = ghostty::Terminal::new(cols, rows, 0).expect("terminal");
+        let mut terminal = vt::Terminal::new(cols, rows, 0).expect("terminal");
         terminal.write(app_output);
-        let mut encoder = ghostty::MouseEncoder::new().expect("encoder");
-        encoder.set_from_terminal(&terminal);
-        encoder.set_size(u32::from(cols), u32::from(rows), 1, 1);
         Self {
-            _terminal: terminal,
-            encoder,
+            options: terminal.mouse_options(vt::cell_mouse_size(cols, rows)),
         }
     }
 
     fn encode(&mut self, step: MouseStep, mods: u16, column: u16, row: u16) -> Vec<u8> {
-        let mut event = ghostty::MouseEvent::new().expect("mouse event");
-        event.set_action(step.action);
-        match step.button {
-            Some(button) => event.set_button(button),
-            None => event.clear_button(),
-        }
-        event.set_mods(mods);
-        event.set_position(f32::from(column), f32::from(row));
-        self.encoder.encode(&event).expect("encode mouse")
+        let event = vt::MouseEvent {
+            action: step.action,
+            button: step.button,
+            mods: vt::Mods::from_int(mods),
+            pos: vt::MousePosition {
+                x: column.into(),
+                y: row.into(),
+            },
+        };
+        vt::mouse_encode::encode(event, &self.options, &mut None)
     }
 }
 
@@ -860,11 +808,11 @@ fn host_input_corpus() -> Vec<Vec<u8>> {
     for def in KEYS {
         for mods in [
             0,
-            ghostty::MOD_SHIFT,
-            ghostty::MOD_CTRL,
-            ghostty::MOD_ALT,
-            ghostty::MOD_CTRL | ghostty::MOD_SHIFT,
-            ghostty::MOD_CTRL | ghostty::MOD_ALT,
+            MOD_SHIFT,
+            MOD_CTRL,
+            MOD_ALT,
+            MOD_CTRL | MOD_SHIFT,
+            MOD_CTRL | MOD_ALT,
         ] {
             let (press, release) = oracle.keystroke(*def, mods);
             corpus.push(press);
@@ -1163,7 +1111,7 @@ async fn reporter_text_key_release_reaches_kitty_event_pane() {
 
 /// A key on a non-US layout, as the Ghostty app reports it: the physical key
 /// and the layout's (unshifted, shifted) text.
-const fn layout_key(key: ffi::GhosttyKey, base: char, shifted: char) -> KeyDef {
+const fn layout_key(key: Key, base: char, shifted: char) -> KeyDef {
     text("layout", key, base, shifted)
 }
 
@@ -1190,24 +1138,24 @@ fn layout_keystroke_through_herdr(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn layout_ctrl_chords_match_ghostty_direct() {
+async fn layout_ctrl_chords_match_vt_direct() {
     // #1079. Keystrokes from a Kitty host on Russian, German, Turkish, French,
     // Nordic and Polish layouts, built like Ghostty builds them. `ghostty` is
     // what Ghostty sends the app directly (recorded from libghostty, and
     // checked against it below); `herdr` is what the pane gets through Herdr.
-    use ffi::*;
-    const CTRL: u16 = ghostty::MOD_CTRL;
-    const ALT: u16 = ghostty::MOD_ALT;
-    const SHIFT: u16 = ghostty::MOD_SHIFT;
-    let ru_w = layout_key(GhosttyKey_GHOSTTY_KEY_W, '\u{446}', '\u{426}');
-    let ru_c = layout_key(GhosttyKey_GHOSTTY_KEY_C, '\u{441}', '\u{421}');
-    let ru_i = layout_key(GhosttyKey_GHOSTTY_KEY_I, '\u{448}', '\u{428}');
-    let ru_bracket = layout_key(GhosttyKey_GHOSTTY_KEY_BRACKET_LEFT, '\u{445}', '\u{425}');
-    let de = layout_key(GhosttyKey_GHOSTTY_KEY_SEMICOLON, '\u{f6}', '\u{d6}');
-    let tr = layout_key(GhosttyKey_GHOSTTY_KEY_I, '\u{131}', 'I');
-    let fr = layout_key(GhosttyKey_GHOSTTY_KEY_DIGIT_2, '\u{e9}', '2');
-    let no = layout_key(GhosttyKey_GHOSTTY_KEY_BRACKET_LEFT, '\u{e5}', '\u{c5}');
-    let pl = layout_key(GhosttyKey_GHOSTTY_KEY_E, '\u{119}', '\u{118}');
+
+    const CTRL: u16 = MOD_CTRL;
+    const ALT: u16 = MOD_ALT;
+    const SHIFT: u16 = MOD_SHIFT;
+    let ru_w = layout_key(Key::KeyW, '\u{446}', '\u{426}');
+    let ru_c = layout_key(Key::KeyC, '\u{441}', '\u{421}');
+    let ru_i = layout_key(Key::KeyI, '\u{448}', '\u{428}');
+    let ru_bracket = layout_key(Key::BracketLeft, '\u{445}', '\u{425}');
+    let de = layout_key(Key::Semicolon, '\u{f6}', '\u{d6}');
+    let tr = layout_key(Key::KeyI, '\u{131}', 'I');
+    let fr = layout_key(Key::Digit2, '\u{e9}', '2');
+    let no = layout_key(Key::BracketLeft, '\u{e5}', '\u{c5}');
+    let pl = layout_key(Key::KeyE, '\u{119}', '\u{118}');
     let keys = [
         ("ru ctrl+w", ru_w, CTRL),
         ("ru ctrl+c", ru_c, CTRL),
@@ -1356,13 +1304,13 @@ async fn layout_chord_releases_pair_when_modifiers_change_first() {
     // alone, so the press and the release can name different keys (the layout
     // character or the physical key). The release must still reach the pane
     // as the key it saw pressed, and must not stay leased.
-    use ffi::*;
-    const CTRL: u16 = ghostty::MOD_CTRL;
-    const ALT: u16 = ghostty::MOD_ALT;
-    const SHIFT: u16 = ghostty::MOD_SHIFT;
-    const PRESS: ffi::GhosttyKeyAction = ffi::GhosttyKeyAction_GHOSTTY_KEY_ACTION_PRESS;
-    const RELEASE: ffi::GhosttyKeyAction = ffi::GhosttyKeyAction_GHOSTTY_KEY_ACTION_RELEASE;
-    let ru_w = layout_key(GhosttyKey_GHOSTTY_KEY_W, '\u{446}', '\u{426}');
+
+    const CTRL: u16 = MOD_CTRL;
+    const ALT: u16 = MOD_ALT;
+    const SHIFT: u16 = MOD_SHIFT;
+    const PRESS: KeyAction = KeyAction::Press;
+    const RELEASE: KeyAction = KeyAction::Release;
+    let ru_w = layout_key(Key::KeyW, '\u{446}', '\u{426}');
     // (case, press mods, release mods, Ghostty direct, Herdr)
     let cases = [
         (
@@ -1387,7 +1335,7 @@ async fn layout_chord_releases_pair_when_modifiers_change_first() {
             "\\x1b[1094;6u\\x1b[1094;2:3u",
         ),
         // A Ctrl chord reaches Kitty apps as its physical key (see
-        // `layout_ctrl_chords_match_ghostty_direct`); its release follows.
+        // `layout_ctrl_chords_match_vt_direct`); its release follows.
         (
             "ctrl, ctrl let go first",
             CTRL,
@@ -1441,14 +1389,14 @@ async fn overlapping_layout_and_us_keys_release_exactly() {
     // A US `w` held together with a Russian chord on the same physical key.
     // Each release must end its own press, in either order, however the
     // chord's modifiers changed in between.
-    use ffi::*;
-    const CTRL: u16 = ghostty::MOD_CTRL;
-    const SHIFT: u16 = ghostty::MOD_SHIFT;
-    const PRESS: ffi::GhosttyKeyAction = ffi::GhosttyKeyAction_GHOSTTY_KEY_ACTION_PRESS;
-    const RELEASE: ffi::GhosttyKeyAction = ffi::GhosttyKeyAction_GHOSTTY_KEY_ACTION_RELEASE;
+
+    const CTRL: u16 = MOD_CTRL;
+    const SHIFT: u16 = MOD_SHIFT;
+    const PRESS: KeyAction = KeyAction::Press;
+    const RELEASE: KeyAction = KeyAction::Release;
     let us_w = *KEYS.iter().find(|def| def.name == "w").unwrap();
-    let ru_w = layout_key(GhosttyKey_GHOSTTY_KEY_W, '\u{446}', '\u{426}');
-    type Step = (KeyDef, u16, ffi::GhosttyKeyAction);
+    let ru_w = layout_key(Key::KeyW, '\u{446}', '\u{426}');
+    type Step = (KeyDef, u16, KeyAction);
     // (case, steps, Ghostty direct, Herdr)
     let cases: [(&str, Vec<Step>, &str, &str); 4] = [
         (
@@ -1474,7 +1422,7 @@ async fn overlapping_layout_and_us_keys_release_exactly() {
             "w\\x1b[1094;6u\\x1b[119;5:3u\\x1b[1094;5:3u",
         ),
         // A Ctrl chord reaches Kitty apps as its physical key (see
-        // `layout_ctrl_chords_match_ghostty_direct`); its release follows.
+        // `layout_ctrl_chords_match_vt_direct`); its release follows.
         (
             "ctrl+\u{446}, ctrl let go, \u{446} then w released",
             vec![

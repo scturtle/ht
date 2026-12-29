@@ -7,8 +7,8 @@ use base64::Engine;
 use crossterm::{cursor, queue};
 use ratatui::layout::Rect;
 
-use crate::ghostty::{KittyImageDescriptor, KittyImageFormat, KittyImagePlacement};
 use crate::layout::PaneId;
+use crate::vt::{KittyImageDescriptor, KittyImageFormat, KittyImagePlacement};
 
 pub(crate) mod output;
 pub(crate) mod surface;
@@ -35,8 +35,6 @@ impl HostCellSize {
 
 #[derive(Debug)]
 pub(crate) struct HostPlacement {
-    /// Client-local shared pixels; headless placements retain their inline data.
-    raw_data: Option<Arc<[u8]>>,
     pane_id: PaneId,
     host_image_id: Option<u32>,
     area: Rect,
@@ -135,29 +133,21 @@ fn encode_placement_update(
     let mut output = GraphicsOutput::default();
     if !image_current {
         // Bail out before touching the cache so a pending upload keeps the old image.
-        if placement
-            .raw_data
-            .as_deref()
-            .unwrap_or(&placement.placement.data)
-            .is_empty()
-        {
-            return None;
-        }
+        let data = placement
+            .placement
+            .data
+            .as_ref()
+            .filter(|data| !data.is_empty())?;
         if cache.images.contains_key(&host_id) {
             encode_delete_image(&mut bytes, host_id);
             cache.placements.retain(|(id, _), _| *id != host_id);
             cache.replayed_placements.retain(|(id, _)| *id != host_id);
         }
-        if let Some(data) = &placement.raw_data {
-            output.push_bytes(std::mem::take(&mut bytes));
-            output.operations.push(GraphicsOperation::Upload {
-                control: upload_control(placement, format_code, host_id),
-                data: Arc::clone(data),
-            });
-        } else {
-            let control = upload_control(placement, format_code, host_id);
-            encode_kitty_data(&mut bytes, &control, &placement.placement.data);
-        }
+        output.push_bytes(std::mem::take(&mut bytes));
+        output.operations.push(GraphicsOperation::Upload {
+            control: upload_control(placement, format_code, host_id),
+            data: Arc::clone(data),
+        });
         cache.images.insert(host_id, image_signature);
     }
 
@@ -276,11 +266,11 @@ impl HostGraphicsCache {
 }
 
 /// Collector restored from the original server implementation: the client owns
-/// the authoritative Ghostty images now, so panes are supplied by the caller.
+/// the authoritative qwertty images now, so panes are supplied by the caller.
 ///
 /// One entry per pane the surface draws, with that pane's own inner rect. Image
 /// data is fetched only when this connection has not delivered the equivalent
-/// signature yet; Ghostty stays the authoritative store.
+/// signature yet; qwertty stays the authoritative store.
 pub(crate) fn collect_visible_placements<'a>(
     panes: impl IntoIterator<Item = (PaneId, Rect, &'a crate::pane::PaneTerminal)>,
     cell_size: HostCellSize,
@@ -290,9 +280,6 @@ pub(crate) fn collect_visible_placements<'a>(
     for (pane_id, inner_rect, terminal) in panes {
         let mut requested_images = HashSet::new();
         let pane_placements = terminal.kitty_image_placements_with_data_filter(|descriptor| {
-            if descriptor.source_file {
-                return false;
-            }
             terminal_image_needs_data(pane_id, descriptor, delivered_images, &mut requested_images)
         });
         if pane_placements.is_empty() {
@@ -304,7 +291,6 @@ pub(crate) fn collect_visible_placements<'a>(
             .unwrap_or(0);
         for placement in pane_placements {
             placements.push(HostPlacement {
-                raw_data: None,
                 pane_id,
                 host_image_id: None,
                 area: inner_rect,
@@ -620,6 +606,7 @@ fn kitty_format_code(format: KittyImageFormat) -> u32 {
     }
 }
 
+#[cfg(test)]
 fn encode_kitty_data(out: &mut Vec<u8>, control: &str, data: &[u8]) {
     write_kitty_data(out, control, data).expect("writing to Vec cannot fail");
 }
@@ -666,27 +653,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn deferred_updates_match_inline_for_rgb_and_rgba() {
-        for format in [KittyImageFormat::Rgb, KittyImageFormat::Rgba] {
+    fn updates_share_one_upload_across_placements() {
+        for format in [
+            KittyImageFormat::Rgb,
+            KittyImageFormat::Rgba,
+            KittyImageFormat::Png,
+        ] {
             let mut first = test_placement(0, 0);
             first.placement.format = format;
-            first.placement.data = vec![37; KITTY_CHUNK_BYTES * 2 + 7];
-            first.placement.data_len = first.placement.data.len();
-            let data: Arc<[u8]> = Arc::from(first.placement.data.clone());
+            let data = Arc::new(vec![37; KITTY_CHUNK_BYTES * 2 + 7]);
+            first.placement.data_len = data.len();
+            first.placement.data = Some(Arc::clone(&data));
             let mut second = test_placement(3, 0);
             second.placement = first.placement.clone();
             second.placement.placement_id += 1;
-            let mut placements = [first, second];
-            let mut inline_cache = HostGraphicsCache::default();
-            let expected =
-                encode_graphics_output(&mut inline_cache, &placements).into_inline_bytes();
-            for placement in &mut placements {
-                placement.placement.data.clear();
-                placement.raw_data = Some(Arc::clone(&data));
-            }
+            let placements = [first, second];
             let mut cache = HostGraphicsCache::default();
             let output = encode_graphics_output(&mut cache, &placements);
-            assert_eq!(output.clone().into_inline_bytes(), expected);
             let uploads = output
                 .operations
                 .iter()
@@ -703,7 +686,6 @@ mod tests {
 
     fn test_placement(viewport_col: i32, viewport_row: i32) -> HostPlacement {
         HostPlacement {
-            raw_data: None,
             pane_id: PaneId::from_raw(1),
             host_image_id: None,
             area: Rect::new(0, 0, 20, 10),
@@ -727,9 +709,8 @@ mod tests {
                 format: KittyImageFormat::Rgba,
                 data_len: 30 * 30 * 4,
                 data_fingerprint: 42,
-                data: vec![255; 30 * 30 * 4],
-                source_file: None,
-                render: crate::ghostty::KittyPlacementRenderInfo {
+                data: Some(Arc::new(vec![255; 30 * 30 * 4])),
+                render: crate::vt::KittyPlacementRenderInfo {
                     native_size: false,
                     pixel_width: 0,
                     pixel_height: 0,
@@ -860,7 +841,7 @@ mod tests {
         let _ = encode_graphics_output(&mut cache, &[placement()]);
         let mut pending = placement();
         pending.placement.data_fingerprint = 43;
-        pending.placement.data.clear();
+        pending.placement.data = None;
         let images = cache.images.clone();
         let placements = cache.placements.clone();
         let output = encode_graphics_output(&mut cache, &[pending]);
@@ -936,7 +917,6 @@ mod tests {
             format: KittyImageFormat::Rgba,
             data_len: 3456 * 2234 * 4,
             data_fingerprint: 42,
-            source_file: false,
         };
         let mut requested = HashSet::new();
         assert!(terminal_image_needs_data(

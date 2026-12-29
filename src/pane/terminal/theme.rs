@@ -1,15 +1,13 @@
 //! Host theme baselines and child default-color ownership share one state,
 //! protected by the existing terminal-core lock.
 
-use tracing::debug;
-
-use super::GhosttyPaneTerminal;
+use super::PaneTerminal;
 use crate::pane::osc::DefaultColorQuery;
 
 #[derive(Default)]
 pub(super) struct ThemeState {
-    pub(super) initial_foreground: Option<crate::ghostty::RgbColor>,
-    pub(super) initial_background: Option<crate::ghostty::RgbColor>,
+    pub(super) initial_foreground: Option<crate::vt::RgbColor>,
+    pub(super) initial_background: Option<crate::vt::RgbColor>,
     pub(super) host: crate::terminal::TerminalTheme,
     pub(super) child_foreground_changed: bool,
     pub(super) child_background_changed: bool,
@@ -30,7 +28,7 @@ impl ThemeState {
 
     pub(super) fn apply_cached_host_default_color(
         &self,
-        terminal: &mut crate::ghostty::Terminal,
+        terminal: &mut crate::vt::Terminal,
         query: DefaultColorQuery,
     ) {
         write_host_terminal_theme_selective(
@@ -42,26 +40,24 @@ impl ThemeState {
     }
 }
 
-impl GhosttyPaneTerminal {
+impl PaneTerminal {
     pub fn apply_host_terminal_theme(&self, theme: crate::terminal::TerminalTheme) {
         if let Ok(mut core) = self.core.lock() {
             let foreground_unowned = !core.theme.child_foreground_changed;
             let background_unowned = !core.theme.child_background_changed;
             core.theme.host = theme;
 
-            let mut palette = crate::ghostty::default_palette();
+            let mut palette = crate::vt::default_palette();
             for (index, color) in theme.palette.iter().enumerate() {
                 if let Some(color) = color {
-                    palette[index] = crate::ghostty::RgbColor {
+                    palette[index] = crate::vt::RgbColor {
                         r: color.r,
                         g: color.g,
                         b: color.b,
                     };
                 }
             }
-            if let Err(err) = core.terminal.set_default_palette(&palette) {
-                debug!(err = %err, "failed to apply host terminal palette");
-            }
+            core.terminal.set_default_palette(&palette);
 
             write_host_terminal_theme_selective(
                 &mut core.terminal,
@@ -74,7 +70,7 @@ impl GhosttyPaneTerminal {
 }
 
 fn write_host_terminal_theme_selective(
-    terminal: &mut crate::ghostty::Terminal,
+    terminal: &mut crate::vt::Terminal,
     theme: crate::terminal::TerminalTheme,
     foreground: bool,
     background: bool,
@@ -96,7 +92,7 @@ fn write_host_terminal_theme_selective(
 }
 
 fn write_host_default_color(
-    terminal: &mut crate::ghostty::Terminal,
+    terminal: &mut crate::vt::Terminal,
     kind: crate::terminal::DefaultColorKind,
     color: Option<crate::terminal::RgbColor>,
 ) {

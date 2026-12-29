@@ -612,10 +612,10 @@ fn reserved_graphics_slots_do_not_upload_or_spin_on_unrepresentable_assets() {
         width_px: 8,
         height_px: 16,
     };
-    let (none, cache, _) = collect_scene_with_limit(&panes, &[], cells, &Default::default(), 0);
+    let (none, cache) = collect_scene_with_limit(&panes, &[], cells, &Default::default(), 0);
     assert!(none.placements.is_empty() && none.assets.is_empty());
     assert!(!cache.has_pending());
-    let (one, _, _) = collect_scene_with_limit(&panes, &[], cells, &cache, 1);
+    let (one, _) = collect_scene_with_limit(&panes, &[], cells, &cache, 1);
     assert_eq!(one.placements.len(), 1);
     assert_eq!(one.assets.len(), 1);
 }

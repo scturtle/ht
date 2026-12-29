@@ -9,8 +9,7 @@ impl Screen {
     pub(crate) fn new(cols: u16, rows: u16) -> Self {
         let (_tx, _) = tokio::sync::mpsc::channel::<bytes::Bytes>(1);
         Self {
-            terminal: PaneTerminal::new(crate::ghostty::Terminal::new(cols, rows, 4096).unwrap())
-                .unwrap(),
+            terminal: PaneTerminal::new(crate::vt::Terminal::new(cols, rows, 4096).unwrap()),
         }
     }
     pub(crate) fn test_process_pty_bytes(&self, bytes: &[u8]) {

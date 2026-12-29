@@ -176,7 +176,7 @@ impl FrameData {
         hyperlinks: &[((u16, u16), String, String)],
     ) -> Self {
         let mut frame = Self::from_ratatui_buffer(buffer, cursor);
-        // Ghostty emits linked cells in row order. Index those positions only,
+        // qwertty emits linked cells in row order. Index those positions only,
         // instead of hashing every screen cell even when there are no links.
         let mut indices = HashMap::new();
         for &((x, y), ref symbol, ref uri) in hyperlinks {
@@ -353,7 +353,7 @@ pub struct GraphicsSource {
     pub image_id: u32,
 }
 
-pub use crate::ghostty::KittyImageFormat as GraphicsFormat;
+pub use crate::vt::KittyImageFormat as GraphicsFormat;
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
 pub struct GraphicsAssetKey {
@@ -369,7 +369,7 @@ pub struct GraphicsAssetKey {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GraphicsAsset {
     pub key: GraphicsAssetKey,
-    pub data: Vec<u8>,
+    pub data: Arc<Vec<u8>>,
 }
 
 /// One already-clipped desired placement relative to its target surface.

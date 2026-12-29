@@ -1,49 +1,39 @@
 //! Narrow input-mode reads, routing policy and live-state key/mouse encoding.
 
-use tracing::{debug, warn};
+use tracing::debug;
 
-use super::{GhosttyPaneCore, GhosttyPaneTerminal};
+use super::PaneTerminal;
 use crate::pane::input::{
-    ghostty_key_event_from_terminal_key, ghostty_mouse_encoder_for_terminal, ghostty_mouse_event,
-    legacy_shell_key,
+    legacy_shell_key, vt_key_event_from_terminal_key, vt_mouse_event, vt_mouse_options_for_terminal,
 };
 
-pub(super) const MODE_MOUSE_ANY_MOTION: u16 = 1003;
-
-impl GhosttyPaneTerminal {
+impl PaneTerminal {
     pub fn bracketed_paste_enabled(&self) -> bool {
-        self.mode_enabled(crate::ghostty::MODE_BRACKETED_PASTE)
+        self.mode_enabled(crate::vt::Mode::BracketedPaste)
     }
 
     pub fn mouse_reporting_enabled(&self) -> bool {
         self.core
             .lock()
-            .is_ok_and(|core| core.terminal.mouse_tracking_enabled().unwrap_or(false))
+            .is_ok_and(|core| core.terminal.mouse_tracking_enabled())
     }
 
     pub fn sgr_pixel_mouse_enabled(&self) -> bool {
-        self.mode_enabled(crate::ghostty::MODE_MOUSE_SGR_PIXELS)
+        self.mode_enabled(crate::vt::Mode::MouseFormatSgrPixels)
     }
 
-    fn mode_enabled(&self, mode: u16) -> bool {
+    fn mode_enabled(&self, mode: crate::vt::Mode) -> bool {
         self.core
             .lock()
-            .is_ok_and(|core| core.terminal.mode_get(mode).unwrap_or(false))
+            .is_ok_and(|core| core.terminal.mode_get(mode))
     }
 
     pub fn plain_page_keys_use_host_scrollback(&self) -> Option<bool> {
         let core = self.core.lock().ok()?;
-        let alternate_screen =
-            core.terminal.active_screen().ok()? == crate::ghostty::ActiveScreen::Alternate;
-        let mouse_reporting = core.terminal.mouse_tracking_enabled().ok()?;
-        let application_cursor = core
-            .terminal
-            .mode_get(crate::ghostty::MODE_APPLICATION_CURSOR_KEYS)
-            .ok()?;
-        let bracketed_paste = core
-            .terminal
-            .mode_get(crate::ghostty::MODE_BRACKETED_PASTE)
-            .ok()?;
+        let alternate_screen = core.terminal.active_screen() == crate::vt::ActiveScreen::Alternate;
+        let mouse_reporting = core.terminal.mouse_tracking_enabled();
+        let application_cursor = core.terminal.mode_get(crate::vt::Mode::CursorKeys);
+        let bracketed_paste = core.terminal.mode_get(crate::vt::Mode::BracketedPaste);
         Some(!alternate_screen && !mouse_reporting && (!application_cursor || bracketed_paste))
     }
 
@@ -51,13 +41,11 @@ impl GhosttyPaneTerminal {
         let Ok(core) = self.core.lock() else {
             return None;
         };
-        let alternate_screen =
-            core.terminal.active_screen().ok()? == crate::ghostty::ActiveScreen::Alternate;
+        let alternate_screen = core.terminal.active_screen() == crate::vt::ActiveScreen::Alternate;
         let mouse_alternate_scroll = core
             .terminal
-            .mode_get(crate::ghostty::MODE_MOUSE_ALTERNATE_SCROLL)
-            .ok()?;
-        let mouse_reporting = core.terminal.mouse_tracking_enabled().ok()?;
+            .mode_get(crate::vt::Mode::MouseAlternateScroll);
+        let mouse_reporting = core.terminal.mouse_tracking_enabled();
         Some(if mouse_reporting {
             crate::pane::WheelRouting::MouseReport
         } else if alternate_screen && mouse_alternate_scroll {
@@ -70,14 +58,10 @@ impl GhosttyPaneTerminal {
     /// Read modes and configure the encoder under one lock, once per key
     /// rather than on every chunk of pane output.
     pub fn encode_terminal_key(&self, key: &crate::input::TerminalKey) -> Vec<u8> {
-        let Ok(mut core) = self.core.lock() else {
+        let Ok(core) = self.core.lock() else {
             return Vec::new();
         };
-        let GhosttyPaneCore {
-            terminal,
-            key_encoder,
-            ..
-        } = &mut *core;
+        let terminal = &core.terminal;
         let replacement = if keyboard_negotiated_nothing(terminal) {
             // Check before converting modified Enter to a plain shell key.
             if key
@@ -92,15 +76,13 @@ impl GhosttyPaneTerminal {
             None
         };
         let key = replacement.as_ref().unwrap_or(key);
-        let Some(event) = ghostty_key_event_from_terminal_key(key) else {
-            debug!(code = ?key.code, "key has no libghostty equivalent; not forwarded");
+        let Some(event) = vt_key_event_from_terminal_key(key) else {
+            debug!(code = ?key.code, "key has no qwertty equivalent; not forwarded");
             return Vec::new();
         };
-        key_encoder.set_from_terminal(terminal);
-        key_encoder.encode(&event).unwrap_or_else(|err| {
-            warn!(?err, code = ?key.code, "libghostty key encoding failed");
-            Vec::new()
-        })
+        let options = terminal.key_options();
+        drop(core);
+        crate::vt::key_encode::encode(&event, &options)
     }
 
     pub(crate) fn encode_mouse(
@@ -109,29 +91,22 @@ impl GhosttyPaneTerminal {
         position: crate::input::mouse::Position,
         modifiers: crossterm::event::KeyModifiers,
     ) -> Option<Vec<u8>> {
-        let mut event = ghostty_mouse_event(kind, modifiers)?;
         let core = self.core.lock().ok()?;
         if kind == crossterm::event::MouseEventKind::Moved
-            && !core.terminal.mode_get(MODE_MOUSE_ANY_MOTION).ok()?
+            && !core.terminal.mode_get(crate::vt::Mode::MouseEventAny)
         {
             return None;
         }
-        let (mut encoder, (x, y)) = ghostty_mouse_encoder_for_terminal(&core.terminal, position)?;
-        event.set_position(x, y);
-        encoder
-            .encode(&event)
-            .ok()
-            .filter(|bytes| !bytes.is_empty())
+        let (options, pos) = vt_mouse_options_for_terminal(&core.terminal, position)?;
+        drop(core);
+        let event = vt_mouse_event(kind, modifiers, pos);
+        let bytes = crate::vt::mouse_encode::encode(event, &options, &mut None);
+        (!bytes.is_empty()).then_some(bytes)
     }
 }
 
 /// True when the pane's app asked for no enhanced keyboard protocol (no Kitty
-/// flags, no modifyOtherKeys 2), read from libghostty's live state.
-fn keyboard_negotiated_nothing(terminal: &crate::ghostty::Terminal) -> bool {
-    terminal
-        .kitty_keyboard_flags()
-        .is_ok_and(|flags| flags == 0)
-        && terminal
-            .modify_other_keys_enabled()
-            .is_ok_and(|enabled| !enabled)
+/// flags, no modifyOtherKeys 2), read from the terminal's live state.
+fn keyboard_negotiated_nothing(terminal: &crate::vt::Terminal) -> bool {
+    terminal.kitty_keyboard_flags() == 0 && !terminal.modify_other_keys_enabled()
 }

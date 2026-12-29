@@ -1,0 +1,27 @@
+--- a/src/kitty/render.rs
++++ b/src/kitty/render.rs
+@@ -103,6 +103,8 @@
+     pub image_generation: u64,
+     pub z: i32,
++    /// Neither columns nor rows was requested; do not stretch to the grid.
++    pub native_size: bool,
+     /// The unclipped rectangle in cells. Either coordinate can be negative.
+     pub cols: u32,
+     pub rows: u32,
+     pub grid_col: i32,
+@@ -322,6 +324,7 @@
+                 PlacementKind::Relative
+             },
+             z: placement.z,
++            native_size: placement.columns == 0 && placement.rows == 0,
+             cols,
+             rows,
+             grid_col,
+@@ -448,6 +451,7 @@
+             placement_id: run.placement_id,
+             kind: PlacementKind::Virtual,
+             z: -1,
++            native_size: false,
+             cols: run.width,
+             rows: 1,
+             grid_col: i32::from(run.pin.x()),

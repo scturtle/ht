@@ -153,13 +153,10 @@ impl View {
         } else {
             usize::MAX
         };
-        let mut terminal =
-            crate::ghostty::Terminal::new(cols, rows, bytes).map_err(io::Error::other)?;
-        terminal
-            .set_scrollback_limit_lines(scrollback.scrollback_limit_lines as usize)
-            .map_err(io::Error::other)?;
+        let mut terminal = crate::vt::Terminal::new(cols, rows, bytes).map_err(io::Error::other)?;
+        terminal.set_scrollback_limit_lines(scrollback.scrollback_limit_lines as usize);
         Ok(Self {
-            terminal: PaneTerminal::new(terminal)?,
+            terminal: PaneTerminal::new(terminal),
             channel,
             revision: 2,
             size: (cols, rows, 0, 0),
@@ -260,7 +257,7 @@ impl Renderer {
     }
 
     /// A metadata-only snapshot still needs a matching projection revision. Reuse
-    /// the committed terminal grid: no pane traversal, Ghostty locks or painting.
+    /// the committed terminal grid: no pane traversal, qwertty locks or painting.
     pub fn retain_projection(&mut self, model: &Model) -> Option<Surface> {
         let retained = self.retained.as_ref()?;
         self.revision += 1;
@@ -444,7 +441,7 @@ impl Renderer {
         let (scene, delivery) = if let Some(frozen) = &self.frozen {
             let limit = crate::kitty_graphics::surface::MAX_SURFACE_GRAPHICS_PLACEMENTS
                 .saturating_sub(frozen.placement_count());
-            let (mut scene, mut delivery, _) =
+            let (mut scene, mut delivery) =
                 crate::kitty_graphics::surface::collect_scene_with_limit(
                     surface,
                     &retained,
@@ -455,13 +452,12 @@ impl Renderer {
             frozen.graphics(area, self.cell_size, &mut scene, &mut delivery);
             (scene, delivery)
         } else {
-            let (scene, delivery, _) = crate::kitty_graphics::surface::collect_scene(
+            crate::kitty_graphics::surface::collect_scene(
                 surface,
                 &retained,
                 self.cell_size,
                 &self.delivery,
-            );
-            (scene, delivery)
+            )
         };
         self.delivery = delivery;
         scene

@@ -102,7 +102,7 @@ fn client_shell_graphics_follow_final_shell_origin_and_local_overlay_visibility(
     surface.graphics = crate::protocol::GraphicsScene {
         assets: vec![crate::protocol::GraphicsAsset {
             key: key.clone(),
-            data: vec![1, 2, 3, 4],
+            data: vec![1, 2, 3, 4].into(),
         }],
         placements: vec![crate::protocol::GraphicsPlacement {
             asset: key,
@@ -625,7 +625,7 @@ fn styled_client_composition_preserves_pane_hyperlinks() {
         let x = hit.inner_rect.x;
         let y = hit.inner_rect.y;
         let mut client = crate::client::state::ClientState::test_new();
-        let mut terminal = crate::ghostty::Terminal::new(106, 20, 0).unwrap();
+        let mut terminal = crate::vt::Terminal::new(106, 20, 0).unwrap();
         for (phase, (capture, repaint)) in [
             (false, false),
             (true, false),
