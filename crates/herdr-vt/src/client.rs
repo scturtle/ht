@@ -46,8 +46,17 @@ impl Terminal {
         !self.engine().cursor.is_default
     }
 
-    pub fn set_default_palette(&mut self, palette: &[RgbColor; 256]) {
+    /// Host refreshes change defaults without touching application overrides
+    /// or feeding synthetic OSC into a potentially unfinished PTY sequence.
+    pub fn set_default_colors(
+        &mut self,
+        foreground: Option<RgbColor>,
+        background: Option<RgbColor>,
+        palette: &[RgbColor; 256],
+    ) {
         let engine = self.engine_mut();
+        engine.colors.foreground.default = foreground;
+        engine.colors.background.default = background;
         engine.colors.palette.change_default(*palette);
         engine.flags.dirty.palette = true;
     }

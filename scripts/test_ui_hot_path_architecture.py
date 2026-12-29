@@ -224,11 +224,17 @@ class UiHotPathArchitectureTests(unittest.TestCase):
         violations = find_violations(paths, rules)
         self.assertEqual(violations, [], "\n".join(violations))
 
-    def test_osc_scanners_do_not_own_pane_terminal_mutation(self) -> None:
+    def test_pane_stream_leaves_query_parsing_to_the_engine(self) -> None:
+        root = PROJECT_ROOT / "src/pane/terminal"
         violations = find_violations(
-            [PROJECT_ROOT / "src/pane/osc.rs"],
-            ((re.compile(r"\bcrate::vt::Terminal\b"),
-              "apply terminal state in pane/terminal, not the OSC scanners"),),
+            [root / "stream.rs"],
+            ((re.compile(r"\.(?:observe|windows|chunks)\s*\("),
+              "feed the original PTY chunk without a parallel protocol scanner"),),
+        )
+        violations += find_violations(
+            [root / "theme.rs"],
+            ((re.compile(r"\.write\s*\("),
+              "update defaults directly; synthetic OSC can interrupt an unfinished sequence"),),
         )
         self.assertEqual(violations, [], "\n".join(violations))
 

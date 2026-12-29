@@ -188,12 +188,6 @@ impl<R> TerminalState<R> {
     pub fn cursor_y(&self) -> u16 {
         self.engine().screen().cursor().y
     }
-    pub fn effective_foreground_color(&self) -> Option<RgbColor> {
-        self.engine().colors.foreground.get()
-    }
-    pub fn effective_cursor_color(&self) -> Option<RgbColor> {
-        self.engine().colors.cursor.get()
-    }
     pub fn width_px(&self) -> u32 {
         self.engine().width_px
     }

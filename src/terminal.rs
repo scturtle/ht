@@ -1,8 +1,6 @@
 //! Shared terminal color data and escape-sequence codecs.
 //! Host I/O belongs to client::host_terminal; pane state belongs to pane::terminal.
 
-use bytes::Bytes;
-
 /// qwertty and the ANSI writer must agree on the two cells occupied by this pair.
 pub(crate) fn is_halfwidth_katakana_voiced_grapheme(symbol: &str) -> bool {
     let mut chars = symbol.chars();
@@ -72,24 +70,6 @@ pub fn parse_palette_color_response(sequence: &str) -> Option<(u8, RgbColor)> {
     Some((index.parse().ok()?, parse_rgb_color(value)?))
 }
 
-pub fn osc_set_default_color_sequence(kind: DefaultColorKind, color: RgbColor) -> String {
-    let command = match kind {
-        DefaultColorKind::Foreground => 10,
-        DefaultColorKind::Background => 11,
-    };
-    format!(
-        "\x1b]{command};rgb:{:02x}/{:02x}/{:02x}\x1b\\",
-        color.r, color.g, color.b
-    )
-}
-
-pub fn osc_reset_default_color_sequence(kind: DefaultColorKind) -> &'static str {
-    match kind {
-        DefaultColorKind::Foreground => "\x1b]110\x1b\\",
-        DefaultColorKind::Background => "\x1b]111\x1b\\",
-    }
-}
-
 fn parse_rgb_color(value: &str) -> Option<RgbColor> {
     if let Some(rgb) = value.strip_prefix("rgb:") {
         let mut parts = rgb.split('/');
@@ -128,46 +108,9 @@ fn parse_hex_component(component: &str) -> Option<u8> {
     Some(((value * 255 + (max / 2)) / max) as u8)
 }
 
-pub(crate) fn osc_rgb_response(command: &str, r: u8, g: u8, b: u8) -> Bytes {
-    let r = u16::from(r) * 257;
-    let g = u16::from(g) * 257;
-    let b = u16::from(b) * 257;
-    Bytes::from(format!("\x1b]{command};rgb:{r:04x}/{g:04x}/{b:04x}\x1b\\"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn default_color_set_sequences_round_trip() {
-        for kind in [DefaultColorKind::Foreground, DefaultColorKind::Background] {
-            for color in [
-                RgbColor::default(),
-                RgbColor {
-                    r: 12,
-                    g: 128,
-                    b: 255,
-                },
-                RgbColor {
-                    r: 255,
-                    g: 255,
-                    b: 255,
-                },
-            ] {
-                let sequence = osc_set_default_color_sequence(kind, color);
-                assert_eq!(parse_default_color_response(&sequence), Some((kind, color)));
-            }
-        }
-        assert_eq!(
-            osc_reset_default_color_sequence(DefaultColorKind::Foreground),
-            "\x1b]110\x1b\\"
-        );
-        assert_eq!(
-            osc_reset_default_color_sequence(DefaultColorKind::Background),
-            "\x1b]111\x1b\\"
-        );
-    }
 
     #[test]
     fn color_responses_accept_supported_precisions_and_terminators() {
@@ -229,27 +172,6 @@ mod tests {
         assert_eq!(
             parse_palette_color_response("\x1b]4;-1;rgb:0/0/0\x07"),
             None
-        );
-    }
-
-    #[test]
-    fn color_replies_keep_sixteen_bit_components_separate_from_set_sequences() {
-        let color = RgbColor {
-            r: 12,
-            g: 128,
-            b: 255,
-        };
-        assert_eq!(
-            osc_set_default_color_sequence(DefaultColorKind::Foreground, color),
-            "\x1b]10;rgb:0c/80/ff\x1b\\",
-        );
-        assert_eq!(
-            osc_rgb_response("10", 12, 128, 255).as_ref(),
-            b"\x1b]10;rgb:0c0c/8080/ffff\x1b\\"
-        );
-        assert_eq!(
-            osc_rgb_response("4;255", 12, 128, 255).as_ref(),
-            b"\x1b]4;255;rgb:0c0c/8080/ffff\x1b\\"
         );
     }
 }

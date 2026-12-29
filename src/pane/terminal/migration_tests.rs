@@ -1,5 +1,4 @@
-//! Bounded semantic migration gates. No opaque IDs, timing, or render scheduling
-//! decisions enter this oracle. Keep the same runner for old/candidate captures.
+//! Semantic regression tests exclude opaque IDs, timing and render scheduling.
 use super::tests::{InputState, TerminalDirtyPatchOutcome};
 use super::*;
 use crate::protocol::CellData;
@@ -196,7 +195,7 @@ fn short_streams_are_invariant_at_every_byte_boundary() {
         b"a\x1b[31;1mB\x1b[0m\x1b[2;3HZ\x1b[6n\x1b[?2004h",
         b"\x1b]8;;https://example.test/a\x1b\\link\x1b]8;;\x1b\\!",
         b"\x1b]52;c;aGk=\x07\x1b]2;migration\x1b\\\x07",
-        b"\x1bP+q5463\x1b\\\x1bP+q6E6F7065\x9c\x1b[6n",
+        b"\x1bP+q5463\x1b\\\x1bP+q6E6F7065\x1b\\\x1b[6n",
     ];
     for bytes in fixtures {
         let mut whole = Harness::new(16, 4);
@@ -425,29 +424,18 @@ fn render_scale_profile_sparse_dirty_patches() {
 }
 
 #[test]
-fn capture_bounded_migration_observations() {
+fn scroll_reset_restores_the_same_observation_after_reflow() {
     let mut terminal = Harness::new(12, 5);
-    let mut observations = Vec::new();
+    terminal.write(b"1\r\n2\r\n3\r\n4\r\n5\r\n");
     terminal.write(MIXED.as_bytes());
-    observations.push(terminal.observe());
     for (width, height) in [(8, 4), (17, 6), (12, 5)] {
         terminal.resize(width, height);
-        observations.push(terminal.observe());
     }
     terminal.write(b"\x1b[6n\x1b[?2004h\x1b]52;c;aGk=\x07\x07");
-    observations.push(terminal.observe());
+    let bottom = terminal.observe();
     terminal.pane.scroll_up(2);
-    observations.push(terminal.observe());
+    assert_ne!(terminal.full_cells(), bottom.cells);
+    assert!(terminal.cursor().is_none());
     terminal.pane.scroll_reset();
-    observations.push(terminal.observe());
-    // An explicit path prevents fixtures from silently being regenerated.
-    // Compare old/new with diff; explain each difference, never bulk-bless it.
-    if let Some(path) = std::env::var_os("HERDR_MIGRATION_OBSERVATIONS") {
-        std::fs::write(
-            path,
-            format!("{observations:#?}\n{:#?}\n", terminal.effects),
-        )
-        .unwrap();
-    }
-    assert_eq!(observations.last().unwrap(), &terminal.observe());
+    assert_eq!(terminal.observe(), bottom);
 }

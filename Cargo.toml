@@ -17,7 +17,6 @@ path = "src/main.rs"
 name = "herdr"
 version = "0.9.13"
 edition = "2021"
-build = "build.rs"
 description = "terminal workspace manager for AI coding agents (personal Core-only fork)"
 license = "Apache-2.0"
 include = [

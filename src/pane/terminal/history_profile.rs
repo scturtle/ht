@@ -47,6 +47,91 @@ fn history_profile_feed() {
     }
 }
 
+// Includes the pane lock, protocol handling and reply delivery, not rendering.
+#[test]
+#[ignore = "run via just bench-pty"]
+fn pty_profile_feed() {
+    use crate::layout::PaneId;
+    use base64::Engine;
+
+    let mut png = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut png, 640, 360);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_compression(png::Compression::NoCompression);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&vec![255; 640 * 360 * 4])
+            .unwrap();
+    }
+    let encoded = base64::engine::general_purpose::STANDARD.encode(png);
+    let mut image = Vec::new();
+    for (i, data) in encoded.as_bytes().chunks(4096).enumerate() {
+        image.extend_from_slice(if i == 0 {
+            b"\x1b_Ga=T,f=100,i=1,q=2,m="
+        } else {
+            b"\x1b_Gm="
+        });
+        image.extend_from_slice(if (i + 1) * 4096 < encoded.len() {
+            b"1;"
+        } else {
+            b"0;"
+        });
+        image.extend_from_slice(data);
+        image.extend_from_slice(b"\x1b\\");
+    }
+    for (kind, input, count) in [
+        (
+            "ascii",
+            b"test: streaming log output at 120 columns, no errors\r\n".repeat(32768),
+            0,
+        ),
+        (
+            "ansi",
+            b"\x1b[32mtest\x1b[0m: \x1b[1mstreaming log output\x1b[0m\r\n".repeat(32768),
+            0,
+        ),
+        (
+            "mixed",
+            "**输出**：中文日志，e\u{301} 👩‍💻 fn main()\r\n"
+                .as_bytes()
+                .repeat(32768),
+            0,
+        ),
+        (
+            "redraw",
+            b"\x1b[?2026h\x1b[H\x1b[2K\x1b[32m> \x1b[0mworking...\x1b[?2026l".repeat(32768),
+            0,
+        ),
+        ("png", image, 0),
+        (
+            "queries",
+            b"\x1b]4;3;?\x07\x1b[6n\x1bP+q5463\x1b\\\x1bP+q524742\x1b\\".repeat(2048),
+            8192,
+        ),
+    ] {
+        for chunk in [256, 16384] {
+            let pane = PaneTerminal::new(Terminal::new(COLS, ROWS, 8 * MIB).unwrap());
+            let id = PaneId::from_raw(1);
+            let replies = measure(
+                &format!("pty={kind} chunk={chunk} bytes={}", input.len()),
+                || {
+                    input
+                        .chunks(chunk)
+                        .map(|bytes| {
+                            black_box(pane.process_pty_bytes(id, bytes))
+                                .terminal_responses
+                                .len()
+                        })
+                        .sum::<usize>()
+                },
+            );
+            assert_eq!(replies, count, "{kind}");
+        }
+    }
+}
+
 #[test]
 #[ignore = "run via just bench-history"]
 fn history_profile_pane_resize() {

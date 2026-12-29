@@ -451,7 +451,6 @@ async fn run_client_loop(
             }
             LoopEvent::Timer => {
                 client_timer.fired();
-                crate::render_prof::flush_if_due();
                 state
                     .detached_process_children
                     .retain_mut(|child| child.try_wait().ok().flatten().is_none());

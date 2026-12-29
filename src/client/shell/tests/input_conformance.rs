@@ -376,30 +376,18 @@ struct Tally {
     herdr_owned: usize,
 }
 
-struct Failure {
-    host: &'static str,
-    pane: &'static str,
-    keystroke: String,
-    expected: Vec<u8>,
-    actual: Vec<u8>,
-}
-
 fn show(bytes: &[u8]) -> String {
     bytes.escape_ascii().to_string()
 }
 
+#[derive(Default)]
 struct Report {
     by_cell: BTreeMap<(&'static str, &'static str, &'static str), Tally>,
-    failures: Vec<Failure>,
-    owned: Vec<String>,
+    failures: Vec<String>,
 }
 
 fn run_keyboard_conformance() -> Report {
-    let mut report = Report {
-        by_cell: BTreeMap::new(),
-        failures: Vec::new(),
-        owned: Vec::new(),
-    };
+    let mut report = Report::default();
     for &(pane_name, pane_mode) in PANE_MODES {
         let mut host_oracle = Oracle::new(HOST_KEYBOARD_SETUP);
         let mut direct_oracle = Oracle::new(pane_mode);
@@ -462,12 +450,6 @@ fn run_keyboard_conformance() -> Report {
                 && herdr.view.terminal.plain_page_keys_use_host_scrollback() == Some(true);
             let (Some(press), Some(release), false) = (press, release, page_key_scrolls_herdr)
             else {
-                report.owned.push(format!(
-                    "kitty-host\t{}\t{}+{}",
-                    pane_name,
-                    mods_name(*mods),
-                    def.name
-                ));
                 tally.herdr_owned += 1;
                 herdr.reset_client();
                 continue;
@@ -480,13 +462,13 @@ fn run_keyboard_conformance() -> Report {
                 tally.passed += 1;
                 tally.equivalent += 1;
             } else {
-                report.failures.push(Failure {
-                    host: "kitty-host",
-                    pane: pane_name,
-                    keystroke: format!("{}+{}", mods_name(*mods), def.name),
-                    expected: expected.clone(),
-                    actual,
-                });
+                report.failures.push(format!(
+                    "{pane_name} {}+{}: expected={}, actual={}",
+                    mods_name(*mods),
+                    def.name,
+                    show(expected),
+                    show(&actual)
+                ));
             }
         }
     }
@@ -528,25 +510,6 @@ fn print_report(report: &Report) {
         total.host_lossy,
         total.herdr_owned
     );
-
-    if let Ok(path) = std::env::var("HERDR_INPUT_CONFORMANCE_FAILURES") {
-        let lines: Vec<String> = report
-            .failures
-            .iter()
-            .map(|failure| {
-                format!(
-                    "{}\t{}\t{}\texpected={}\tactual={}",
-                    failure.host,
-                    failure.pane,
-                    failure.keystroke,
-                    show(&failure.expected),
-                    show(&failure.actual)
-                )
-            })
-            .chain(report.owned.iter().map(|owned| format!("owned\t{owned}")))
-            .collect();
-        std::fs::write(path, lines.join("\n")).expect("write failures");
-    }
 }
 
 // Ratchet: failure counts may only go down. Lower them when a change fixes
@@ -723,11 +686,7 @@ fn mouse_surface(mouse_reporting: bool) -> Surface {
 }
 
 fn run_mouse_conformance() -> Report {
-    let mut report = Report {
-        by_cell: BTreeMap::new(),
-        failures: Vec::new(),
-        owned: Vec::new(),
-    };
+    let mut report = Report::default();
     for &(tracking_name, tracking) in MOUSE_TRACKING {
         for &(format_name, format) in MOUSE_FORMATS {
             let pane_mode = [tracking, format].concat();
@@ -770,9 +729,6 @@ fn run_mouse_conformance() -> Report {
                         }
                         if owned {
                             tally.herdr_owned += 1;
-                            report.owned.push(format!(
-                                "{pane_name}\t{mods_label}+{gesture_name}@{column},{row}"
-                            ));
                             herdr.reset_client();
                             herdr.state.set_surface(mouse_surface(!tracking.is_empty()));
                             herdr.state.compose(106, 20).expect("composed frame");
@@ -782,13 +738,10 @@ fn run_mouse_conformance() -> Report {
                         if actual == expected {
                             tally.passed += 1;
                         } else {
-                            report.failures.push(Failure {
-                                host: "kitty-host",
-                                pane: pane_name,
-                                keystroke: format!("{mods_label}+{gesture_name}@{column},{row}"),
-                                expected,
-                                actual,
-                            });
+                            report.failures.push(format!(
+                                "{pane_name} {mods_label}+{gesture_name}@{column},{row}: expected={}, actual={}",
+                                show(&expected), show(&actual)
+                            ));
                         }
                     }
                 }
@@ -956,23 +909,9 @@ fn split_read_robustness() {
         pct(idle_mismatch.len()),
         idle_mismatch.len()
     );
-    if let Ok(path) = std::env::var("HERDR_INPUT_CONFORMANCE_FAILURES") {
-        let lines: Vec<String> = burst_mismatch
-            .iter()
-            .chain(&reply_burst_mismatch)
-            .map(|line| format!("burst\t{line}"))
-            .chain(
-                idle_mismatch
-                    .iter()
-                    .chain(&reply_idle_mismatch)
-                    .map(|line| format!("idle\t{line}")),
-            )
-            .collect();
-        std::fs::write(path, lines.join("\n")).expect("write failures");
-    }
     assert!(
         burst_mismatch.is_empty() && reply_burst_mismatch.is_empty(),
-        "split reads without a pause changed the decoded input"
+        "split reads without a pause changed the decoded input: {burst_mismatch:?}, replies: {reply_burst_mismatch:?}"
     );
     assert!(
         idle_mismatch.is_empty(),
@@ -1561,8 +1500,9 @@ async fn mouse_transparency_conformance() {
     print_report(&report);
     assert!(
         report.failures.len() <= MOUSE_FAILURES_BASELINE,
-        "mouse transparency regressed: {} failures > {MOUSE_FAILURES_BASELINE}",
-        report.failures.len()
+        "mouse transparency regressed: {} failures > {MOUSE_FAILURES_BASELINE}\n{}",
+        report.failures.len(),
+        report.failures.join("\n")
     );
 }
 
@@ -1572,7 +1512,8 @@ async fn keyboard_transparency_conformance() {
     print_report(&report);
     assert!(
         report.failures.is_empty(),
-        "keyboard transparency: {} unexpected pane encodings",
-        report.failures.len()
+        "keyboard transparency: {} unexpected pane encodings\n{}",
+        report.failures.len(),
+        report.failures.join("\n")
     );
 }

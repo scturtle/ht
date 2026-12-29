@@ -1,10 +1,8 @@
 //! Presentation-only terminal state. Core is the sole PTY and process owner.
 mod input;
-mod osc;
 mod terminal;
 #[cfg(test)]
 pub(crate) mod testing;
-mod xtgettcap;
 #[cfg(test)]
 pub(crate) use terminal::test_encode_key_for_app;
 pub(crate) use terminal::{

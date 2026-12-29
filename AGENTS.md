@@ -58,6 +58,9 @@ hidden-pane/retained-render early exits.
 `just bench-render-scale` profiles fixed geometry at 1 and 15+ panes when a
 change widens work in one of these loops.
 
+Use `just bench-pty` to profile the complete client PTY write path, including
+lock acquisition and responses, at 256-byte and 16 KiB chunk sizes.
+
 `just bench-history` measures native stream ingestion, range reads, search
 and reflow at 120 columns, plus full pane pixel and grid resizes.
 Set `HT_PROFILE_ROWS=100000` for a deep history
@@ -77,6 +80,10 @@ client recipes do this automatically. Keep the VT pin and patch list in
 and run `just test-vt` after patch changes. Never edit Cargo's registry.
 Keep image payloads shared through host output. The VT charges both decoded
 pixels and any retained PNG against its storage limit.
+
+Use qwertty's native query syntax, terminators and reply timing. Do not add
+parallel parsers or patches for unsupported encodings such as raw C1
+XTGETTCAP. Core leaves XTGETTCAP replies to the viewer.
 
 The shared `TerminalState` has two roles: `Terminal` (client) and
 `CoreTerminal` (PTY owner). Keep host effects and access to image files

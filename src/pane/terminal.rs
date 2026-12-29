@@ -10,7 +10,6 @@ use {crate::layout::PaneId, ratatui::layout::Rect};
 mod input;
 mod read;
 mod render;
-mod responses;
 mod stream;
 mod text;
 mod theme;
@@ -34,11 +33,6 @@ mod tests;
 
 #[cfg(test)]
 pub(crate) use tests::test_encode_key_for_app;
-
-use super::{
-    osc::{DefaultColorEventTracker, OscDebugTracker},
-    xtgettcap::C1XtgettcapQueryTracker,
-};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScrollMetrics {
@@ -87,9 +81,6 @@ pub(crate) struct PaneCore {
     pub terminal: crate::vt::Terminal,
     pub render_state: crate::vt::RenderState,
     theme: ThemeState,
-    pub default_color_event_tracker: DefaultColorEventTracker,
-    c1_xtgettcap_tracker: C1XtgettcapQueryTracker,
-    pub osc_debug_tracker: OscDebugTracker,
 }
 
 impl PaneTerminal {
@@ -121,9 +112,6 @@ impl PaneTerminal {
                     initial_background: initial_default_background,
                     ..ThemeState::default()
                 },
-                default_color_event_tracker: DefaultColorEventTracker::default(),
-                c1_xtgettcap_tracker: C1XtgettcapQueryTracker::default(),
-                osc_debug_tracker: OscDebugTracker::default(),
             }),
         }
     }

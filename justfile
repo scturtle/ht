@@ -86,6 +86,9 @@ bench-render-stages: (_profile "render_stage_profile")
 # Profile native parsing, scrollback reads, search and reflow (optional HT_PROFILE_ROWS).
 bench-history: (_profile "history_profile_")
 
+# Profile full PTY processing including ordered replies, without painting.
+bench-pty: (_profile "pty_profile_")
+
 # Profile full and retained text and static-image updates.
 bench-retained-graphics: (_profile "render_scale_profile_retained_graphics")
 

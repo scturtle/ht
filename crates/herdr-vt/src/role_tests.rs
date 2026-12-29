@@ -24,6 +24,39 @@ fn client_replays_core_screens_and_continues_a_split_keyboard_pop() {
 }
 
 #[test]
+fn split_xtgettcap_survives_core_checkpoint_and_only_the_viewer_answers() {
+    let query = b"\x1bP+q524742\x1b\\";
+    let input = [query.as_slice(), b"tail"].concat();
+    for split in 1..=query.len() - 2 {
+        let mut core = CoreTerminal::new(40, 5, 0);
+        core.write(b"prior");
+        core.write(&query[..split]);
+        let mut restored = CoreTerminal::restore(&core.snapshot().unwrap(), 0).unwrap();
+        let prefix = restored.continuation().unwrap();
+        assert_eq!(prefix, query[..split]);
+        assert_eq!(
+            restored.write_until_ground(&input[split..]),
+            Some(query.len() - split)
+        );
+        assert!(restored.take_responses().is_empty());
+        assert!(restored.continuation().unwrap().is_empty());
+        assert_eq!(restored.plain_text().trim(), "prior");
+
+        let mut client = Terminal::new(40, 5, 0).unwrap();
+        client.write(&prefix);
+        client.write(&input[split..]);
+        assert_eq!(client.take_responses(), [b"\x1bP1+r524742=38\x1b\\"]);
+        assert_eq!(
+            client
+                .read_text_viewport((0, 0), (39, 4), false)
+                .unwrap()
+                .trim(),
+            "tail"
+        );
+    }
+}
+
+#[test]
 fn only_client_enables_local_image_media_even_after_core_restore() {
     let mut client = Terminal::new(40, 5, 0).unwrap();
     client.enable_kitty_graphics();

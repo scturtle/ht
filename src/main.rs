@@ -1,7 +1,6 @@
 use std::io;
 use std::path::PathBuf;
 mod actions;
-mod build_info;
 mod cli;
 mod client;
 mod config;
@@ -15,7 +14,6 @@ mod platform;
 // Shared semantic messages and presentation data, not a legacy socket codec.
 mod protocol;
 mod raw_input;
-mod render_prof;
 mod selection;
 mod session;
 mod terminal;
@@ -170,7 +168,7 @@ fn main() -> io::Result<()> {
             return Ok(());
         }
         [flag] if flag == "--version" || flag == "-V" => {
-            println!("herdr {} (Core-only)", build_info::version());
+            println!("herdr {} (Core-only)", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
         [flag] if flag == "--default-config" => {
