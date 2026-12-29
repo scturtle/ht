@@ -6,12 +6,12 @@ from pathlib import Path
 import platform
 import sys
 root = Path(sys.argv[1])
-hc = Path(os.environ.get('CORE_TUI_HC', root / '.local/hc/bin/herdr-core')).resolve()
+hc = Path(os.environ.get('CORE_TUI_HC', root / 'target/core/bin/herdr-core')).resolve()
 home = Path(os.environ.get('CORE_UI_HOME', root / '.local/core-tui/existing')).resolve()
 config = os.environ.get('CORE_UI_CONFIG')
 env = {k:v for k,v in os.environ.items() if not k.startswith(('HERDR_', 'HC_'))}
 if not hc.is_file():
-    sys.exit(f'Core missing: {hc}. Build it with just build-core, or set CORE_TUI_HC to a compatible patched binary.')
+    sys.exit(f'Core missing: {hc}. Build it with just build, or set CORE_TUI_HC to a compatible patched binary.')
 # Start and stop select the same private hc session and XDG homes. Leave
 # HC_SOCKET unset so hc and ht derive the session socket by the same rule.
 session_name = 'trial-' + hashlib.sha1(str(home).encode()).hexdigest()[:12]
@@ -38,5 +38,6 @@ if config and Path(config).resolve() == (root / 'scripts/core-tui/try-config.tom
 else:
     print('An outer Herdr/tmux may capture the same prefix. Optional trial config: scripts/core-tui/try-config.toml', flush=True)
 target = f'{platform.machine()}-unknown-linux-musl'
-os.execve(root / 'target' / target / 'release/ht',
+client = root / os.environ.get('CARGO_TARGET_DIR', 'target/client')
+os.execve(client / target / 'release/ht',
           ['ht', '--core-home', str(home), '--core-session', session_name], env)

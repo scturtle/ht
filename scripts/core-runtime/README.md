@@ -7,21 +7,27 @@
 在仓库根目录运行：
 
 ```sh
-just build-core   # 下载、校验、打补丁并构建
+just build        # 构建 ht 和固定版本的 herdr-core
 just test-core    # 构建脚本契约测试和 Core 的 Rust 测试
 just smoke        # 用私有 Core 和 PTY 验证真实 TUI
 ```
 
-依赖见[仓库构建说明](../../README.md#build)。构建和测试均使用本机架构的 `*-unknown-linux-musl` 目标。只想验证候选版本时，可运行 `python3 scripts/core-runtime/build.py build --cache-dir target/trial-hc`，产物为 `target/trial-hc/bin/herdr-core`。用 `CORE_TUI_HC` 指向这个绝对路径后直接运行 `python3 tests/core-tui/smoke.py`，避免默认构建覆盖已安装版本。
+依赖见[仓库构建说明](../../README.md#build)。构建和测试均使用本机架构的 `*-unknown-linux-musl` 目标。需要与默认构建完全隔离时，可运行 `python3 scripts/core-runtime/build.py build --cache-dir target/trial-hc`，产物为 `target/trial-hc/bin/herdr-core`。用 `CORE_TUI_HC` 指向这个绝对路径后直接运行 `python3 tests/core-tui/smoke.py`。默认构建也不会改动 `~/.local/bin/`。
 
 [`build.py`](build.py) 校验归档、以零模糊度应用补丁，并在构建或测试前后校验准备好的源码。它不会覆盖手改的准备目录，也不会在构建失败时替换可执行文件。
 
-| `.local/hc/` 下的路径 | 用途 |
+| 仓库内默认路径 | 用途 |
 | --- | --- |
-| `downloads/` | 按 SHA-256 缓存归档，升级时保留旧归档 |
-| `work/prepared/<bundle-id>/` | 已打补丁的源码 |
-| `work/artifacts/<bundle-id>/` | 每个源码包独立的 Cargo 产物 |
-| `bin/herdr-core` | 构建成功后原子替换的可执行文件 |
+| `.local/hc/downloads/` | 按 SHA-256 缓存归档，升级、清理时保留 |
+| `target/core/prepared/<bundle-id>/` | 独立解包、打补丁并校验的源码 |
+| `target/core/artifacts/<bundle-id>/` | Cargo 产物，默认只保留最近构建或测试的源码包对应的一套 |
+| `target/core/bin/herdr-core` | 构建成功后原子替换的候选文件 |
+
+默认构建和测试共用一把锁，切换源码包时才淘汰旧 Cargo 产物。
+`just build` 构建客户端和 Core；`just install` 校验后逐个原子替换
+`~/.local/bin/` 中的独立文件，另建 `hc -> herdr-core` 相对链接。
+`just clean` 会先检查已展开的 Core 源码，发现手改时拒绝清理；它不会清理
+`--cache-dir` 指定的独立目录，也不删除已安装的文件。
 
 **构建不会重启或迁移正在运行的 Core，也不会修改 systemd/linger。** 重新连接旧 socket 仍会使用旧进程。验证新二进制时用[隔离启动器](../core-tui/README.md#隔离试用)和一个未使用的目录；手动启动时同时指定 `--core-home` 和 `--core-session`，并取消继承的 `HC_SOCKET`。`hc --version` 不区分同版本的不同构建，排查时请核对 `source.json` 中的提交和运行中 ELF 的 Build ID。
 

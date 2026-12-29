@@ -13,7 +13,7 @@ import harness as H
 SPEC = importlib.util.spec_from_file_location("organization_gate", Path(__file__).with_name("organization-ui-smoke.py"))
 ORG = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(ORG)
-ORACLE = Path(os.environ.get("CORE_UI_ORACLE", Path(__file__).parent / "target/debug/screen-oracle")).resolve()
+ORACLE = H.ORACLE
 
 
 def main():

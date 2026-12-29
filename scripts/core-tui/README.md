@@ -16,7 +16,7 @@ App 与 `ht` 使用同一个 Linux 用户和 Core endpoint（通常是
 - `--core-session <name>` 选择私有会话，不可与 `HC_SOCKET` 同用；
   `--core-home <dir>` 指定客户端状态目录，单独使用不会隔离 Core。
 
-建议使用 `just build-core` 构建仓库固定的 Core。`ht` 在 `terminal.attach` 中请求
+建议使用 `just build` 构建仓库固定的 Core。`ht` 在 `terminal.attach` 中请求
 `resize_notifications: true`，并检查响应是否确认尺寸通知和自动输入。
 构建新二进制不会替换、重启或迁移正在运行的 Core；遇到能力不匹配，
 可先用下文的隔离启动器验证。

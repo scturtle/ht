@@ -77,6 +77,7 @@ class SourcePreparationTests(unittest.TestCase):
         self.assertEqual(prepared.returncode, 0, prepared.stderr)
         self.assertEqual(len(prepared.stdout.splitlines()), 1, prepared.stdout)
         source = Path(prepared.stdout.strip())
+        self.assertEqual(source.parent, self.root / "target/core/prepared")
         self.assertEqual((source / "README").read_text(), "new\n")
         self.assertIn("patching file", prepared.stderr)
         self.assertFalse((source / "vendor/ghostty").exists())
@@ -116,7 +117,7 @@ artifacts = Path(os.environ["CARGO_TARGET_DIR"])
 target = args[args.index("--target") + 1]
 for prefix, payload in [(artifacts, "stale host build"), (artifacts / target, target)]:
     out = prefix / "release/herdr-core"
-    out.parent.mkdir(parents=True)
+    out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(payload)
     out.chmod(0o755)
 ''')
@@ -125,7 +126,7 @@ for prefix, payload in [(artifacts, "stale host build"), (artifacts / target, ta
         built = subprocess.run([sys.executable, str(self.builder), "build"], env=env,
                                capture_output=True, text=True, timeout=15)
         self.assertEqual(built.returncode, 0, built.stderr)
-        output = self.root / ".local/hc/bin/herdr-core"
+        output = self.root / "target/core/bin/herdr-core"
         self.assertEqual(built.stdout.strip(), str(output))
         self.assertEqual(output.read_text(), f"{platform.machine()}-unknown-linux-musl")
         self.assertTrue(os.access(output, os.X_OK))
@@ -138,6 +139,16 @@ for prefix, payload in [(artifacts, "stale host build"), (artifacts / target, ta
         self.assertEqual(Path(built.stdout.strip()), trial / "bin/herdr-core")
         self.assertEqual((trial / "bin/herdr-core").read_text(), f"{platform.machine()}-unknown-linux-musl")
         self.assertEqual(output.read_text(), "stable")
+        self.assertTrue((trial / "downloads").is_dir())
+
+        artifacts = self.root / "target/core/artifacts"
+        old = next(artifacts.iterdir())
+        (self.root / "crates/herdr-vt/src/lib.rs").write_text("new adapter")
+        subprocess.run([sys.executable, self.builder, "build"], env=env, check=True,
+                       capture_output=True, timeout=15)
+        self.assertFalse(old.exists())
+        self.assertEqual(len(list(artifacts.iterdir())), 1)
+        self.assertTrue((self.root / "target/core/prepared" / old.name).exists())
 
     def test_concurrent_prepares_publish_one_verified_bundle(self):
         command = [sys.executable, str(self.builder), "prepare"]
@@ -161,6 +172,45 @@ for prefix, payload in [(artifacts, "stale host build"), (artifacts / target, ta
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("refusing to discard edits", refused.stderr)
         self.assertEqual((source / "README").read_text(), "local edits\n")
+
+    def test_clean_refuses_edits_then_removes_only_default_build_outputs(self):
+        result = self.prepare()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        source = Path(result.stdout.strip())
+        cache = self.root / "target/core"
+        binary = cache / "bin/herdr-core"
+        binary.parent.mkdir()
+        binary.write_text("published")
+        (cache / "artifacts").mkdir()
+        archive = next((self.root / ".local/hc/downloads").glob("*.tar.gz"))
+        trial = self.root / "target/trial"
+        trial.mkdir()
+        command = [sys.executable, self.builder, "clean"]
+        (source / "README").write_text("local edits")
+        refused = subprocess.run(command, capture_output=True, text=True, timeout=15)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("refusing to discard edits", refused.stderr)
+        self.assertEqual(binary.read_text(), "published")
+        self.assertEqual((source / "README").read_text(), "local edits")
+
+        (source / "README").write_text("new\n")
+        subprocess.run(command, check=True, timeout=15)
+        subprocess.run(command, check=True, timeout=15)
+        self.assertFalse(source.exists())
+        self.assertFalse(binary.exists())
+        self.assertFalse((cache / "artifacts").exists())
+        self.assertTrue(archive.exists())
+        self.assertTrue(trial.is_dir())
+
+    def test_clean_does_not_follow_target_symlink(self):
+        elsewhere = self.root / "external"
+        protected = elsewhere / "core/bin"
+        protected.mkdir(parents=True)
+        (self.root / "target").symlink_to(elsewhere)
+        refused = subprocess.run([sys.executable, self.builder, "clean"],
+                                 capture_output=True, text=True, timeout=15)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertTrue(protected.is_dir())
 
     def test_upgrading_a_pin_keeps_previous_sources_and_archives(self):
         first = self.prepare()

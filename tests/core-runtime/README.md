@@ -1,6 +1,6 @@
 # Pinned Core builder contracts
 
-`just core-source-test` first runs `test-build.py`, then the pinned Core's own
+`just test-core` first runs `test-build.py`, then the pinned Core's own
 full Rust suite. The Python tests use tiny local `file://` archives under a
 private `/var/tmp` root; they download no network sources, start no Core, and
 never use the real build cache or user runtime.

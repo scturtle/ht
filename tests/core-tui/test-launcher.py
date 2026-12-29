@@ -30,7 +30,7 @@ class LauncherTests(unittest.TestCase):
         tools.mkdir(parents=True)
         self.executable(tools / "just", "#!/bin/sh\nexit 0\n")
         target = f"{platform.machine()}-unknown-linux-musl"
-        self.executable(self.root / "target" / target / "release/ht", '''#!/usr/bin/env python3
+        self.executable(self.root / "target/client" / target / "release/ht", '''#!/usr/bin/env python3
 import json, os, sys
 print(json.dumps({"stdin_tty": os.isatty(0), "stdout_tty": os.isatty(1),
                   "argv": sys.argv[1:],
@@ -55,6 +55,7 @@ print(json.dumps({"args": sys.argv[1:], "socket": os.environ.get("HC_SOCKET"),
 ''')
         self.home = self.root / "private-core"
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("HC_", "HERDR_", "CORE_UI_", "CORE_TUI_"))}
+        self.env.pop("CARGO_TARGET_DIR", None)
         self.env.update(CORE_TUI_HC=str(self.core), CORE_UI_HOME=str(self.home),
                         HERDR_SOCKET_PATH="must-not-be-inherited", HC_SOCKET="must-not-be-used")
 
@@ -137,6 +138,15 @@ print(json.dumps({"args": sys.argv[1:], "socket": os.environ.get("HC_SOCKET"),
         self.assertEqual(started["argv"][3], record["session"])
         for key in ["session", "runtime", "state", "config", "socket"]:
             self.assertEqual(started[key], record[key])
+
+    def test_stop_uses_the_default_core_build_not_an_installed_binary(self):
+        core = self.root / "target/core/bin/herdr-core"
+        core.parent.mkdir(parents=True)
+        self.core.rename(core)
+        del self.env["CORE_TUI_HC"]
+        result = subprocess.run(["sh", self.launcher, "--stop"], env=self.env,
+                                capture_output=True, timeout=10, check=True)
+        self.assertEqual(json.loads(result.stdout)["args"], ["server", "stop"])
 
     def test_distinct_private_homes_cannot_stop_each_others_session(self):
         sessions = []

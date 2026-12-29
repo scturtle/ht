@@ -17,7 +17,7 @@ spec = importlib.util.spec_from_file_location('sync_harness', ROOT / 'tests/core
 UI = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(UI)
 BINARY = UI.HERDR
-ORACLE = Path(os.environ.get('CORE_UI_ORACLE', ROOT / 'tests/core-tui/target/debug/screen-oracle'))
+ORACLE = UI.ORACLE
 END = b'\x1b[?2026l'
 OLD = 'BASELINE_STABLE_'
 NEW = 'AFTER_COMPLETE_'

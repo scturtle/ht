@@ -15,9 +15,7 @@ import tempfile
 
 import harness as UI
 
-ORACLE = Path(os.environ.get(
-    "CORE_UI_ORACLE", Path(__file__).parent / "target/debug/screen-oracle"
-)).resolve()
+ORACLE = UI.ORACLE
 
 
 def main():

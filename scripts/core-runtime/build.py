@@ -45,8 +45,8 @@ def source_digest(source):
     return result.hexdigest()
 
 
-def archive(cache, name, spec):
-    path = cache / "downloads" / f"{name}-{spec['sha256']}.tar.gz"
+def archive(downloads, name, spec):
+    path = downloads / f"{name}-{spec['sha256']}.tar.gz"
     path.parent.mkdir(parents=True, exist_ok=True)
     # Keep previous pins available for rollback; never overwrite their archives.
     # Reuse the old, unkeyed cache only when it matches this exact pin.
@@ -95,7 +95,7 @@ def replace_vt(core, engine):
     notices.write_text(text[:text.index("==== ")] + NOTICES.read_text() + "\n" + text[text.index("==== musl "):])
 
 
-def prepare(cache):
+def prepare(cache, downloads):
     manifest_bytes = (HERE / "source.json").read_bytes()
     manifest = json.loads(manifest_bytes)
     bundle = hashlib.sha256(manifest_bytes)
@@ -106,7 +106,7 @@ def prepare(cache):
     for path in [Path(__file__), Path(vt.__file__), NOTICES, *patches]:
         bundle.update(digest(path).encode())
     bundle = bundle.hexdigest()
-    builds = cache / "work" / "prepared"
+    builds = cache / "prepared"
     builds.mkdir(parents=True, exist_ok=True)
     source = builds / bundle[:20]
     stamp = source / ".core-source.json"
@@ -115,7 +115,7 @@ def prepare(cache):
         if saved["bundle_sha256"] != bundle or saved["source_sha256"] != source_digest(source):
             raise RuntimeError(f"generated sources changed: {source}; refusing to discard edits")
         return source
-    archive_path = archive(cache, "core", manifest["core"])
+    archive_path = archive(downloads, "core", manifest["core"])
     with tempfile.TemporaryDirectory(dir=builds, prefix="prepare-") as scratch:
         scratch = Path(scratch)
         core = unpack(archive_path, scratch / "core-archive")
@@ -134,23 +134,62 @@ def prepare(cache):
     return source
 
 
+def clean(cache):
+    # Prepared sources may have been edited for an experiment. Check all
+    # stamps before removing anything and never clean a caller-supplied path.
+    prepared = cache / "prepared"
+    for source in prepared.glob("*"):
+        stamp = source / ".core-source.json"
+        if (source.is_symlink() or not stamp.is_file()
+                or json.loads(stamp.read_text())["source_sha256"] != source_digest(source)):
+            raise RuntimeError(f"refusing to discard edits or unknown files: {source}")
+    for name in ("prepared", "artifacts", "bin"):
+        path = cache / name
+        if path.exists():
+            shutil.rmtree(path)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("prepare", "build", "test"))
+    parser.add_argument("action", choices=("prepare", "build", "test", "clean"))
     parser.add_argument("--debug", action="store_true", help="build an unoptimized Core (default: release)")
-    parser.add_argument("--cache-dir", type=Path, default=ROOT / ".local/hc",
+    parser.add_argument("--cache-dir", type=Path,
                         help="isolate downloads, prepared sources, artifacts and bin/herdr-core")
     args = parser.parse_args()
-    cache = args.cache_dir.resolve()
+    cache = ROOT / "target/core"
+    downloads = ROOT / ".local/hc/downloads"
+    if args.cache_dir:
+        if args.action == "clean":
+            parser.error("clean only operates on the default build tree")
+        cache = args.cache_dir.resolve()
+        downloads = cache / "downloads"
+    if args.action == "clean":
+        if cache.parent.is_symlink() or cache.is_symlink():
+            parser.error("refusing to clean through a symlink")
+        if not cache.exists():
+            return
     cache.mkdir(parents=True, exist_ok=True)
-    with (cache / "prepare.lock").open("a") as lock:
+    # One active Cargo tree. Hold the lock through publication so a different
+    # bundle cannot evict the artifacts of a build or test still in progress.
+    with (cache / "build.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        source = prepare(cache)
-    if args.action == "prepare":
-        print(source)
-        return
+        if args.action == "clean":
+            clean(cache)
+            return
+        source = prepare(cache, downloads)
+        if args.action == "prepare":
+            print(source)
+            return
+        run_cargo(args, cache, source)
+
+
+def run_cargo(args, cache, source):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("HC_", "HERDR_"))}
-    artifacts = cache / "work" / "artifacts" / source.name
+    artifacts = cache / "artifacts" / source.name
+    if not args.cache_dir:
+        for previous in artifacts.parent.glob("[0-9a-f]" * 20):
+            if previous != artifacts and (source.parent / previous.name / ".core-source.json").is_file():
+                shutil.rmtree(previous)
     env["CARGO_TARGET_DIR"] = str(artifacts)
     target = f"{platform.machine()}-unknown-linux-musl"
     command = ["cargo", args.action, "--locked", "--target", target]

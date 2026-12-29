@@ -83,9 +83,9 @@ The shared `TerminalState` has two roles: `Terminal` (client) and
 role-specific. Core must never consume a viewer's temporary file or shared
 memory. Its builder copies the shared crate and stages the same Rust engine
 from the manifest and patches, not from the client's generated tree.
-Keep both Cargo locks and the Core VT notices in sync. Run `just test-core` for Core changes. Use
-`python3 scripts/core-runtime/build.py build --cache-dir target/trial-hc`
-to verify a candidate without replacing the default Core binary.
+Keep both Cargo locks and the Core VT notices in sync. Run `just test-core`
+for Core changes. Edit the current checkout directly and reuse the default
+build directories rather than creating per-phase copies.
 
 ## Testing
 
@@ -102,8 +102,12 @@ just smoke keyboard graphics  # selected gates only
 just core-launcher-test
 ```
 
-Build the pinned Core runtime with `just build-core`; `source.json` lists
-the applied patches, documented in `scripts/core-runtime/README.md`.
+Use `just build` for both ht and herdr-core. The default build trees are
+`target/client/` and `target/core/`.
+`just install` copies standalone executables into `~/.local/bin/`; it never
+restarts Core. Use `just clean` for default build outputs, not a blanket
+removal of `target/` or `.local/`. Core archives stay in `.local/hc/downloads/`.
+`source.json` lists the patches documented in `scripts/core-runtime/README.md`.
 
 Unit tests live next to the code (`#[cfg(test)] mod tests`). New adapter
 behavior should be testable with `Model::new(...)` and `Organization` without

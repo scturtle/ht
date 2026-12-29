@@ -125,7 +125,7 @@ fn negotiate(input: &mut impl Write, output: &mut impl Read) -> io::Result<Value
         "automatic_input",
     ] {
         if !features.iter().any(|v| v == feature) {
-            return Err(io::Error::other(format!("Core lacks {feature}; build the pinned runtime with just build-core and set HERDR_CORE_BIN to its binary. Running servers are never replaced automatically; use a separate --core-home with --core-session, or plan an explicit upgrade")));
+            return Err(io::Error::other(format!("Core lacks {feature}; build the pinned runtime with just build and set HERDR_CORE_BIN to its binary. Running servers are never replaced automatically; use a separate --core-home with --core-session, or plan an explicit upgrade")));
         }
     }
 

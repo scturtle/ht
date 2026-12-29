@@ -23,8 +23,8 @@ so neither binary requires glibc at runtime.
 
 | Component | Terminal role | Output |
 |---|---|---|
-| Client (`ht`) | `herdr_vt::Terminal` | `target/<arch>-unknown-linux-musl/release/ht` |
-| Core (`hc`) | `herdr_vt::CoreTerminal` | `.local/hc/bin/herdr-core` |
+| Client (`ht`) | `herdr_vt::Terminal` | `target/client/<arch>-unknown-linux-musl/release/ht` |
+| Core (`hc`) | `herdr_vt::CoreTerminal` | `target/core/bin/herdr-core` |
 
 ### 1. Prepare dependencies
 
@@ -58,28 +58,38 @@ No producer file needs to remain available after upload.
 ### 3. Build the client and Core
 
 ```sh
-just build        # client: build ht with Cargo
-just build-core   # Core: fetch, patch, build and atomically publish herdr-core
+just build        # build ht and herdr-core; no installation or server restart
 ```
 
-When invoking Cargo directly for the client, pass
-`--target "$(uname -m)-unknown-linux-musl"` to select the same target.
+For the same client output when invoking Cargo directly, set
+`CARGO_TARGET_DIR="$PWD/target/client"` and pass
+`--target "$(uname -m)-unknown-linux-musl"`.
 
-### 4. Install (optional)
+### 4. Install and clean (optional)
 
-`just install` builds both components and symlinks `ht` and `herdr-core` into
-`~/.local/bin`.
+```sh
+just install      # build both, then install in ~/.local/bin
+just clean        # remove default build outputs, not the installation
+```
 
-### Working directories
+`just install` stages and checks both binaries with `--version` before
+atomically replacing each file. It replaces old build symlinks with standalone
+executables and creates a relative `hc -> herdr-core` alias. An unrelated
+`hc` blocks installation. Rebuilding or cleaning no longer changes the
+installed version. Neither command restarts Core or migrates sessions.
 
-Keep `.local/core-tui/` (trial runtime home and personal config). Core rebuilds
-`.local/hc/` on demand. Client Cargo outputs stay in `target/`.
+`just clean` removes client artifacts (including test tools) in `target/client/`
+and generated sources, artifacts and binaries in `target/core/`. It refuses to
+discard edited Core sources. Run it after builds and tests have finished.
+It leaves other target directories, custom build paths and `.local/` alone,
+including pinned archives in `.local/hc/downloads/`, the patched VT engine,
+and trial runtime state in `.local/core-tui/`.
 
 ## Run
 
 ```sh
-HERDR_CORE_BIN="$PWD/.local/hc/bin/herdr-core" \
-  "./target/$(uname -m)-unknown-linux-musl/release/ht"
+HERDR_CORE_BIN="$PWD/target/core/bin/herdr-core" \
+  "./target/client/$(uname -m)-unknown-linux-musl/release/ht"
 ```
 
 With both binaries on `PATH` (via `just install`), launch with `ht`. It

@@ -4,10 +4,11 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 export PATH="$ROOT/.local/toolchain:$PATH"
 if [ "${1:-}" != "--stop" ]; then
-    if [ -z "${CORE_TUI_HC:-}" ]; then
-        (cd "$ROOT" && just build-core)
+    recipe=build
+    if [ -n "${CORE_TUI_HC:-}" ]; then
+        recipe=_client
     fi
-    (cd "$ROOT" && just build)
+    (cd "$ROOT" && just "$recipe")
 fi
 # Keep stdin attached to the caller: a Python heredoc here would consume it.
 exec python3 "$ROOT/scripts/core-tui/run.py" "$ROOT" "$@"

@@ -13,7 +13,7 @@ import time
 
 import harness as UI
 
-ORACLE = Path(os.environ.get("CORE_UI_ORACLE", Path(__file__).parent / "target/debug/screen-oracle")).resolve()
+ORACLE = UI.ORACLE
 DOCUMENT = "herdr-app"
 
 
@@ -107,7 +107,7 @@ close_workspace = "f11"
 close_pane = "f12"
 ''')
         UI.configure_bash_prompt(home, core, "org$ ")
-        assert ORACLE.is_file(), "run just core-ui-oracle"
+        assert ORACLE.is_file(), "run just oracle"
         viewer, rpc = None, None
 
         def screen(peer=None):

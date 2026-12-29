@@ -123,7 +123,7 @@ while True:
             return json.loads(p.stdout)
         def screen():
             data=viewer.read()
-            p=subprocess.run([str(H.ROOT/"tests/core-tui/target/debug/screen-oracle"),"100","28"],input=data,capture_output=True,check=True,timeout=5)
+            p=subprocess.run([str(H.ORACLE),"100","28"],input=data,capture_output=True,check=True,timeout=5)
             return p.stdout.decode(errors="replace")
         try:
             viewer=ImpairedViewer(env)

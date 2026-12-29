@@ -2,11 +2,12 @@
 
 python := "python3"
 musl_target := arch() + "-unknown-linux-musl"
-ht_release := justfile_directory() / "target" / musl_target / "release/ht"
+export CARGO_TARGET_DIR := absolute_path(env("CARGO_TARGET_DIR", "target/client"))
 
 # Unit and contract tests (needs cargo-nextest, see README)
 test: vendor-vt
     {{python}} tests/core-tui/test-harness.py
+    {{python}} tests/test-install.py
     cargo nextest run --locked --target {{musl_target}} --no-tests fail --status-level fail --final-status-level fail --failure-output final --success-output never
     just arch-test
 
@@ -26,10 +27,6 @@ vendor-vt:
 test-vt: vendor-vt
     cargo test --locked --manifest-path .local/qwertty-term-vt/Cargo.toml --lib
 
-# Build the pinned local Core; never installs and never restarts a running Core.
-build-core:
-    {{python}} scripts/core-runtime/build.py build
-
 # Core build contracts and the pinned Core's own test suite
 test-core:
     {{python}} tests/core-runtime/test-build.py
@@ -42,8 +39,8 @@ oracle:
 # Run all private Core/TUI smoke gates, or only the named cases (e.g. smoke keyboard copy).
 [unix]
 [positional-arguments]
-smoke *cases: build build-core oracle
-    CORE_TUI_HC="$PWD/.local/hc/bin/herdr-core" {{python}} tests/core-tui/smoke.py "$@"
+smoke *cases: build oracle
+    CORE_TUI_HC="$PWD/target/core/bin/herdr-core" {{python}} tests/core-tui/smoke.py "$@"
 
 # The launcher script must retain the caller's stdin and never retarget its Core.
 [unix]
@@ -59,20 +56,22 @@ lint: vendor-vt
 # Everything a pre-commit needs: lint, unit tests and contract tests
 check: lint test
 
-# Build the static ht release binary with the Rust VT engine.
-[unix]
-build: vendor-vt
+# The isolated launcher can supply its own Core via CORE_TUI_HC.
+_client: vendor-vt
     cargo build --release --locked --target {{musl_target}} --bin ht
 
-# Link the release binaries into ~/.local/bin so `ht` and `herdr-core` run from anywhere.
-# Existing `hc` aliases point at the `herdr-core` link, so they follow the rebuild.
-install: build build-core
-    @mkdir -p ~/.local/bin
-    @ln -sf "{{ht_release}}" ~/.local/bin/ht
-    @ln -sf "{{justfile_directory()}}/.local/hc/bin/herdr-core" ~/.local/bin/herdr-core
-    @echo "ht         -> {{ht_release}}"
-    @echo "herdr-core -> {{justfile_directory()}}/.local/hc/bin/herdr-core"
-    @echo "hc         -> herdr-core (existing alias)"
+# Build static ht and herdr-core binaries without installing or restarting Core.
+build: _client
+    {{python}} scripts/core-runtime/build.py build
+
+# Install independent copies; never restart a running Core.
+install: build
+    {{python}} scripts/install.py "$CARGO_TARGET_DIR/{{musl_target}}/release/ht" target/core/bin/herdr-core
+
+# Only clean the default build trees, never an external CARGO_TARGET_DIR.
+clean:
+    {{python}} scripts/core-runtime/build.py clean
+    rm -rf -- target/client
 
 # Run ignored profiles serially and fail if a renamed filter no longer matches.
 _profile filter: vendor-vt
