@@ -25,14 +25,23 @@ pub(super) struct Host {
 
 impl Default for Host {
     fn default() -> Self {
-        Self { responses: Vec::new(), statuses: Vec::new(), title_changed: false, cell: (10, 20), dark: true }
+        Self {
+            responses: Vec::new(),
+            statuses: Vec::new(),
+            title_changed: false,
+            cell: (10, 20),
+            dark: true,
+        }
     }
 }
 
 impl Effects for Host {
     fn supports(&self, kind: EffectKind) -> bool {
         use EffectKind::*;
-        matches!(kind, WritePty | Size | DeviceAttributes | ProgramStatus | TitleChanged | ColorScheme)
+        matches!(
+            kind,
+            WritePty | Size | DeviceAttributes | ProgramStatus | TitleChanged | ColorScheme
+        )
     }
 
     fn write_pty(&mut self, _: &mut TerminalHandler, bytes: &[u8]) {
@@ -69,10 +78,17 @@ impl Effects for Host {
     }
 
     fn color_scheme(&mut self, _: &mut TerminalHandler) -> Option<ColorScheme> {
-        Some(if self.dark { ColorScheme::Dark } else { ColorScheme::Light })
+        Some(if self.dark {
+            ColorScheme::Dark
+        } else {
+            ColorScheme::Light
+        })
     }
 
     fn device_attributes(&mut self, _: &mut TerminalHandler) -> Option<Attributes> {
-        Some(Attributes { firmware_version: 10, ..Default::default() })
+        Some(Attributes {
+            firmware_version: 10,
+            ..Default::default()
+        })
     }
 }

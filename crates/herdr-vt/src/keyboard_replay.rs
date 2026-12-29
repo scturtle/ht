@@ -15,7 +15,11 @@ pub(super) fn restore(out: &mut Vec<u8>, (index, flags): (u8, [u8; 8])) {
     out.extend_from_slice(b"\x1b[<8u\x1b[=");
     number(out, flags[0]);
     out.extend_from_slice(b";1u");
-    let last = if flags[current + 1..].iter().any(|f| *f != 0) { flags.len() - 1 } else { current };
+    let last = if flags[current + 1..].iter().any(|f| *f != 0) {
+        flags.len() - 1
+    } else {
+        current
+    };
     for flags in &flags[1..last + 1] {
         push(out, *flags);
     }
@@ -30,7 +34,7 @@ pub(super) fn restore(out: &mut Vec<u8>, (index, flags): (u8, [u8; 8])) {
 
 #[cfg(test)]
 mod tests {
-    use crate::Terminal;
+    use crate::CoreTerminal as Terminal;
 
     fn flags(term: &mut Terminal) -> Vec<u8> {
         term.take_responses();
@@ -64,7 +68,11 @@ mod tests {
                     for viewer in [&mut restored, &mut fresh, &mut dirty] {
                         viewer.write(change);
                         assert_eq!(viewer.alt_screen(), source.alt_screen());
-                        assert_eq!(flags(viewer), expected, "pushes={pushes} alt={alt} change={change:?}");
+                        assert_eq!(
+                            flags(viewer),
+                            expected,
+                            "pushes={pushes} alt={alt} change={change:?}"
+                        );
                         assert_eq!(viewer.plain_text(), source.plain_text());
                     }
                 };

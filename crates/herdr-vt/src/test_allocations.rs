@@ -8,7 +8,7 @@ thread_local! {
     static ALLOCATIONS: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
-struct CountingAllocator;
+pub struct CountingAllocator;
 
 fn record_allocation() {
     // Thread-local storage may already be gone during thread teardown.
@@ -40,6 +40,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
     }
 }
 
+#[cfg(test)]
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
 

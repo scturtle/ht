@@ -53,8 +53,8 @@ core-launcher-test:
 # Formatting and clippy without tests
 [unix]
 lint: vendor-vt
-    cargo fmt --check
-    cargo clippy --all-targets --locked --target {{musl_target}} -- -D warnings
+    cargo fmt --all --check
+    cargo clippy --workspace --all-targets --locked --target {{musl_target}} -- -D warnings
 
 # Everything a pre-commit needs: lint, unit tests and contract tests
 check: lint test

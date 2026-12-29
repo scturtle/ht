@@ -1,4 +1,4 @@
-use super::effects::MAX_CLIPBOARD_BYTES;
+use super::client_effects::MAX_CLIPBOARD_BYTES;
 use super::graphics::kitty_image_fingerprint;
 use super::*;
 use qwertty_term_vt::{
@@ -151,6 +151,7 @@ fn kitty_image_fingerprint_refreshes_on_retransmission() {
         .unwrap();
     assert_eq!(first.len(), 1);
     let first_generation = terminal
+        .role
         .kitty_fingerprints
         .borrow()
         .get(&7)
@@ -166,6 +167,7 @@ fn kitty_image_fingerprint_refreshes_on_retransmission() {
     assert_eq!(second.len(), 1);
     assert_ne!(first[0].data_fingerprint, second[0].data_fingerprint);
     let second_generation = terminal
+        .role
         .kitty_fingerprints
         .borrow()
         .get(&7)
@@ -180,6 +182,7 @@ fn kitty_image_fingerprint_refreshes_on_retransmission() {
     assert_eq!(second[0].data_fingerprint, third[0].data_fingerprint);
     assert_eq!(
         terminal
+            .role
             .kitty_fingerprints
             .borrow()
             .get(&7)
@@ -193,7 +196,7 @@ fn kitty_image_fingerprint_refreshes_on_retransmission() {
 fn kitty_image_fingerprint_survives_hidden_placements_until_the_image_is_deleted() {
     let mut terminal = Terminal::new(10, 5, 0).unwrap();
     terminal.enable_kitty_graphics();
-    let cached = |terminal: &Terminal| terminal.kitty_fingerprints.borrow().contains_key(&7);
+    let cached = |terminal: &Terminal| terminal.role.kitty_fingerprints.borrow().contains_key(&7);
     terminal.write(b"\x1b_Ga=T,f=32,t=d,i=7,p=3,s=1,v=1,c=10,r=5,q=2;/wAA/w==\x1b\\");
     assert_eq!(
         terminal
@@ -205,10 +208,12 @@ fn kitty_image_fingerprint_survives_hidden_placements_until_the_image_is_deleted
     assert!(cached(&terminal));
 
     terminal.write(b"\x1b_Ga=d,d=a,q=2\x1b\\");
-    assert!(terminal
-        .kitty_image_placements_with_data_filter(|_| false)
-        .unwrap()
-        .is_empty());
+    assert!(
+        terminal
+            .kitty_image_placements_with_data_filter(|_| false)
+            .unwrap()
+            .is_empty()
+    );
     assert!(cached(&terminal), "a hidden image must not be re-hashed");
 
     terminal.write(b"\x1b_Ga=d,d=I,i=7,q=2\x1b\\");
@@ -232,7 +237,10 @@ fn kitty_storage_generation_skips_only_proven_empty_storage() {
     assert_ne!(transmitted, initial_generation);
     assert!(terminal.kitty_graphics_may_have_placements());
     assert!(terminal.kitty_image_placements().unwrap().is_empty());
-    assert_eq!(terminal.kitty_empty_generation.get(), Some(transmitted));
+    assert_eq!(
+        terminal.role.kitty_empty_generation.get(),
+        Some(transmitted)
+    );
     assert!(!terminal.kitty_graphics_may_have_placements());
 
     terminal.write(b"plain text");
@@ -252,7 +260,7 @@ fn kitty_storage_generation_skips_only_proven_empty_storage() {
     write_numbered_lines(&mut terminal, 20);
     assert_eq!(terminal.kitty_graphics_generation(), placed);
     assert!(terminal.kitty_image_placements().unwrap().is_empty());
-    assert_ne!(terminal.kitty_empty_generation.get(), Some(placed));
+    assert_ne!(terminal.role.kitty_empty_generation.get(), Some(placed));
     assert!(terminal.kitty_graphics_may_have_placements());
     terminal.scroll_viewport_row(0);
     assert_eq!(terminal.kitty_image_placements().unwrap().len(), 1);
@@ -266,7 +274,7 @@ fn kitty_storage_generation_skips_only_proven_empty_storage() {
     assert_ne!(deleted, placed);
     assert!(terminal.kitty_graphics_may_have_placements());
     assert!(terminal.kitty_image_placements().unwrap().is_empty());
-    assert_eq!(terminal.kitty_empty_generation.get(), Some(deleted));
+    assert_eq!(terminal.role.kitty_empty_generation.get(), Some(deleted));
     assert!(!terminal.kitty_graphics_may_have_placements());
 }
 
@@ -508,10 +516,10 @@ fn terminal_callbacks_report_pty_responses() {
 #[test]
 fn key_and_mouse_encoders_follow_terminal_state() {
     let mut terminal = Terminal::new(80, 24, 0).unwrap();
-    terminal.mode_set(crate::vt::Mode::CursorKeys, true);
+    terminal.mode_set(Mode::CursorKeys, true);
     terminal.write(b"\x1b[>1u\x1b[?1000h\x1b[?1006h");
 
-    assert!(terminal.mode_get(crate::vt::Mode::CursorKeys));
+    assert!(terminal.mode_get(Mode::CursorKeys));
     assert_eq!(terminal.kitty_keyboard_flags(), 1);
     assert!(terminal.mouse_tracking_enabled());
 
@@ -713,7 +721,10 @@ fn scrollback_row_target_survives_page_height_changes() {
     for cols in [200, 60, 160] {
         terminal.resize(cols, 24, 8, 16).unwrap();
         write_numbered_lines(&mut terminal, 3500);
-        let page = Capacity::std().adjust_cols(cols).unwrap().rows;
+        let page = qwertty_term_vt::page::Capacity::std()
+            .adjust_cols(cols)
+            .unwrap()
+            .rows;
         let rows = terminal.scrollback_rows();
         assert!(
             (2000..2000 + usize::from(page)).contains(&rows),
@@ -734,9 +745,9 @@ fn max_scrollback_limit_bytes_retains_more_history_for_larger_limits() {
     let large_scrollback = large.scrollback_rows();
 
     assert!(
-            large_scrollback > small_scrollback,
-            "expected larger byte limit to retain more history, got small={small_scrollback}, large={large_scrollback}"
-        );
+        large_scrollback > small_scrollback,
+        "expected larger byte limit to retain more history, got small={small_scrollback}, large={large_scrollback}"
+    );
 }
 
 #[test]
@@ -786,10 +797,12 @@ fn deep_scrollback_resize_preserves_unicode_and_hyperlinks() {
     assert!(terminal.scrollback_rows() > u16::MAX as usize);
     terminal.scroll_viewport_delta(-100_000);
     assert_eq!(terminal.scrollbar().offset, 0);
-    assert!(terminal
-        .read_text_viewport((0, 0), (19, 0), false)
-        .unwrap()
-        .starts_with("FIRST 🇧🇷"));
+    assert!(
+        terminal
+            .read_text_viewport((0, 0), (19, 0), false)
+            .unwrap()
+            .starts_with("FIRST 🇧🇷")
+    );
     assert_eq!(
         terminal.viewport_hyperlink_uri(0, 0).unwrap().as_deref(),
         Some("https://example.com")
@@ -800,10 +813,12 @@ fn deep_scrollback_resize_preserves_unicode_and_hyperlinks() {
     let metrics = terminal.scrollbar();
     assert_eq!(metrics.offset, 0);
     assert_eq!(metrics.len, 5);
-    assert!(terminal
-        .read_text_viewport((0, 0), (9, 0), false)
-        .unwrap()
-        .starts_with("FIRST 🇧🇷"));
+    assert!(
+        terminal
+            .read_text_viewport((0, 0), (9, 0), false)
+            .unwrap()
+            .starts_with("FIRST 🇧🇷")
+    );
     assert_eq!(
         terminal.viewport_hyperlink_uri(0, 0).unwrap().as_deref(),
         Some("https://example.com")
@@ -829,11 +844,13 @@ fn raw_resize_preserves_content_without_replaying_terminal_effects() {
     }
     terminal.write(b"\x1b[2J\x1b[H");
     terminal.resize(12, 3, 8, 16).unwrap();
-    assert!(terminal
-        .read_text_viewport((0, 0), (11, 2), false)
-        .unwrap()
-        .trim()
-        .is_empty());
+    assert!(
+        terminal
+            .read_text_viewport((0, 0), (11, 2), false)
+            .unwrap()
+            .trim()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -989,7 +1006,7 @@ fn live_stream_and_retained_rows_survive_endpoint_thread_handoff() {
 fn render_cells_preserve_issue_453_unicode_payload_exactly() {
     const PAYLOAD: &str = "README 👨‍👩‍👧‍👦 🧑‍💻 ✅ ⚡ 漢字 café é 🏳️‍🌈 🚀";
     let mut terminal = Terminal::new(80, 3, 100).unwrap();
-    assert!(terminal.mode_get(crate::vt::Mode::GraphemeCluster));
+    assert!(terminal.mode_get(Mode::GraphemeCluster));
     terminal.write(format!("{PAYLOAD}\r\n").as_bytes());
 
     assert_eq!(first_rendered_row_text(&mut terminal), PAYLOAD);
@@ -998,13 +1015,13 @@ fn render_cells_preserve_issue_453_unicode_payload_exactly() {
 #[test]
 fn grapheme_cluster_mode_is_default_and_survives_full_reset() {
     let mut terminal = Terminal::new(80, 3, 100).unwrap();
-    assert!(terminal.mode_get(crate::vt::Mode::GraphemeCluster));
-    terminal.mode_set(crate::vt::Mode::GraphemeCluster, false);
-    assert!(!terminal.mode_get(crate::vt::Mode::GraphemeCluster));
+    assert!(terminal.mode_get(Mode::GraphemeCluster));
+    terminal.mode_set(Mode::GraphemeCluster, false);
+    assert!(!terminal.mode_get(Mode::GraphemeCluster));
 
     terminal.write(b"\x1bc");
 
-    assert!(terminal.mode_get(crate::vt::Mode::GraphemeCluster));
+    assert!(terminal.mode_get(Mode::GraphemeCluster));
 }
 
 #[test]
@@ -1051,10 +1068,12 @@ fn borrowed_screen_row_cells_match_owned_cells() {
         terminal.write(screen.as_bytes());
         terminal.write(content.as_bytes());
         let expected = terminal.screen_text_rows().unwrap();
-        assert!(expected
-            .iter()
-            .flat_map(|row| &row.cells)
-            .any(|cell| cell.graphemes.len() > 4));
+        assert!(
+            expected
+                .iter()
+                .flat_map(|row| &row.cells)
+                .any(|cell| cell.graphemes.len() > 4)
+        );
         for (y, row) in expected.iter().enumerate() {
             let mut actual = Vec::new();
             terminal
@@ -1132,9 +1151,9 @@ fn borrowed_screen_row_allocations_do_not_scale_with_cell_count() {
         result.unwrap();
         assert_eq!(cells, cols);
         assert!(
-                allocations <= 1,
-                "one reusable grapheme buffer per ASCII row, got {allocations} allocations for {cols} cells"
-            );
+            allocations <= 1,
+            "one reusable grapheme buffer per ASCII row, got {allocations} allocations for {cols} cells"
+        );
     }
 }
 

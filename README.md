@@ -21,10 +21,10 @@ A working installation needs **two binaries**, built independently. The build
 recipes target static musl on the host architecture (`x86_64` or `aarch64`),
 so neither binary requires glibc at runtime.
 
-| Component | Native VT adapter | Output |
+| Component | Terminal role | Output |
 |---|---|---|
-| Client (`ht`) | [src/vt/](src/vt/) | `target/<arch>-unknown-linux-musl/release/ht` |
-| Core (`hc`) | [scripts/core-runtime/vt/](scripts/core-runtime/vt/) | `.local/hc/bin/herdr-core` |
+| Client (`ht`) | `herdr_vt::Terminal` | `target/<arch>-unknown-linux-musl/release/ht` |
+| Core (`hc`) | `herdr_vt::CoreTerminal` | `.local/hc/bin/herdr-core` |
 
 ### 1. Prepare dependencies
 
@@ -40,8 +40,10 @@ rustup target add "$(uname -m)-unknown-linux-musl"
 
 ### 2. Prepare the Rust terminal engine
 
-Both binaries use the same pinned [qwertty-term](https://github.com/joshka/qwertty-term)
-VT and input crates. Neither build requires Zig, bindgen or libclang.
+Both binaries use [herdr-vt](crates/herdr-vt/) and the same pinned
+[qwertty-term](https://github.com/joshka/qwertty-term) VT and input crates.
+They share code, not live state: Core still sends VT bytes to each viewer.
+Neither build requires Zig, bindgen or libclang.
 Python 3 and GNU patch are required. The client recipes run `just vendor-vt`;
 run it yourself before using Cargo directly. It verifies the crate from Cargo's
 cache or crates.io and applies the [local patches](vendor/qwertty-term-vt.md)

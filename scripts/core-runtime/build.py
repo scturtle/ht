@@ -19,7 +19,7 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE.parent))
 import prepare_qwertty as vt
 
-ADAPTER = HERE / "vt"
+ADAPTER = ROOT / "crates/herdr-vt"
 NOTICES = HERE / "vt-notices.txt"
 
 
@@ -84,7 +84,7 @@ def replace_vt(core, engine):
     (core / "vendor/ghostty").rmdir()  # Empty submodule in the pinned archive.
     shutil.rmtree(core / "crates/ghostty-vt")
     engine.rename(core / "vendor" / vt.NAME)
-    shutil.copytree(ADAPTER, core / "crates/core-vt", ignore=shutil.ignore_patterns("target", ".git"))
+    shutil.copytree(ADAPTER, core / "crates/herdr-vt", ignore=shutil.ignore_patterns("target", ".git"))
 
     # Replace the native-library notices, keeping Core's musl, Rust and Cargo licenses.
     for path in (core / "distribution/notices").glob("*.txt"):

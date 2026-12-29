@@ -32,8 +32,8 @@ class SourcePreparationTests(unittest.TestCase):
         (inputs / "core/crates/ghostty-vt/build.rs").write_text("unused")
         (inputs / "core/crates/herdr-core").mkdir()
         (inputs / "core/crates/herdr-core/THIRD-PARTY-NOTICES").write_text("==== obsolete\n==== musl fixture\n")
-        (self.here / "vt/src").mkdir(parents=True)
-        (self.here / "vt/src/lib.rs").write_text("adapter")
+        (self.root / "crates/herdr-vt/src").mkdir(parents=True)
+        (self.root / "crates/herdr-vt/src/lib.rs").write_text("adapter")
         (self.here / "vt-notices.txt").write_text("native VT\n")
         shutil.copy2(BUILDER.parent.parent / "prepare_qwertty.py", self.here.parent)
         crate = "qwertty-term-vt-1"
@@ -82,7 +82,7 @@ class SourcePreparationTests(unittest.TestCase):
         self.assertFalse((source / "vendor/ghostty").exists())
         self.assertFalse((source / "crates/ghostty-vt").exists())
         self.assertEqual((source / "vendor/qwertty-term-vt/README").read_text(), "patched\n")
-        self.assertEqual((source / "crates/core-vt/src/lib.rs").read_text(), "adapter")
+        self.assertEqual((source / "crates/herdr-vt/src/lib.rs").read_text(), "adapter")
         self.assertEqual((source / "crates/herdr-core/THIRD-PARTY-NOTICES").read_text(),
                          "native VT\n\n==== musl fixture\n")
 
@@ -94,7 +94,7 @@ class SourcePreparationTests(unittest.TestCase):
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertNotEqual(first.stdout, second.stdout)
         self.assertEqual((Path(second.stdout.strip()) / "vendor/qwertty-term-vt/README").read_text(), "different\n")
-        (self.here / "vt/src/lib.rs").write_text("new adapter")
+        (self.root / "crates/herdr-vt/src/lib.rs").write_text("new adapter")
         third = self.prepare()
         self.assertEqual(third.returncode, 0, third.stderr)
         self.assertNotEqual(second.stdout, third.stdout)

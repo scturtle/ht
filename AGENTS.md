@@ -66,7 +66,7 @@ the top for every cell or build per-cell owned strings under the pane lock.
 
 ## Terminal engine
 
-The client's `src/vt/` adapter uses the native Rust APIs of
+Both ht and Core use `crates/herdr-vt/` with the native Rust APIs of
 `qwertty-term-vt` and `qwertty-term-input`. Upgrade the pinned versions together
 and recheck the page ownership and retained pin assumptions in the adapter's
 `Send` implementations. Verify changes with the scrollback, dirty-row, keyboard,
@@ -77,10 +77,12 @@ and run `just test-vt` after patch changes. Never edit Cargo's registry.
 Keep image payloads shared through host output. The VT charges both decoded
 pixels and any retained PNG against its storage limit.
 
-The pinned Core uses its own adapter in `scripts/core-runtime/vt/`. Its
-builder stages the same Rust engine from the shared manifest and patches,
-not from the client's generated tree. Keep both Cargo locks and the Core
-VT notices in sync. Run `just test-core` for Core changes. Use
+The shared `TerminalState` has two roles: `Terminal` (client) and
+`CoreTerminal` (PTY owner). Keep callbacks and access to image files
+role-specific. Core must never consume a viewer's temporary file or shared
+memory. Its builder copies the shared crate and stages the same Rust engine
+from the manifest and patches, not from the client's generated tree.
+Keep both Cargo locks and the Core VT notices in sync. Run `just test-core` for Core changes. Use
 `python3 scripts/core-runtime/build.py build --cache-dir target/trial-hc`
 to verify a candidate without replacing the default Core binary.
 

@@ -7,14 +7,14 @@ use qwertty_term_vt::{
     screen::selection::Selection,
 };
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScreenTextCell {
     pub wide: CellWide,
     pub graphemes: Vec<u32>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScreenTextRow {
     pub cells: Vec<ScreenTextCell>,
@@ -24,7 +24,7 @@ pub struct ScreenTextRow {
 
 /// One physical row, valid only while the underlying terminal is borrowed.
 #[derive(Clone, Copy)]
-pub(crate) struct ScreenRow<'a>(GridRef<'a>);
+pub struct ScreenRow<'a>(GridRef<'a>);
 
 impl ScreenRow<'_> {
     pub fn soft_wrapped(self) -> bool {
@@ -69,7 +69,7 @@ impl ScreenRow<'_> {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn graphemes(cell: GridRef<'_>) -> Vec<u32> {
     if !cell.cell().has_text() {
         return Vec::new();
@@ -81,7 +81,7 @@ fn graphemes(cell: GridRef<'_>) -> Vec<u32> {
     out
 }
 
-impl Terminal {
+impl<R> super::TerminalState<R> {
     pub(super) fn grid_ref(&self, point: Point) -> Result<GridRef<'_>, Error> {
         // When reading near the live cursor, start from the last page, not
         // the start of history. Screen coordinates include scrollback.
@@ -98,17 +98,32 @@ impl Terminal {
             .grid_ref(point)
             .ok_or(Error("point outside grid"))
     }
+    pub(super) fn selection(
+        &self,
+        start: Point,
+        end: Point,
+        rectangle: bool,
+    ) -> Result<Selection, Error> {
+        Ok(Selection::init(
+            self.grid_ref(start)?.pin(),
+            self.grid_ref(end)?.pin(),
+            rectangle,
+        ))
+    }
+}
+
+impl Terminal {
     pub fn screen_cell_width(&self, x: u16, y: u32) -> Result<CellWide, Error> {
         Ok(self.grid_ref(Point::screen(x, y))?.cell().wide())
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn screen_cell(&self, x: u16, y: u32) -> Result<(CellWide, Vec<u32>), Error> {
         let cell = self.grid_ref(Point::screen(x, y))?;
         Ok((cell.cell().wide(), graphemes(cell)))
     }
     /// Locate only the first row, then walk across page boundaries without
     /// resolving absolute history coordinates again.
-    pub(crate) fn screen_rows(
+    pub fn screen_rows(
         &self,
         range: std::ops::Range<usize>,
     ) -> Result<impl Iterator<Item = ScreenRow<'_>>, Error> {
@@ -118,7 +133,7 @@ impl Terminal {
             .map(ScreenRow))
     }
 
-    pub(crate) fn screen_rows_rev(
+    pub fn screen_rows_rev(
         &self,
         range: std::ops::Range<usize>,
     ) -> Result<impl Iterator<Item = ScreenRow<'_>>, Error> {
@@ -143,7 +158,7 @@ impl Terminal {
         Ok(Some(self.grid_ref(Point::screen(0, y))?))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn for_each_screen_row_cell(
         &self,
         y: u32,
@@ -157,7 +172,7 @@ impl Terminal {
     }
 
     // Independent point-by-point reference for migration and differential tests.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn screen_text_rows(&self) -> Result<Vec<ScreenTextRow>, Error> {
         let mut rows = Vec::with_capacity(self.total_rows());
         for y in 0..self.total_rows() {
@@ -251,11 +266,7 @@ impl Terminal {
         unwrap: bool,
         trim: bool,
     ) -> Result<String, Error> {
-        let selection = Selection::init(
-            self.grid_ref(start)?.pin(),
-            self.grid_ref(end)?.pin(),
-            rectangle,
-        );
+        let selection = self.selection(start, end, rectangle)?;
         Ok(self.format_selection(selection, format, unwrap, trim))
     }
 

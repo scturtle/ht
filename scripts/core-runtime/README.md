@@ -33,9 +33,9 @@ just smoke        # 用私有 Core 和 PTY 验证真实 TUI
 | [0006](patches/0006-single-winner-image-answers.patch) | 每次图像查询只接收第一份匹配的 `AUTOMATIC_INPUT` 回包。关联的 DA1 放行后，迟到的能力探测回包被丢弃；正常上传 ACK 不受此期限影响，传统 DATA 保持透传，并保留上游对带 `r=` 的动画帧 ACK 的识别。 | `just smoke image-answers` |
 | [0007](patches/0007-pty-pixel-geometry.patch) | 将尺寸主控客户端的像素尺寸传给 Linux PTY，供 `kitten icat` 等程序读取。同网格切换主控也会更新像素；客户端的 RESIZE 帧仍是四字节。**重新构建 Core 或重连不会升级已运行的旧 holder。** | `just smoke icat`（依赖 kitten，可用 `CORE_TUI_KITTEN` 指定） |
 | [0008](patches/0008-retain-detached-size.patch) | 最后一个能控制尺寸的客户端离开后保留 PTY 的行列数和像素尺寸，不触发额外重排。只剩观察者或被动挂接时也一样，其他交互客户端仍按 `latest` 接管。 | `just test-core`、`just smoke network reconnect multiclient` |
-| [0009](patches/0009-native-qwertty.patch) | 用 [core-vt](vt/) 替换上游绑定，改用原生键码、解析器、回写、格式化和快照。原 0002 的双屏键盘栈重画与测试移到 [keyboard_replay.rs](vt/src/keyboard_replay.rs)。 | `just test-core`、`just smoke keyboard graphics reconnect` |
+| [0009](patches/0009-native-qwertty.patch) | 用共享的 [herdr-vt](../../crates/herdr-vt/) 替换上游绑定，改用原生键码、解析器、回写、格式化和快照。原 0002 的双屏键盘栈重画与测试移到 [keyboard_replay.rs](../../crates/herdr-vt/src/keyboard_replay.rs)。 | `just test-core`、`just smoke keyboard graphics reconnect` |
 
-构建脚本在临时目录移除旧绑定和空子模块，独立校验并展开 VT crate，不复制客户端的生成目录。源码包标识包括两个构建脚本、适配器、VT 来源和补丁、Core 清单和补丁以及 [VT 许可文本](vt-notices.txt)。升级依赖时同步更新 0009 中的锁文件和新增依赖的许可证。
+构建脚本在临时目录移除旧绑定和空子模块，复制 `crates/herdr-vt/`，再独立校验并展开 qwertty，不复制客户端的生成目录。两个程序使用同一份 `TerminalState` 实现：`ht` 使用 `Terminal`，Core 使用 `CoreTerminal`。角色在编译时区分，各自维护解析器和屏幕，协议仍是 VT 字节流。源码包标识包括两个构建脚本、适配器、VT 来源和补丁、Core 清单和补丁以及 [VT 许可文本](vt-notices.txt)。升级依赖时同步更新 0009 中的锁文件和新增依赖的许可证。
 
 只有固定的上游版本提供等价行为、宣告客户端依赖的能力（如适用），且相关 Core 和 TUI 测试在移除补丁后仍通过，才移除对应补丁。`0004`（重画完成标记）和 `0005`（单元格读取与语义键）已退役，不参与构建。
 

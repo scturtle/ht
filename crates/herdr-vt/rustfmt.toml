@@ -1,0 +1,2 @@
+# Use the same formatting in ht and in Core's independently staged workspace.
+style_edition = "2024"

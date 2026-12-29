@@ -37,10 +37,10 @@ and rerun the recipe to rebuild from scratch. Change patches, not registry files
    in its v1 checkpoints. Remove when all three operations are public.
    Verify with `just test-core` and `just smoke keyboard graphics reconnect`.
 
-For upgrades, update the VT and input pins in both Cargo manifests, verify the
+For upgrades, update both pins in `crates/herdr-vt/Cargo.toml`, verify the
 registry checksum and rebase the patches. Run `just vendor-vt`, refresh
 `Cargo.lock`, the Core lock patch and license notices, then run `just test-vt`,
 `just test-core`, `just check` and the graphics smoke gates. The client
-regressions in `src/vt/png_forward_tests.rs` and
+regressions in `crates/herdr-vt/src/png_forward_tests.rs` and
 `src/kitty_graphics/surface_collector_tests.rs` cover byte identity, invalid
 input, storage pressure, shared ownership and 4K transaction budgeting.

@@ -2,7 +2,7 @@
 use super::{ActiveScreen, Error, Terminal};
 use qwertty_term_vt::{
     apc,
-    kitty::{self, command::Format, image::Limits, render::PlacementKind, TerminalGeometry},
+    kitty::{self, TerminalGeometry, command::Format, image::Limits, render::PlacementKind},
     point::Tag,
 };
 use std::{
@@ -82,16 +82,30 @@ fn decode_png(data: &[u8]) -> Result<kitty::image::DecodedPng, kitty::image::Err
     kitty::image::decode_png(data)
 }
 
-impl Terminal {
-    pub fn enable_kitty_graphics(&mut self) {
+impl<R> super::TerminalState<R> {
+    fn configure_images(&mut self, limits: Limits, decoder: kitty::image::PngDecoder) {
         let engine = self.engine_mut();
         engine.set_kitty_graphics_size_limit(KITTY_IMAGE_STORAGE_LIMIT_BYTES);
-        engine.set_kitty_graphics_loading_limits(Limits::all_with_temp_dir(std::env::temp_dir()));
+        engine.set_kitty_graphics_loading_limits(limits);
         for key in [ActiveScreen::Primary, ActiveScreen::Alternate] {
             if let Some(screen) = engine.screens.get_mut(key) {
-                screen.kitty_images.png_decoder = Some(decode_png);
+                screen.kitty_images.png_decoder = Some(decoder);
             }
         }
+    }
+}
+
+impl super::CoreTerminal {
+    pub(super) fn enable_direct_graphics(&mut self) {
+        self.configure_images(Limits::DIRECT, |bytes| {
+            kitty::image::decode_png_limited(bytes, KITTY_IMAGE_STORAGE_LIMIT_BYTES)
+        });
+    }
+}
+
+impl Terminal {
+    pub fn enable_kitty_graphics(&mut self) {
+        self.configure_images(Limits::all_with_temp_dir(std::env::temp_dir()), decode_png);
         self.stream
             .0
             .set_apc_max_bytes(apc::Protocol::Kitty, Some(APC_MAX_BYTES));
@@ -102,14 +116,14 @@ impl Terminal {
     }
     pub fn kitty_graphics_may_have_placements(&self) -> bool {
         let generation = self.kitty_graphics_generation();
-        generation != 0 && self.kitty_empty_generation.get() != Some(generation)
+        generation != 0 && self.role.kitty_empty_generation.get() != Some(generation)
     }
 
     /// Current fingerprint of each stored image, placed or not, when it is known
     /// without hashing pixels. `None` means deleted or replaced since last seen.
     pub fn kitty_image_fingerprints(&self, image_ids: &[u32]) -> Vec<Option<u64>> {
         let storage = &self.engine().screen().kitty_images;
-        let cache = self.kitty_fingerprints.borrow();
+        let cache = self.role.kitty_fingerprints.borrow();
         image_ids
             .iter()
             .map(|id| {
@@ -135,14 +149,17 @@ impl Terminal {
         let engine = self.engine();
         let screen = engine.screen();
         let storage = &screen.kitty_images;
-        if self.kitty_empty_generation.get() == Some(storage.generation) {
+        if self.role.kitty_empty_generation.get() == Some(storage.generation) {
             return Ok(Vec::new());
         }
-        self.kitty_fingerprints
+        self.role
+            .kitty_fingerprints
             .borrow_mut()
             .retain(|id, _| storage.images.contains_key(id));
         if storage.placements.is_empty() {
-            self.kitty_empty_generation.set(Some(storage.generation));
+            self.role
+                .kitty_empty_generation
+                .set(Some(storage.generation));
             return Ok(Vec::new());
         }
 
@@ -179,7 +196,7 @@ impl Terminal {
             };
             let placement_id = placement_id(&p);
             let data_fingerprint = {
-                let mut cache = self.kitty_fingerprints.borrow_mut();
+                let mut cache = self.role.kitty_fingerprints.borrow_mut();
                 let entry = cache
                     .entry(p.image_id)
                     .or_insert(KittyImageFingerprintEntry {

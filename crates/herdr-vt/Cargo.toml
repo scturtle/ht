@@ -1,0 +1,21 @@
+[package]
+name = "herdr-vt"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+# Point-by-point reference reads and allocation counters for ht's test binary.
+test-support = []
+
+[dependencies]
+qwertty-term-vt = "=0.5.1"
+qwertty-term-input = "=0.5.1"
+
+[dev-dependencies]
+base64 = "0.23"
+png = "0.18"

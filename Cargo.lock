@@ -531,10 +531,9 @@ dependencies = [
  "bytes",
  "compact_str",
  "crossterm",
+ "herdr-vt",
  "libc",
  "png",
- "qwertty-term-input",
- "qwertty-term-vt",
  "ratatui",
  "regex",
  "serde",
@@ -548,6 +547,16 @@ dependencies = [
  "tracing-subscriber",
  "unicode-segmentation",
  "unicode-width",
+]
+
+[[package]]
+name = "herdr-vt"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "png",
+ "qwertty-term-input",
+ "qwertty-term-vt",
 ]
 
 [[package]]

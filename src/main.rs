@@ -21,7 +21,12 @@ mod session;
 mod terminal;
 mod terminal_effects;
 mod ui;
-pub mod vt;
+pub use herdr_vt as vt;
+
+#[cfg(test)]
+#[global_allocator]
+static TEST_ALLOCATOR: vt::test_allocations::CountingAllocator =
+    vt::test_allocations::CountingAllocator;
 
 const DEFAULT_CONFIG: &str = r##"# ~/.config/herdr/config.toml — uncomment settings to override defaults.
 

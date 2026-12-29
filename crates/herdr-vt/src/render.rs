@@ -3,8 +3,8 @@ use super::{CellWide, RgbColor, Terminal};
 use qwertty_term_vt::{
     modes::Mode,
     page::{
-        style::{Color, Style},
         Cell, ContentTag,
+        style::{Color, Style},
     },
     render::{self, Row},
 };
