@@ -61,7 +61,7 @@ def main():
     HOME = BASE / "h"
     HOME.mkdir(exist_ok=True)
     ENV = H.isolated_env(HOME, HOME / "c")
-    (HOME / "config.toml").write_text('[keys]\ndetach="f10"\nnew_tab="f3"\n')
+    (HOME / "config.toml").write_text('[keys]\nnew_tab="f3"\n')
     RUNS = int(os.environ.get("CORE_TUI_KITTY_EXIT_RUNS", "12"))
     DELAY = float(os.environ.get("CORE_TUI_SSH_DELAY_SECONDS", "0.3"))
     KITTY = os.environ.get("CORE_TUI_KITTY") or shutil.which("kitty")
@@ -119,7 +119,7 @@ def main():
         tmp.write_text(json.dumps(value))
         os.replace(tmp,path)
     for n in range("""
-            + str(RUNS)
+            + str(RUNS + 1)
             + """):
         before=termios.tcgetattr(0)
         p=subprocess.Popen("""
@@ -170,6 +170,9 @@ def main():
         C.c_ulong,
     ]
     xtst.XTestFakeButtonEvent.argtypes = [C.c_void_p, C.c_uint, C.c_int, C.c_ulong]
+    xlib.XKeysymToKeycode.argtypes = [C.c_void_p, C.c_ulong]
+    xlib.XKeysymToKeycode.restype = C.c_ubyte
+    xtst.XTestFakeKeyEvent.argtypes = [C.c_void_p, C.c_uint, C.c_int, C.c_ulong]
     display = None
     try:
         r, w = os.pipe()
@@ -346,7 +349,7 @@ def main():
             return kitty("get-text").rstrip().split("\n")[-1].strip()
 
         results = []
-        for n in range(RUNS):
+        for n in range(RUNS + 1):
             H.until(
                 lambda: (
                     (BASE / "ready.json").exists()
@@ -361,6 +364,25 @@ def main():
                 H.until(lambda: tab_row() == "+", "reopened empty layout")
                 kitty("send-key", "f3")
                 H.until(lambda: tab_row().split() == ["1", "+"], "new tab visible")
+            if n == RUNS:
+                # Let the press reach ht separately from its release, while
+                # Kitty still has the enhanced keyboard mode over slow SSH.
+                H.until(lambda: tab_row().split() == ["1", "+"], "detach tab visible")
+                kitty("send-key", "ctrl+a")
+                key = xlib.XKeysymToKeycode(display, ord("d"))
+                xtst.XTestFakeKeyEvent(display, key, 1, 0)
+                xlib.XFlush(display)
+                time.sleep(0.15)
+                xtst.XTestFakeKeyEvent(display, key, 0, 0)
+                xlib.XFlush(display)
+                done = BASE / f"done-{n}.json"
+                H.until(done.exists, "post-detach capture")
+                result = json.loads(done.read_text())
+                result["gesture"] = "prefix+d"
+                assert result["exit_code"] == 0 and result["tty_restored"], result
+                assert result["late_bytes"] == 0, (BASE / f"late-{n}.bin").read_bytes()
+                results.append(result)
+                break
             time.sleep(0.05 if n % 2 == 0 else 0.6)
             end = time.monotonic() + 0.2
             i = 0
@@ -395,8 +417,7 @@ def main():
             result = json.loads((BASE / f"done-{n}.json").read_text())
             result["gesture"] = ("motion", "wheel", "both")[n % 3]
             assert result["exit_code"] == 0 and result["tty_restored"], result
-            # Handoff does not wait for in-flight host reports. Keep the late
-            # bytes as diagnostic evidence rather than requiring an empty capture.
+            # Last-pane exit does not synchronize in-flight host reports.
             results.append(result)
             print(json.dumps(result), flush=True)
         (BASE / "results.json").write_text(json.dumps(results, indent=2) + "\n")

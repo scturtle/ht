@@ -1,8 +1,8 @@
-//! Startup capability queries and response filtering; preserve unrelated host input.
+//! Host capability queries at startup and input synchronization at detach.
 
 use crossterm::event::KeyboardEnhancementFlags;
 use std::io::{self, Write as _};
-use std::os::fd::AsRawFd as _;
+use std::os::fd::{AsRawFd as _, RawFd};
 use std::time::{Duration, Instant};
 
 const HOST_CAPABILITY_QUERY_TIMEOUT: Duration = Duration::from_millis(250);
@@ -24,6 +24,43 @@ pub(in crate::client) struct HostTerminalProbe {
     pub(in crate::client) sgr_pixel_mouse: Option<bool>,
 }
 
+// Bypass StdinLock's shared buffer so poll and read observe the same bytes.
+fn read_until(fd: RawFd, buf: &mut [u8], deadline: Instant) -> io::Result<usize> {
+    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        let timeout_ms = remaining.as_millis().clamp(1, i32::MAX as u128) as i32;
+        let result = match crate::platform::poll_fd_readable(fd, timeout_ms) {
+            Ok(true) => crate::platform::read_fd(fd, buf),
+            Ok(false) => return Ok(0),
+            Err(err) => Err(err),
+        };
+        match result {
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            other => return other,
+        }
+    }
+    Ok(0)
+}
+
+/// Kitty queues its status reply after any releases encoded before the mode
+/// reset. Read exactly through that reply, even if the shell's first keystroke
+/// arrives in the same packet. A missing reply must not block exit indefinitely.
+pub(super) fn sync_host_input() {
+    let mut stdout = io::stdout();
+    if stdout.write_all(b"\x1b[5n").is_err() || stdout.flush().is_err() {
+        return;
+    }
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let fd = io::stdin().as_raw_fd();
+    let mut tail = [0; 4];
+    while tail != *b"\x1b[0n" {
+        tail.rotate_left(1);
+        if !matches!(read_until(fd, &mut tail[3..], deadline), Ok(1)) {
+            tracing::debug!("host input synchronization incomplete at detach");
+            break;
+        }
+    }
+}
+
 pub(super) fn query_host_capabilities() -> (HostTerminalProbe, Vec<u8>) {
     const QUERY: &[u8] = b"\x1b[?1016$p\x1b[?u\x1b[c";
 
@@ -36,36 +73,19 @@ pub(super) fn query_host_capabilities() -> (HostTerminalProbe, Vec<u8>) {
         return (HostTerminalProbe::default(), buffered_input);
     }
 
-    // Bypass StdinLock's shared buffer so poll and read observe the same bytes.
-    let stdin = io::stdin();
-    let stdin_fd = stdin.as_raw_fd();
+    let stdin_fd = io::stdin().as_raw_fd();
     let deadline = Instant::now() + HOST_CAPABILITY_QUERY_TIMEOUT;
     let mut responses = HostKeyboardProbeResponses::default();
     while !responses.primary_device_attributes && buffered_input.len() < MAX_BUFFERED_HOST_INPUT {
-        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-            break;
-        };
-        let timeout_ms = remaining.as_millis().clamp(1, i32::MAX as u128) as i32;
-        match crate::platform::poll_fd_readable(stdin_fd, timeout_ms) {
-            Ok(true) => {}
-            Ok(false) => break,
-            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-            Err(err) => {
-                tracing::debug!(%err, "host keyboard enhancement query read unavailable");
-                break;
-            }
-        }
-
         let mut scratch = [0u8; 4096];
         let capacity = MAX_BUFFERED_HOST_INPUT - buffered_input.len();
         let read_limit = capacity.min(scratch.len());
-        match crate::platform::read_fd(stdin_fd, &mut scratch[..read_limit]) {
+        match read_until(stdin_fd, &mut scratch[..read_limit], deadline) {
             Ok(0) => break,
             Ok(read) => {
                 buffered_input.extend_from_slice(&scratch[..read]);
                 consume_host_keyboard_probe_responses(&mut buffered_input, &mut responses);
             }
-            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
             Err(err) => {
                 tracing::debug!(%err, "host keyboard enhancement query read failed");
                 break;

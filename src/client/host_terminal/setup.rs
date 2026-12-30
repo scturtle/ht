@@ -15,7 +15,7 @@ use super::modes::{
     clear_host_mouse_reporting, pop_keyboard_enhancement_flags, push_keyboard_enhancement_flags,
     set_mouse_capture_with, write_host_keyboard_protocol_refresh,
 };
-use super::probe::{query_host_capabilities, HostTerminalProbe};
+use super::probe::{query_host_capabilities, sync_host_input, HostTerminalProbe};
 use crate::client::frame_output::clear_received_kitty_graphics;
 
 // ---------------------------------------------------------------------------
@@ -57,6 +57,8 @@ pub(super) fn setup_terminal_with(
 /// Guard that restores the terminal when dropped.
 pub(in crate::client) struct TerminalGuard {
     pub(in crate::client) host_probe: HostTerminalProbe,
+    /// Only explicit detach can request a round trip, after the reader joins.
+    pub(in crate::client) sync_input_on_restore: bool,
     buffered_host_input: Vec<u8>,
     reset_keyboard_enhancements: bool,
     // Shared attempt claim, not a success flag: failed I/O must not trigger another pop.
@@ -73,6 +75,7 @@ pub(super) fn write_terminal_restore_postlude(writer: &mut impl io::Write) -> io
 fn restore_terminal_state_once(
     restore_claimed: &AtomicBool,
     reset_keyboard_enhancements: bool,
+    sync_input: bool,
     #[cfg(test)] test_restore: Option<&TestRestore>,
 ) -> io::Result<()> {
     // Claim before any I/O. An error (or panic) must never cause a second stack pop.
@@ -87,7 +90,13 @@ fn restore_terminal_state_once(
         &mut io::stdout(),
         reset_keyboard_enhancements,
         |writer| clear_received_kitty_graphics(writer),
-        ratatui::try_restore,
+        || {
+            // Reporting is off, but the tty is still raw and stdin is ours.
+            if sync_input {
+                sync_host_input();
+            }
+            ratatui::try_restore()
+        },
     )
 }
 
@@ -125,6 +134,7 @@ impl TerminalGuard {
     fn new() -> Self {
         Self {
             host_probe: HostTerminalProbe::default(),
+            sync_input_on_restore: false,
             buffered_host_input: Vec::new(),
             reset_keyboard_enhancements: false,
             restore_claimed: Arc::new(AtomicBool::new(false)),
@@ -137,6 +147,7 @@ impl TerminalGuard {
         restore_terminal_state_once(
             &self.restore_claimed,
             self.reset_keyboard_enhancements,
+            self.sync_input_on_restore,
             #[cfg(test)]
             self.test_restore.as_deref(),
         )
@@ -171,6 +182,7 @@ impl TerminalGuard {
             let _ = restore_terminal_state_once(
                 &restore_claimed,
                 reset_keyboard_enhancements,
+                false,
                 #[cfg(test)]
                 test_restore.as_deref(),
             );

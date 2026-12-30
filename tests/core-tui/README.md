@@ -52,9 +52,12 @@ Unit tests in `src/client/core` cover the frame contract.
 `terminal-restore-ui-smoke.py` checks real TUI handoff to an outer shell on a
 private PTY that never answers color queries. SIGTERM during a blocked Core
 handshake must leave the tty untouched; during the first raw-mode probe it must
-restore the tty. Detach, SIGINT/SIGTERM/SIGHUP, and
-Ctrl+D closing the last pane must exit without waiting for replies or sending
-a handoff query. The gate checks that the tty settings are restored, input
+restore the tty. SIGINT/SIGTERM/SIGHUP, Ctrl+D closing the last pane, and
+detach without Kitty keyboard reports must exit without a handoff query.
+Explicit detach after Kitty reports uses a status query after disabling input
+reporting, with a one-second deadline. The gate covers a missing reply and a
+late `d` release followed by a split status reply and shell input in one write.
+It checks that the tty settings are restored, input
 reporting and the alternate screen are off, and the first shell command is
 preserved. It also checks that colors are queried only at startup and on
 manual config reload.
@@ -69,8 +72,9 @@ A TCP proxy adds 300ms each way by default (600ms RTT;
 exits (`CORE_TUI_KITTY_EXIT_RUNS`) vary early/normal timing and continuous motion,
 wheel or both. Each run checks the exit code and restored tty settings. A
 post-exit raw receiver records later input for 1.5 seconds without flushing;
-in-flight terminal reports can arrive after handoff, so the capture is
-diagnostic rather than required to be empty. Owned processes/Core are stopped
+for last-pane exit this capture is diagnostic. A final `Ctrl+A d` detach holds
+`d` for 150 ms to separate press and release and requires an empty capture.
+Owned processes/Core are stopped
 in `finally`; logs and captures stay in the printed `/var/tmp/ht-kitty-*`
 directory. This is loopback SSH under controlled latency.
 

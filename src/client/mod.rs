@@ -129,7 +129,7 @@ pub fn run_core_client() -> io::Result<()> {
         exact_cell_size,
         termination,
         loop_config,
-        &terminal_guard,
+        &mut terminal_guard,
         &mut stdin_reader,
     ));
 
@@ -167,7 +167,7 @@ async fn run_client_loop(
     initial_pixel_geometry_exact: bool,
     mut termination: crate::platform::TerminationSignals,
     mut config: LoopConfig,
-    _terminal_guard: &TerminalGuard,
+    terminal_guard: &mut TerminalGuard,
     stdin_reader: &mut Option<input::StdinReader>,
 ) -> Result<(), ClientError> {
     let should_quit = Arc::new(AtomicBool::new(false));
@@ -257,6 +257,7 @@ async fn run_client_loop(
 
     // Main event loop.
     let mut client_timer = timer::LoopTimer::new();
+    let mut kitty_keyboard = config.host_probe.reports_key_releases;
     loop {
         {
             let cleanup = state.shell.take_pending_graphics_cleanup();
@@ -283,6 +284,9 @@ async fn run_client_loop(
 
         let outcome = match event {
             LoopEvent::StdinInput(data) => {
+                // On slow SSH the startup probe can time out before Kitty's
+                // flags arrive. A subsequent CSI-u report is also evidence.
+                kitty_keyboard |= data.starts_with(b"\x1b[") && data.ends_with(b"u");
                 let events = crate::raw_input::parse_framed_input(&data);
                 if will_query_host_cell_size {
                     if let Some((width_px, height_px)) = reported_cell_size_from_events(&events) {
@@ -294,7 +298,7 @@ async fn run_client_loop(
                         state.mouse_capture_active,
                         host_sgr_pixels_active.load(Ordering::Acquire),
                     );
-                    refresh_host_keyboard_protocol(_terminal_guard, false);
+                    refresh_host_keyboard_protocol(terminal_guard, false);
                 }
                 Some(state.shell.handle_input(events))
             }
@@ -327,7 +331,7 @@ async fn run_client_loop(
                 // A host that reset its modes (a reconnect or window reload)
                 // stops sending focus reports, so a resize is the one
                 // dependable trigger to restore them.
-                refresh_host_keyboard_protocol(_terminal_guard, true);
+                refresh_host_keyboard_protocol(terminal_guard, true);
                 state.reported_size = (new_cols, new_rows);
                 state.reported_cell_size = (cell_width_px, cell_height_px);
                 state.pixel_geometry_exact = pixel_geometry_exact;
@@ -475,6 +479,7 @@ async fn run_client_loop(
                 &mut connection,
                 &mut endpoint_commands,
             )? {
+                terminal_guard.sync_input_on_restore = kitty_keyboard;
                 return Ok(());
             }
         }

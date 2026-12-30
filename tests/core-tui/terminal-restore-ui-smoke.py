@@ -18,6 +18,7 @@ PROOF = b"SHELL_INPUT_PRESERVED"
 COLOR_QUERY = re.compile(rb"\x1b\](10|11|4;[0-9]+);\?\x1b\\")
 FULL_QUERY = [b"10", b"11"] + [f"4;{i}".encode() for i in range(256)]
 PAINT_END = b"\x1b[?2026l"
+STATUS_QUERY = b"\x1b[5n"
 EXIT_SIGNALS = {
     "sigint": signal.SIGINT,
     "sigterm": signal.SIGTERM,
@@ -47,7 +48,8 @@ def reporting_modes_at_exit(output):
 def run_case(kind, base):
     home = base / "h"
     home.mkdir()
-    (home / "config.toml").write_text('[keys]\ndetach="f10"\nreload_config="f6"\n')
+    if kind != "kitty-detach":
+        (home / "config.toml").write_text('[keys]\ndetach="f10"\nreload_config="f6"\n')
     env = H.isolated_env(home, home / "c")
     pid_file = base / "ht.pid"
     env.update(RESTORE_HT=str(H.HERDR), RESTORE_PID_FILE=str(pid_file))
@@ -82,6 +84,9 @@ sys.stdin.buffer.read()
     viewer = None
     try:
         viewer = H.Viewer(env, binary=wrapper)
+        if kind == "kitty-timeout":
+            wait_for(viewer, lambda out: b"\x1b[?u" in out, "keyboard probe")
+            viewer.send(b"\x1b[?31u\x1b[?62;22c")
         if kind in ("handshake", "probe"):
             if kind == "handshake":
                 H.until(lambda: (base / "hello").exists() and pid_file.exists(), "relay blocked at hello")
@@ -120,11 +125,19 @@ sys.stdin.buffer.read()
         started = time.monotonic()
         if kind in EXIT_SIGNALS:
             os.kill(int(pid_file.read_text()), EXIT_SIGNALS[kind])
+        elif kind == "kitty-detach":
+            # Slow SSH: no startup reply, but Ctrl+A d arrives as Kitty reports.
+            viewer.send(b"\x1b[97;5u\x1b[97;5:3u\x1b[100;1;100u")
+            wait_for(viewer, lambda out: STATUS_QUERY in out, "detach status query")
+            assert viewer.output.rindex(b"\x1b[<1u") < viewer.output.index(STATUS_QUERY)
+            # Release after the reader joined, then split the reply and queue
+            # the first bytes of the shell command in the same write as its end.
+            viewer.send(b"\x1b[100;1:3u\x1b[")
+            viewer.send(b"0npri")
         else:
-            viewer.send(b"\x1b[21~" if kind == "detach" else b"\x04")
-        # Send no color or other terminal replies: handoff must not wait for them.
+            viewer.send(b"\x04" if kind == "last-pane" else b"\x1b[21~")
         wait_for(viewer, lambda out: PROMPT in out,
-                 f"{kind}: outer shell handoff without terminal replies", timeout=1.8)
+                 f"{kind}: bounded outer shell handoff", timeout=1.8)
         elapsed = time.monotonic() - started
         output = viewer.read()
         assert b"HT_EXIT_STATUS=0 TTY_RESTORED=True" in output, output[-500:]
@@ -132,7 +145,9 @@ sys.stdin.buffer.read()
         assert b"herdr: lost connection to Core" not in output, output[-500:]
         modes = reporting_modes_at_exit(output)
         assert not any(modes.get(mode, False) for mode in (9, 1000, 1002, 1003, 1004, 1049, 2004)), modes
-        assert b"\x1bP+q" not in output, "client must not send a handoff query"
+        assert b"\x1bP+q" not in output
+        assert output.count(STATUS_QUERY) == int(kind.startswith("kitty-"))
+        assert b"0;1:3u" not in output
         assert not re.search(rb"\x1b\[\?(996n|2031[hl])", output)
         assert COLOR_QUERY.findall(output) == FULL_QUERY * batches, (
             "unexpected color query outside startup and reload"
@@ -143,7 +158,7 @@ sys.stdin.buffer.read()
         command = (
             b"printf '" + b"".join(f"\\x{ch:02x}".encode() for ch in PROOF) + b"\\n'\n"
         )
-        viewer.send(command)
+        viewer.send(command[3:] if kind == "kitty-detach" else command)
         wait_for(
             viewer,
             lambda out: PROOF + b"\r\n" in out,
@@ -169,7 +184,8 @@ sys.stdin.buffer.read()
 
 def main():
     results = []
-    for kind in ("handshake", "probe", *EXIT_SIGNALS, "detach", "last-pane"):
+    for kind in ("handshake", "probe", *EXIT_SIGNALS, "detach", "kitty-detach",
+                 "kitty-timeout", "last-pane"):
         with tempfile.TemporaryDirectory(prefix="ht-exit-", dir="/var/tmp") as scratch:
             results.append(run_case(kind, Path(scratch)))
     print(json.dumps(dict(terminal_handoff_without_replies=True, cases=results)))
